@@ -16,7 +16,7 @@ cctrace opencode -- run "add tests"             # opencode (any provider)
 
 Non-Claude clients always use mitm capture, and get the full treatment:
 their model calls (`.../responses`, `.../chat/completions`) land in
-Messages, and the Sessions view reconstructs their conversations too --
+Messages, and the Session view reconstructs their conversations too --
 threads keyed on each client's wire headers, tool calls and reasoning
 normalized into the same turn model, per-turn usage and cost, replay
 included.

@@ -8,6 +8,121 @@ with a why adapts to new cases; a naked ban fossilizes into style police.
 The live rules are in `docs/design/ui.md`. This file is the graveyard behind
 them — what we tried and rejected, so it stays rejected.
 
+## 2026-12-22 rejected: the destination rail (overturns 0.48)
+A 208px column down the left edge held the mark, a run card, four
+destinations with counts and the page's chrome. Session then added its
+outline beside it, so at 1440 the conversation began at x=548 and the first
+prompt at y=425: two navigation columns before a word of content. The rail
+existed to answer "what am I looking at", and one line answers that.
+Now: one 44px bar, identity left, tabs as text, the same bar on both pages.
+The conversation begins at x=300 and the first prompt at y=170.
+Reuse: navigation that is always visible is paid for by every screen. Four
+destinations are four words. And check the neighbours: a rail beside a view
+that has its own rail is two rails.
+Expires: if there are ever more destinations than fit a line.
+
+## 2026-12-22 rejected: buttons and pills over the text (overturns "floating chrome is limited to the tail pill and the nav rail")
+The jump rail hovered on the conversation's right edge with eight glyphs, and
+the tail pill covered the line it was announcing. The rule limited floating
+chrome instead of asking why there was any.
+Now: the jumps are keys (`?` lists them) and the outline; new activity is a
+line under the text that says how many steps.
+Reuse: a control that has to be faint so it doesn't get in the way is in the
+way.
+Expires: never.
+
+## 2026-12-22 rejected: the outline's spine, dots and context gutter (overturns 2026-07-20 "one shared gutter" and 0.51 item 17)
+The unification was right, one row grammar for one thing, and then the rail
+grew: a 30px occupancy track, a verdict dot, a prompt glyph, an arm for
+branches, T0/T1 headers, SYS tags. Every mark was true and a healthy run was
+a column of green dots. A mark on every row says nothing about any row.
+Now: address, words, and a state only when it is not fine (error, failed,
+weak cache). Occupancy is in the hover with its denominator and in the
+Context view, which exists to draw it.
+Reuse: mark the exception. If a healthy run lights up, the marks are
+decoration.
+Expires: never.
+
+## 2026-12-22 rejected: role bars, and the wash on them (overturns 2026-07-20 user-turn emphasis)
+Every message opened with a bar: role, "turn 03 . step 2", model, tokens,
+time, a wire link. The user's got a faint accent wash because everything else
+on the page was a bar too. Emphasis by tint failed because nothing around it
+was quiet.
+Now: the ask is the only block with a ground. The agent's words have none.
+The margin holds the address, the right edge the cost and time, and the
+receipt under the final answer says what the ask came to.
+Reuse: if one thing must stand out, take the furniture off the rest before
+adding any to it.
+Expires: never.
+
+## 2026-12-22 rejected: three spellings of one place
+The outline said `01` and `.2`, the conversation "turn 01 . step 2", the
+context view "turn 01 . step 2 ->", the tape `01`. Four surfaces, three
+formats, and none could be typed into the URL.
+Now: `3.4`, everywhere, unpadded, a link (`#/session/<key>/~3.4`).
+Reuse: a name for a place is an address only if every surface prints the same
+string and the URL accepts it.
+Expires: never.
+
+## 2026-12-22 rejected: a request row as pen, method, status and chips (overturns 0.48/0.51 row order)
+The row opened with a stroke, then POST, 200, a category dot and
+`/v1/messages?beta=true`, identical on almost every line, and the facts that
+differ followed as chips at a different x on each row. Nothing could be
+compared down the list, and nothing said what the request was for.
+Now: a table. The step's address, what the model did, then model, tokens,
+cache, cost and time under a header, grouped by the ask they served. Method,
+url and status are in the evidence, and on the row only when it failed. The
+pen sits beside the duration it draws.
+Reuse: the first words of a row are the ones that differ between rows.
+Expires: never.
+
+## 2026-12-22 rejected: showing background traffic by default
+On the demo trace 62 of 115 rows were telemetry, token counts and registry
+polls. The list was complete and the reader filtered it by eye, every time.
+Now: they start hidden behind "62 background hidden show", failures counted
+in it; the choice persists, and a text filter searches them regardless.
+Reuse: completeness is a click away and counted. It does not have to be the
+first screen.
+Expires: if background traffic is ever what most readers came for.
+
+## 2026-12-22 rejected: one folded line per harness nudge (narrows 0.51 item 10)
+Folding each nudge to one line was right for one nudge. The same token budget
+and terminal caveat after every step is a line per step that never says
+anything new.
+Now: the recurring families are hidden behind one count on the facts line
+that shows them in place. Injections, which happen once and carry something,
+keep their line.
+Reuse: fold what is long, hide what repeats, count both.
+Expires: never.
+
+## 2026-12-22 rejected: the tape at full height while reading (narrows replay-stage rev 3)
+Five lanes, a clock and a gutter sat over the conversation permanently. Most
+readers use the tape at rest to answer "how long, and where am I".
+Now: at rest three lines in 48px (clock, asks, and one line where model,
+tools and waiting lie end to end). The chevron and replay open every lane.
+Reuse: an overview's resting form answers the resting question.
+Expires: never.
+
+## 2026-12-22 rejected: an inspector that opens itself
+The Context view opened on the biggest node's full text, 44% of the width
+spent on something nobody had picked. Now evidence opens on a pick, there and
+everywhere. In Session the request behind a step opens beside the text
+instead of navigating to another view and losing the place.
+Reuse: a panel with a default pick is a panel answering a question nobody
+asked.
+Expires: never.
+
+## 2026-12-22 scar: harness text on the human's ground
+The first build of the ask's ground was checked on the demo trace and looked
+right. On real traces it put a skill's body, codex's per-step clock, its
+running shell sessions and grok's machine description on that ground: one
+codex run of 264 steps read as 264 asks, and has 9. The old page had the same
+misattribution and nobody saw it, because its emphasis was a tint.
+Now: `harnessTurnKind` names them, and they never open a turn.
+Reuse: stronger emphasis is a stronger claim. Before giving one kind of thing
+a unique look, check the classifier behind it on real data from every client.
+Expires: never; each new client wire shape can bring it back.
+
 ## 2026-08-24 rejected: the Context view as five stacked reports
 The view shipped as head + chips, then `current composition`, `context
 history`, `context events`, `context graph` — five equal-weight h4

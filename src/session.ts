@@ -875,7 +875,7 @@ export function buildSession(pairs: any[], wire?: any): any {
       } else if (sreq.max_tokens === 1) {
         t.kind = "utility";
         t.label = "quota probe";
-      } else if (!t.tools.length && t.turns.length <= 2 && /concise[^.]*title/i.test(sysText)) {
+      } else if (!t.tools.length && t.turns.length <= 2 && /concise[^.]*title|naming a coding session/i.test(sysText)) {
         t.kind = "utility";
         t.label = "title generation";
       } else if (auxOnly) {
@@ -1060,7 +1060,7 @@ export function turnSnippet(blocks: any[]): string {
     // between) the human's prompts: AGENTS.md digest, environment context,
     // mode banners. Same wrapper list as openaiFirstUserText plus the
     // developer-side banners that arrive mid-session as harness turns.
-    if (/^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<collaboration_mode>|<plugins_instructions>|<multi_agent_mode>)/.test(s)) continue;
+    if (/^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<collaboration_mode>|<plugins_instructions>|<multi_agent_mode>|<current_time_reminder>|<command_sessions>|<tools>|<user_info>)/.test(s)) continue;
     // Skill invocations expand to a harness block ("Base directory for
     // this skill: ..."); the human-meaningful preview is the command.
     if (s.lastIndexOf("Base directory for this skill", 0) === 0) continue;
@@ -1078,6 +1078,9 @@ export function turnSnippet(blocks: any[]): string {
         continue;
       }
     }
+    // grok wraps what was typed; the words are the prompt, not the tag.
+    const q = /^<user_query>\s*([\s\S]*?)\s*<\/user_query>$/.exec(s);
+    if (q) return q[1]!;
     return s;
   }
   return cmd;
@@ -1118,7 +1121,8 @@ export function firstPromptOfPair(pair: any): string {
     if (!s || s === "quota" || harnessPrompt(s)) continue;
     // Title-gen probes quote the whole conversation inside <session> tags —
     // what follows the tag IS the user's opening prompt, the identity we want.
-    s = s.replace(/^<session>\s*/, "").replace(/\s+/g, " ").trim();
+    // The instructions after the closing tag are the harness's, not theirs.
+    s = s.replace(/^<session>\s*/, "").replace(/<\/session>[\s\S]*$/, "").replace(/\s+/g, " ").trim();
     if (!s) continue;
     if (s.lastIndexOf(CONT, 0) === 0) {
       if (!fallback) fallback = s;
@@ -1288,6 +1292,10 @@ export function harnessTurnKind(blocks: any[]): string {
   if (turnSnippet(blocks)) return "";
   const txts = (blocks || []).filter((b) => b && b.type === "text" && typeof b.text === "string");
   if (txts.length && txts.every((b) => b.text.indexOf("<system-reminder>") !== -1)) return "reminder";
+  // Text with no words of the human's in it at all: a skill's body posted
+  // behind its tool result, a client's clock and tool lines between steps.
+  if (txts.some((b) => b.text.lastIndexOf("Base directory for this skill", 0) === 0)) return "skill";
+  if (txts.some((b) => /^\s*(# AGENTS\.md instructions|<[a-z_ ]+>)/.test(b.text))) return "context";
   return "";
 }
 
@@ -1312,13 +1320,13 @@ export function harnessNoteKind(text: any): string {
   if (t.lastIndexOf("The user hasn't heard from you in a while", 0) === 0) return "idle nudge";
   if (t.lastIndexOf("<total_tokens>", 0) === 0) return "tokens left";
   if (t.lastIndexOf("Proactive output style is active", 0) === 0) return "output style";
-  if (t.lastIndexOf("Today's date is", 0) === 0) return "date";
+  if (t.lastIndexOf("Today's date is", 0) === 0 || t.lastIndexOf("<current_time_reminder>", 0) === 0) return "date";
   if (t.lastIndexOf("[SYSTEM NOTIFICATION", 0) === 0) return "notification";
   if (t.lastIndexOf("Note: ", 0) === 0 && t.indexOf("changed on disk since you last read it") !== -1) return "file changed";
   // A hook's output names itself: "SessionStart hook additional context: ..."
   const hook = /^([A-Za-z]+) hook additional context\s*:/.exec(t);
   if (hook) return hook[1] + " hook";
-  if (t.lastIndexOf("Codebase and user instructions are shown below", 0) === 0) return "project instructions";
+  if (t.lastIndexOf("Codebase and user instructions are shown below", 0) === 0 || t.lastIndexOf("# AGENTS.md instructions", 0) === 0) return "project instructions";
   if (t.lastIndexOf("As you answer the user's questions", 0) === 0) return "session context";
   if (t.lastIndexOf("Contents of ", 0) === 0) return "file contents";
   if (t.lastIndexOf("The following deferred tools", 0) === 0) return "deferred tools";
@@ -1326,7 +1334,7 @@ export function harnessNoteKind(text: any): string {
   if (t.lastIndexOf("Available agent types", 0) === 0) return "agent types";
   if (t.lastIndexOf("Attribution for git commits", 0) === 0) return "attribution";
   if (t.lastIndexOf("You are powered by the model named", 0) === 0) return "model note";
-  if (t.lastIndexOf("# Environment", 0) === 0) return "environment";
+  if (t.lastIndexOf("# Environment", 0) === 0 || /^<(environment_context|user_info)>/.test(t)) return "environment";
   return "note";
 }
 
@@ -1470,6 +1478,13 @@ export function loopTurns(vis: any[]): any[] {
     if (turn.role === "user") {
       const kind = harnessTurnKind(turn.blocks);
       if (!kind || kind === "notification") {
+        // What the harness sent ahead of the first ask is not a turn of its
+        // own: the ask that follows it is turn 1.
+        if (cur && cur.head === null && !cur.stepCount) {
+          cur.head = i;
+          cur.headInjected = kind;
+          continue;
+        }
         cur = { head: i, headInjected: kind, members: [], final: null, injected: {}, steps: {}, stepCount: 0 };
         loops.push(cur);
         continue;

@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   firstUserText,
+  firstPromptOfPair,
   threadSig,
   normalizeTurns,
   buildToolResultIndex,
@@ -158,6 +159,19 @@ describe("buildSession", () => {
     expect(threads.find((t: any) => t.label === "quota probe").kind).toBe("utility");
     expect(threads.find((t: any) => t.label === "title generation").kind).toBe("utility");
     expect(mainThread(threads)).toBe(chat);
+  });
+
+  test("the newer title request is a side request too, and its instructions are not the prompt", () => {
+    const ask = "<session>\nmake the parser strict\n</session>\n\nWrite the title in the predominant language of the session.";
+    const title = msgPair([{ role: "user", content: ask }], {
+      model: "claude-haiku-4-5",
+      system: [{ type: "text", text: "You are naming a coding session so the user can pick it out of a long list of sessions." }],
+    });
+    const { threads } = buildSession([title]);
+    expect(threads[0].kind).toBe("utility");
+    expect(threads[0].label).toBe("title generation");
+    // what was typed is inside the tag; what follows it is the harness
+    expect(firstPromptOfPair(title)).toBe("make the parser strict");
   });
 
   test("subagent thread links to its Task dispatch by prompt", () => {
@@ -463,6 +477,38 @@ describe("loopTurns / harnessPrompt", () => {
     const loops = loopTurns([u("one"), a("r1"), u("two"), a("r2")]);
     expect(loops.map((l: any) => l.head)).toEqual([0, 2]);
     expect(loops.map((l: any) => l.final)).toEqual([1, 3]);
+  });
+
+  test("harness text ahead of the first ask does not take turn 1", () => {
+    const loops = loopTurns([u("<system-reminder>\nCalled the Bash tool\n</system-reminder>"), u("the ask"), a("r")]);
+    expect(loops.length).toBe(1);
+    expect(loops[0].head).toBe(1);
+    expect(loops[0].injected[0]).toBe("reminder");
+    expect(loops[0].final).toBe(2);
+    // ...but once the model has answered it, it is a turn
+    expect(loopTurns([u("<system-reminder>\nx\n</system-reminder>"), a("r0"), u("the ask"), a("r")]).length).toBe(2);
+  });
+
+  test("text a client posts between steps is not the human speaking", () => {
+    const res = { type: "tool_result", tool_use_id: "t1", content: "ok" };
+    const mixed = (text: string) => ({ role: "user", blocks: [res, { type: "text", text }] });
+    const skill = mixed("Base directory for this skill: /s/deploy\n\n# deploy");
+    const clock = mixed("<current_time_reminder>It is 2026-12-22 04:50:10 UTC.</current_time_reminder>");
+    expect(harnessTurnKind(skill.blocks)).toBe("skill");
+    expect(harnessTurnKind(clock.blocks)).toBe("context");
+    const loops = loopTurns([u("do it"), a("", []), skill, a("step"), clock, a("done")]);
+    expect(loops.length).toBe(1);
+    expect(loops[0].injected).toEqual({ 2: "skill", 4: "context" });
+    // a typed slash command that expands to the same skill body is an ask
+    const typed = [{ type: "text", text: "<command-message>deploy</command-message>\n<command-name>/deploy</command-name>" }, { type: "text", text: "Base directory for this skill: /s/deploy" }];
+    expect(harnessTurnKind(typed)).toBe("");
+    expect(turnSnippet(typed)).toBe("/deploy");
+    // the clock repeats every step, so it folds with the other nudges
+    expect(harnessNotes("<current_time_reminder>It is noon.</current_time_reminder>").injection).toBe(false);
+  });
+
+  test("grok's wrapper is not part of the prompt", () => {
+    expect(turnSnippet([{ type: "text", text: "<user_info>\nOS: linux\n</user_info>" }, { type: "text", text: "<user_query>\nfix the build\n</user_query>" }])).toBe("fix the build");
   });
 
   test("a harness-injected recap prompt never heads a turn", () => {

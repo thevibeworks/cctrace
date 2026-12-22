@@ -1,14 +1,14 @@
-// Quiet stroke glyphs for the sessions layer (currentColor, no fills):
-// a prompt-in-a-frame for the session, a branch for a model run.
-const ICON_SESSION = UI_ICONS.messagesSquare;
-// branch-off-a-rail shape: matches the session rail's own vocabulary
-// (one line, one arm, one node) — used on subagent spawn folds.
-const ICON_EPOCH = UI_ICONS.gitBranch;
+// ---- The outline ----
+// The run as a list of places: asks, and under each the steps it took. ONE
+// row grammar for everything that can appear in it: an address, a line of
+// words, and at the right edge a state, only when there is one to report.
+// Numbers live in the hover; an outline row's job is to say WHICH step.
+
 // Notable-event glyphs for conversation folds: a bolt for skills, a
-// plug for MCP; subagent spawns reuse the branch (they ARE a thread).
+// plug for MCP; subagent spawns use the branch (they ARE a thread).
 const ICON_SKILL = '<svg class="sico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M9 1.5L3.5 9H7l-1 5.5L11.5 7H8z"/></svg>';
 const ICON_MCP = '<svg class="sico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5.5 1.5v3.5M10.5 1.5v3.5M3.5 5h9v2.5a4.5 4.5 0 01-9 0zM8 12v2.5"/></svg>';
-// Lucide "brain" — Claude Code's persistent memory (item 14). Inlined
+// Lucide "brain": Claude Code's persistent memory.
 const ICON_MEMORY = UI_ICONS.brain;
 // What a memory operation says, wherever it is named: "Memory · write ·
 // fold-bytes-not-analysis.md" — the store, the verb, the note.
@@ -34,86 +34,26 @@ function loopCountOf(t) {
   return loopTurns((t.turns || []).filter(x => !x.toolResultsOnly)).length;
 }
 
-function threadMeta(t, nested) {
-  const u = t.usage;
-  const errs = (u.wireErrors || 0) + (u.toolErrors || 0) + (u.truncated || 0);
-  // A subagent card that ISN'T nested under its parent (the parent
-  // lives in another session section) still names the way home.
-  const parent = !nested && t.agentOf
-    ? ' \u00b7 <a class="tparent" href="' + threadHash(t.agentOf.thread) + '"' +
-      ' data-key="' + escapeHtml(t.agentOf.thread) + '" data-tuid="' + escapeHtml(t.agentOf.toolUseId || '') + '"' +
-      ' onclick="return jumpToParent(event, this)"' +
-      ' data-tip="dispatched by a thread in another session\n---\n> click to open the parent at its spawn turn">\u21b0 parent</a>'
-    : '';
-  const meta = u.requests + ' req \u00b7 in ' + fmtCompact(u.input) + ' \u00b7 out ' + fmtCompact(u.output) +
-    (u.cacheRead ? ' \u00b7 cache ' + fmtCompact(u.cacheRead) : '') +
-    (u.cost ? ' \u00b7 ' + escapeHtml(fmtCost(u.cost)) : '') +
-    (errs ? ' \u00b7 <span class="err" title="' + escapeHtml(errTitle(u)) + '">' + errs + ' err</span>' : '') +
-    (u.rewound ? ' \u00b7 <span title="exchanges that left the conversation history (/rewind, an edited message, or an ephemeral injected exchange) \u2014 the wire pairs are kept">' + u.rewound + ' superseded</span>' : '') +
-    parent;
-  return '<div class="thread-meta">' + meta + '</div>';
+// The row. text and state are trusted HTML; everything else is escaped here.
+function orow(o) {
+  return '<a class="orow ' + o.cls + '" href="' + o.href + '"' +
+    (o.key ? ' data-key="' + escapeHtml(o.key) + '"' : '') +
+    (o.vi != null ? ' data-turn="' + o.vi + '"' : '') +
+    (o.pair ? ' data-pair="' + escapeHtml(o.pair) + '"' : '') +
+    (o.fold != null ? ' data-fold="' + o.fold + '"' : '') +
+    (o.tip ? ' data-tip="' + escapeHtml(o.tip) + '"' : '') + '>' +
+    '<span class="oa">' + (o.addr || '') + '</span>' +
+    '<span class="ot">' + o.text + '</span>' + (o.state || '') + '</a>';
 }
-
-// One epoch section head: branch icon + T<n> ordinal + model + turn
-// count. Click = jump to where that model takes over.
-function epochHead(t, e, i) {
-  const pad = (x) => (x < 10 ? '0' + x : '' + x);
-  // Per-epoch rollup for the hover: what this model run produced.
-  const vis = [];
-  for (const turn of t.turns) if (!turn.toolResultsOnly) vis.push(turn);
-  // Turn count in working-loop units (loopTurns): the loops whose head
-  // starts inside this epoch's range — matches the outline's ordinals.
-  const loops = loopTurns(vis);
-  const ords = [];
-  for (let li = 0; li < loops.length; li++) {
-    const start = loops[li].head != null ? loops[li].head : (loops[li].members.length ? loops[li].members[0] : 0);
-    if (start >= e.from && start <= e.to) ords.push(li);
-  }
-  const n = ords.length;
-  let out = 0, cost = 0, t0 = 0, t1 = 0;
-  for (let vi = e.from; vi <= e.to && vi < vis.length; vi++) {
-    const u = vis[vi].usage;
-    if (!u) continue;
-    out += u.output || 0;
-    const c = pairCost(u);
-    if (c) cost += c.total;
-    const p = vis[vi].pairId ? pairOf(vis[vi].pairId) : null;
-    if (p) { if (!t0) t0 = p.request.timestamp; t1 = p.request.timestamp; }
-  }
-  const tip = 'T' + i + ' \u00b7 ' + (shortModel(e.model) || 'unknown model') + ' run\n' +
-    (n ? 'turns ' + pad(ords[0] + 1) + '\u2013' + pad(ords[n - 1] + 1) + ' (' + n + ' turn' + (n === 1 ? '' : 's') + ')'
-       : 'takes over mid-turn') +
-    (t0 ? '\n' + fmtDateTime(new Date(t0 * 1000)) + (t1 && t1 !== t0 ? ' \u2013 ' + fmtTime(new Date(t1 * 1000)) : '') : '') +
-    '\nout ' + fmtCompact(out) + (cost ? ' \u00b7 est. ' + fmtCost(cost) : '') +
-    (i > 0 ? '\nopened by a /model switch \u2014 same conversation, different model' : '') +
-    '\n\nclick to jump to where this run starts';
-  return '<a class="tepoch" href="' + threadHash(t.key) + '" data-key="' + escapeHtml(t.key) + '" data-turn="' + e.from + '"' +
-    ' data-tip="' + escapeHtml(tip) + '">' +
-    '<span class="tctx tctx-none"></span>' +
-    '<span class="rgut"><span class="enode"></span></span>' +
-    '<span class="tepoch-ord">T' + i + '</span>' +
-    '<span class="tepoch-model">' + escapeHtml(shortModel(e.model) || '?') + effortHtml(threadWireFacts({ turns: vis.slice(e.from, e.to + 1) }, e.model).effs.join(' / ')) + '</span>' +
-    '<span class="tepoch-turns">' + (n ? n + ' turn' + (n === 1 ? '' : 's') : 'mid-turn') + '</span></a>';
-}
-
-// Model epochs as visible rows under a conversation: t0/t1/t2 mark each
-// /model switch (session-tab design — epochs are sub-structure INSIDE
-// the chat, never new threads; identity stays the conversation). Only
-// multi-epoch threads render rows; the single-model case pays nothing.
-function epochRows(t) {
-  const eps = t.epochs || [];
-  if (eps.length < 2) return '';
-  let rows = '';
-  for (let i = 0; i < eps.length; i++) rows += epochHead(t, eps[i], i);
-  return '<div class="thread-turns">' + rows + '</div>';
-}
+function plural(n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); }
+function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '\u2026' : s; }
 
 // An assistant turn with no text block is a pure tool-call turn — the
 // agent acted without narrating. Name what it did instead of a dead
 // "tools\u2026": same vocabulary as the convo folds (Task/skill/mcp/plain
 // tool name), deduped, capped. The rail should narrate the agent's
 // actions, which is cctrace's whole job.
-// Returns HTML (caller must NOT re-escape): ToolName(args) items, the
+// Returns HTML (caller must NOT re-escape): "ToolName object" items, the
 // name colorized via .tname — tools are the agent's verbs, so they wear
 // the same color as the request METHOD column; args say what was acted
 // on (file workspace-relative, Bash's own intent line, skill name).
@@ -164,463 +104,168 @@ function turnToolLabel(turn) {
     const key = name + '(' + args + ')';
     if (seen[key]) continue;
     seen[key] = 1;
-    items.push('<span class="' + ncls + '">' + escapeHtml(name) + '</span>' + (args ? '(' + escapeHtml(args) + ')' : ''));
+    items.push('<span class="' + ncls + '">' + escapeHtml(name) + '</span>' + (args ? ' ' + escapeHtml(args) : ''));
   }
   if (!items.length) return '';
   return items.slice(0, 3).join(', ') + (items.length > 3 ? ', +' + (items.length - 3) : '');
 }
 
-// The SELECTED conversation's outline (session-tab 2026-07-20): epoch
-// section heads with their turns nested under —
-//     t0 fable-5
-//       turn00  <the prompt>
-//       turn01  out 28 · 3.7s
-//     t1 opus-4.8
-//       turn02  ...
-// — so the pane reads top-to-bottom like the transcript. Turn rows jump
-// to the turn in the convo pane (wire detail is one click further, on
-// the turn's wire link). Wire pairs that produced no visible turn stay
-// out UNLESS they carry a story (rewound tip, failed request) — those
-// append as wire rows, because captured data never silently disappears.
-function epochTurnList(t) {
-  const vis = [];
-  // superseded exchanges (t.rewound: prefix-divergent pairs) belong AT
-  // their timeline position, greyed with the ordinal they occupied —
-  // strictly session order, never a trailing appendix. visAt maps the
-  // full-turn divergence index to the visible ordinal.
-  const supAt = {};
-  const compAt = {};
-  const errAt = {};
-  // The turn AT a rewrite-mode boundary is the injected continuation
-  // summary — same position-first rule the convo tag uses, so the
-  // outline's recap head and the convo's sum-tag can never disagree.
-  const sumVisAt = {};
+// The rows of one thread, in timeline order. Marks (a compaction, a
+// superseded exchange, a run of failed requests, a model change) sit where
+// they happened and are never folded away: captured data does not disappear.
+function turnRows(t) {
+  const a = threadAddr(t);
+  const vis = a.vis;
+  const supAt = {}, compAt = {}, errAt = {}, sumVisAt = {};
+  const fullToVis = [];
   {
-    let vi2 = 0;
-    const fullToVis = [];
-    for (const turn of t.turns) { fullToVis.push(vi2); if (!turn.toolResultsOnly) { vis.push(turn); vi2++; } }
-    fullToVis.push(vi2);
-    for (const r of (t.rewound || [])) {
-      const at = Math.min(Math.max(0, r.at), fullToVis.length - 1);
-      (supAt[fullToVis[at]] = supAt[fullToVis[at]] || []).push(r.pairId);
-    }
+    let vi = 0;
+    for (const turn of t.turns) { fullToVis.push(vi); if (!turn.toolResultsOnly) vi++; }
+    fullToVis.push(vi);
+    const at = (i) => fullToVis[Math.min(Math.max(0, i), fullToVis.length - 1)];
+    for (const r of (t.rewound || [])) (supAt[at(r.at)] = supAt[at(r.at)] || []).push(r.pairId);
     for (const c of (t.compactions || [])) {
-      const at = Math.min(Math.max(0, c.at), fullToVis.length - 1);
-      (compAt[fullToVis[at]] = compAt[fullToVis[at]] || []).push(c);
-      if (c.mode === 'rewrite') sumVisAt[fullToVis[at]] = 1;
+      (compAt[at(c.at)] = compAt[at(c.at)] || []).push(c);
+      if (c.mode === 'rewrite') sumVisAt[at(c.at)] = 1;
     }
-    // Failed requests (t.failed: no response / HTTP error) collapse into
-    // one run per timeline position — a 429 retry storm is one row
-    // ("21 failed · 429"), ordered where it happened, not 21 rows
-    // dumped at the tail.
-    for (const e of (t.failed || [])) {
-      const at = Math.min(Math.max(0, e.at), fullToVis.length - 1);
-      (errAt[fullToVis[at]] = errAt[fullToVis[at]] || []).push(e);
-    }
+    for (const e of (t.failed || [])) (errAt[at(e.at)] = errAt[at(e.at)] || []).push(e);
   }
-  const eps = (t.epochs && t.epochs.length) ? t.epochs : [{ model: t.model, from: 0, to: vis.length - 1 }];
-  const multi = eps.length > 1;
-  const supRow = (pid, vi) => {
+  const wireHref = (id) => '#/p/' + encodeURIComponent(id);
+  const supRow = (pid) => {
     const p = pairOf(pid);
     if (!p) return '';
-    const b = p.request.body || {};
-    const hist = Array.isArray(b.messages) ? b.messages : [];
+    const hist = Array.isArray((p.request.body || {}).messages) ? p.request.body.messages : [];
     let prompt = '';
     for (let i = hist.length - 1; i >= 0 && !prompt; i--) {
       if (hist[i] && hist[i].role === 'user') prompt = turnSnippet(normalizeTurns([hist[i]])[0].blocks);
     }
-    const near = linfo[Math.min(vi, vis.length - 1)];
-    const ord = near && near.ord != null ? ordFmt(near.ord) : '?';
-    const tip = (prompt ? prompt.slice(0, 400) + (prompt.length > 400 ? '\u2026' : '') + '\n\n' : '') +
-      'turn ' + ord + ' \u00b7 superseded exchange\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) +
-      '\n\nthis exchange left the conversation history \u2014 /rewind, an edited message, or an ephemeral injected exchange (recap, notices). The wire pair is kept.\nclick to open the wire pair';
-    return '<a class="tturn tturn-sup" href="#/p/' + encodeURIComponent(pid) + '" data-tip="' + escapeHtml(tip) + '">' +
-      trajNone +
-      '<span class="rgut"><span class="cdot"></span></span>' +
-      '<span class="tturn-ord">' + ord + '</span>' +
-      '<span class="tturn-text">' + (prompt ? escapeHtml(prompt.slice(0, 120)) : 'superseded exchange') + '</span>' +
-      '<span class="treq-mark">superseded</span></a>';
+    return orow({ cls: 'orow-sup', href: wireHref(pid), text: prompt ? escapeHtml(prompt.slice(0, 120)) : 'Superseded exchange',
+      state: '<span class="os">superseded</span>',
+      tip: (prompt ? clip(prompt, 400) + '\n---\n' : '') + 'Superseded exchange\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) +
+        '\nIt left the conversation history: /rewind, an edited message, or an injected exchange. The request is kept.\n---\n> opens the request' });
   };
-  // The compact boundary: the request body sent to the API changed
-  // completely at this point — everything above lives on only in the
-  // summary/folded form. Break mark on the rail, wire pair linked;
-  // the hover spells out the context collapse in turns AND tokens.
   const compRow = (c) => {
     const p = pairOf(c.pairId);
-    const info = p ? extractCallInfo(p) : null;
-    const postTok = info ? (info.input || 0) + (info.cacheRead || 0) + (info.cacheWrite || 0) : 0;
-    let preTok = 0;
-    const pt = p ? p.request.timestamp : Infinity;
+    const total = (x) => { const u = extractCallInfo(x); return (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0); };
+    const post = p ? total(p) : 0;
+    let pre = 0;
     for (const pid of t.pairIds) {
-      const pp = pairOf(pid);
-      if (!pp || pp.request.timestamp >= pt) continue;
-      const u = extractCallInfo(pp);
-      const tot = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-      if (tot > preTok) preTok = tot;
+      const x = pairOf(pid);
+      if (x && (!p || x.request.timestamp < p.request.timestamp)) pre = Math.max(pre, total(x));
     }
-    // A rewind is the same axis-break grammar with the honest word:
-    // history was TRUNCATED back to an earlier point (/rewind or an
-    // edited message) and regrew on a new branch — nothing above the
-    // line was summarized, it just left the conversation history.
+    // A rewind is the same break with the honest word: history was cut back
+    // to an earlier point and regrew. Nothing above it was summarized.
     const rw = c.mode === 'rewind';
-    const tip = (rw ? 'rewound \u00b7 history stepped back' : 'compacted \u00b7 context rewritten') +
-      (p ? '\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) : '') +
-      '\nthe request body sent to the API changed completely: ' + c.fromTurns + ' \u2192 ' + c.toTurns + ' turns' +
-      (preTok && postTok ? '\ncontext \u2248' + fmtCompact(preTok) + ' \u2192 \u2248' + fmtCompact(postTok) + ' tok' : '') +
-      '\n' + (rw
-        ? '/rewind or an edited message \u2014 the conversation resumed from an earlier point on a new branch'
-        : c.mode === 'rewrite'
-        ? 'full rewrite \u2014 history replaced by a continuation summary'
-        : 'fold \u2014 older turns rewritten/folded, recent tail kept verbatim') +
-      '\n\n' + (rw
-        ? 'the turns above this line left the conversation history; their wire pairs are kept\nclick to open the first post-rewind wire request'
-        : 'everything above this line survives only in the summary/folded form\nclick to open the first post-compact wire request');
-    return '<a class="tcompact" href="#/p/' + encodeURIComponent(c.pairId) + '" data-tip="' + escapeHtml(tip) + '">' +
-      trajNone +
-      '<span class="rgut"><span class="cnode"></span></span>' +
-      '<span class="tcompact-label">' + (rw ? 'rewound' : 'compacted') + '</span>' +
-      '<span class="tcompact-note">' + c.fromTurns + ' \u2192 ' + c.toTurns + ' turns</span></a>';
+    return orow({ cls: 'orow-cut', href: wireHref(c.pairId), text: rw ? 'Rewound' : 'Compacted',
+      state: '<span class="os">' + (pre && post ? fmtCompact(pre) + ' to ' + fmtCompact(post) : c.fromTurns + ' to ' + c.toTurns + ' messages') + '</span>',
+      tip: (rw ? 'Rewound: history stepped back' : 'Compacted: context rewritten') + (p ? '\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) : '') +
+        '\nmessages: ' + c.fromTurns + ' to ' + c.toTurns + (pre && post ? '\ncontext: ' + fmtCompact(pre) + ' to ' + fmtCompact(post) + ' tokens' : '') + '\n' +
+        (rw ? '/rewind or an edited message: the conversation resumed from an earlier point.'
+          : c.mode === 'rewrite' ? 'The history was replaced by a continuation summary.' : 'Older messages were folded, the recent tail kept verbatim.') +
+        '\n---\n> opens the first request after it' });
   };
-  // A run of failed requests at one timeline position: one collapsed
-  // row ("21 failed requests · 429"), ordered where the storm
-  // happened. The wire pairs are one click away; the retry that finally
-  // landed renders as the normal turn right below.
+  // A 429 retry storm is one row where it happened, not twenty at the end.
   const errRow = (list) => {
-    const n = list.length;
-    const stat = {};
-    let etype = '';
-    let etypeOk = true;
-    const times = [];
+    const stat = {}, types = {};
     for (const e of list) {
       stat[e.status ? String(e.status) : 'no response'] = 1;
       const p = pairOf(e.pairId);
-      if (!p) continue;
-      times.push(p.request.timestamp);
-      const ty = (p.response && p.response.body && p.response.body.error && p.response.body.error.type) || '';
-      if (ty && !etype) etype = ty;
-      else if (ty && ty !== etype) etypeOk = false;
+      const ty = p && p.response && p.response.body && p.response.body.error && p.response.body.error.type;
+      if (ty) types[ty] = 1;
     }
-    if (!etypeOk) etype = '';
-    const stats = Object.keys(stat).join('/');
-    const label = (n > 1 ? n + ' failed requests' : 'failed request') + ' \u00b7 ' + stats + (etype ? ' ' + etype : '');
-    const span = times.length ? fmtTime(new Date(times[0] * 1000)) + (times.length > 1 ? ' \u2192 ' + fmtTime(new Date(times[times.length - 1] * 1000)) : '') : '';
-    const tip = label + (span ? '\n' + span : '') +
-      '\nno reply from these requests entered the conversation \u2014 retries at the same history position' +
-      '\nclick to open the first failed wire pair';
-    return '<a class="tturn terr-run" href="#/p/' + encodeURIComponent(list[0].pairId) + '" data-tip="' + escapeHtml(tip) + '">' +
-      trajNone +
-      '<span class="rgut"><span class="cdot cdot-err"></span></span>' +
-      '<span class="tturn-ord">wire</span>' +
-      '<span class="tturn-text">' + escapeHtml(label) + '</span>' +
-      '<span class="treq-mark err">err</span></a>';
+    const label = (list.length > 1 ? list.length + ' failed requests' : 'Failed request') + ' \u00b7 ' + Object.keys(stat).join('/') +
+      (Object.keys(types).length === 1 ? ' ' + Object.keys(types)[0] : '');
+    return orow({ cls: 'orow-err', href: wireHref(list[0].pairId), text: escapeHtml(label),
+      tip: label + '\nNo reply from these entered the conversation: retries at the same point.\n---\n> opens the first of them' });
   };
-  // A subagent spawned by this turn attaches HERE, as a branch off the
-  // rail — an arm out of the spine into an INDENTED sub-column with its
-  // own line, the way a git graph draws a branch. Label + outcome
-  // inline, the thread one click away (its detached card disappears
-  // while this thread is the selected one). Past three spawns on one
-  // turn the sub-column collapses behind a count: a fan-out of twenty
-  // must not bury the turn that ordered it.
-  const BRANCH_SHOWN = 3;
-  const branchRows = (turn, vi) => {
+  // A subagent attaches to the step that dispatched it. Past three on one
+  // step the rest sit behind a count: a fan-out of twenty must not bury the
+  // step that ordered it.
+  const AGENTS_SHOWN = 3;
+  const agentRows = (turn, vi) => {
     const rows = [];
     for (const b of turn.blocks || []) {
       if (!b || b.type !== 'tool_use' || !SPAWN_TOOLS[b.name] || !b.id) continue;
-      for (const m of agentThreadMeta[b.id] || []) rows.push('<a class="tbranch" href="' + threadHash(m.t.key) + '"' +
-        ' data-tip="' + escapeHtml(threadTitle(m.t) + '\n---\n> click to open this subagent thread') + '">' +
-        '<span class="rgut rgut-br"></span>' +
-        '<span class="tbranch-label">' + escapeHtml(m.t.label || 'subagent') + '</span>' +
-        (m.t.model ? '<span class="tbranch-model">' + escapeHtml(shortModel(m.t.model)) + effortHtml(threadWireFacts(m.t, m.t.model).effs.join(' / ')) + '</span>' : '') +
-        '<span class="tbranch-stat">' + escapeHtml(m.stats || '') + '</span></a>');
+      for (const m of agentThreadMeta[b.id] || []) rows.push(agentRow(m.t, m.stats));
     }
-    if (!rows.length) return '';
     const key = t.key + '#b' + vi;
-    const open = rows.length <= BRANCH_SHOWN || !!branchOpen[key];
-    const shown = open ? rows : rows.slice(0, BRANCH_SHOWN);
-    const more = open ? '' :
-      '<button class="tbranch tbranch-more" data-branch="' + escapeHtml(key) + '"' +
-      ' data-tip="' + escapeHtml((rows.length - BRANCH_SHOWN) + ' more subagents this turn spawned\n---\n> click to list them') + '">' +
-      '<span class="rgut rgut-br"></span>' +
-      '<span class="tbranch-label">\u22ef +' + (rows.length - BRANCH_SHOWN) + ' more</span></button>';
-    return '<div class="tbranches">' + shown.join('') + more + '</div>';
+    if (rows.length <= AGENTS_SHOWN || branchOpen[key]) return rows.join('');
+    return rows.slice(0, AGENTS_SHOWN).join('') +
+      '<button class="orow orow-more" data-branch="' + escapeHtml(key) + '"><span class="oa"></span><span class="ot">' + (rows.length - AGENTS_SHOWN) + ' more subagents</span></button>';
   };
-  // Working-loop grouping (loopTurns): the outline's TURN is the human
-  // unit — user request, agent work nested under it, final response —
-  // not one wire message. Ordinals number loops; member rows indent.
-  const loops = loopTurns(vis);
-  const linfo = {};
-  const loopSize = {};  // member rows a folded head hides
-  const loopSteps = {}; // steps (wire requests) per loop, for "of N"
-  // Harness notes fold to one line in the conversation (item 10) and are
-  // GONE from the rail: a row per "Only you see that command's output"
-  // buried the agent's actual work. The step they followed wears a tiny
-  // dot instead, so the rail never hides that they happened.
-  const isSpoken = (v) => { const r = vis[v] && vis[v].role; return r === 'user' || r === 'assistant'; };
-  const sysAfter = {};
-  {
-    let last = -1;
-    for (let i = 0; i < vis.length; i++) {
-      if (isSpoken(i)) { last = i; continue; }
-      if (last >= 0) sysAfter[last] = (sysAfter[last] || 0) + 1;
-    }
-  }
-  for (let li = 0; li < loops.length; li++) {
-    const L = loops[li];
-    loopSize[li] = L.members.filter(isSpoken).length;
-    loopSteps[li] = L.stepCount || 0;
-    if (L.head != null) linfo[L.head] = { ord: li, kind: 'head', injected: L.headInjected || '' };
-    for (let mi = 0; mi < L.members.length; mi++) {
-      const v = L.members[mi];
-      linfo[v] = {
-        ord: li,
-        kind: v === L.final ? 'final' : 'mid',
-        injected: L.injected[v] || '',
-        // step = this assistant message's 1-based position in the
-        // loop's agentic cycle (one step = one wire request)
-        step: (L.steps && L.steps[v]) || 0,
-        // a headless loop (thread cut mid-history) shows its ordinal on
-        // its first row so the numbering never skips silently
-        lead: L.head == null && mi === 0,
-      };
-    }
-  }
-  // Per-step outcomes need the tool results that answered each step's
-  // tool calls — they live in the (hidden) result-only turns.
-  const toolRes = buildToolResultIndex(t.turns);
-  // ---- the trajectory gutter ----
-  // dsh's Trajectory tab reads the agent's path as a shape; the rail is
-  // already that path in cctrace, it just carried no magnitude. One
-  // track per step: width = how full the window was, split into the
-  // prefix READ FROM CACHE (green) and what was billed fresh (amber).
-  // Stacked down the rail it IS the trajectory — context climbs, a
-  // ✂ row drops it, the step after a boundary is all-amber (cold),
-  // then green again. Every number is provider-reported; nothing here
-  // is estimated.
-  // Denominator: the model's context window when models.dev knows it,
-  // else this thread's own peak — named in each hover, so the bar never
-  // implies a figure the wire didn't state.
-  const trajPeak = ctxThreadStat(t).peak;
-  let trajWin = ctxWindowOf(t);
-  // A prompt larger than the resolved window proves the window wrong
-  // (same guard as the context view) — fall back to the peak.
-  if (trajWin && trajPeak > trajWin) trajWin = 0;
-  const trajDen = trajWin || trajPeak;
-  const trajNone = '<span class="tctx tctx-none"></span>';
-  const trajBar = (u, failed) => {
-    // Nothing to measure -> the invisible SPACER, never an empty
-    // outlined track. A bordered pill with no fill is a bar claiming a
-    // measurement it does not have (TASTE 2026-07-28: what does this
-    // surface CLAIM vs what does it KNOW), and on a real trace 36 of
-    // 141 tracks were exactly that. The spacer still holds the column,
-    // so the rail's rhythm does not break — which is the whole reason
-    // the class exists.
-    if (!trajDen || failed || !u) return trajNone;
-    const tot = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-    if (!tot) return trajNone;
-    const w = Math.max(3, Math.min(100, (tot / trajDen) * 100));
-    const c = Math.round(((u.cacheRead || 0) / tot) * 100);
-    return '<span class="tctx"><span class="tctx-b" style="width:' + w.toFixed(1) + '%">' +
-      (c > 0 ? '<span class="tctx-c" style="width:' + c + '%"></span>' : '') +
-      (c < 100 ? '<span class="tctx-f" style="width:' + (100 - c) + '%"></span>' : '') +
-      '</span></span>';
-  };
-  const trajLine = (u) => {
-    const tot = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-    if (!tot) return '';
-    return 'context ' + fmtCompact(tot) +
-      (trajDen ? ' · ' + Math.round((tot / trajDen) * 100) + '% of ' +
-        (trajWin ? 'a ' + fmtCompact(trajWin) + ' window' : 'this thread’s peak') : '');
-  };
-  // Wall-clock per visible turn for the row hovers — user heads inherit
-  // the time of the request that carried them (turnTimes).
-  const vts = turnTimes(vis);
-  const vtsLine = (vi) => vts[vi] ? '\n' + fmtDateTime(new Date(vts[vi] * 1000)) : '';
-  // Ordinals render BARE and 1-based ("01") — the word "turn" repeated
-  // down the rail is noise, and humans count exchanges from 1, so the
-  // last label agrees with the "N turns" counts. Prose surfaces (hover,
-  // convo role bar) spell "turn 01"; the number is the shared key.
-  const ordFmt = (n) => { const v = n + 1; return v < 10 ? '0' + v : '' + v; };
+  const eps = t.epochs || [];
+  const epAt = {};
+  for (let i = 1; i < eps.length; i++) epAt[eps[i].from] = eps[i];
+  const epRow = (e) => orow({ cls: 'orow-model', href: threadHash(t.key), key: t.key, vi: e.from,
+    text: escapeHtml(shortModel(e.model) || '?') + effortHtml(threadWireFacts({ turns: vis.slice(e.from, e.to + 1) }, e.model).effs.join(' / ')),
+    state: '<span class="os">model</span>',
+    tip: 'Model changed to ' + (e.model || 'unknown') + '\nA /model switch: same conversation, a different model from here.' });
+  const spoken = (v) => vis[v] && (vis[v].role === 'user' || vis[v].role === 'assistant');
+  const marksAt = (vi) => (compAt[vi] || []).map(compRow).join('') + (supAt[vi] || []).map(supRow).join('') + (errAt[vi] ? errRow(errAt[vi]) : '');
   let html = '';
-  for (let ei = 0; ei < eps.length; ei++) {
-    const e = eps[ei];
-    if (multi) html += epochHead(t, e, ei);
-    for (let vi = e.from; vi <= e.to && vi < vis.length; vi++) {
-      if (compAt[vi]) for (const c of compAt[vi]) html += compRow(c);
-      if (supAt[vi]) for (const pid of supAt[vi]) html += supRow(pid, vi);
-      if (errAt[vi]) html += errRow(errAt[vi]);
-      const turn = vis[vi];
-      if (!isSpoken(vi)) continue; // harness notes: the dot below says so
-      const li = linfo[vi] || { ord: null, kind: 'mid' };
-      // A folded loop (❯ gutter click) hides its member rows — the
-      // head line stays with a "⋯ N" count; truth markers (compact/
-      // superseded/failed rows) above never fold away.
-      const folded = li.ord != null && foldedTurns[t.key + '#' + li.ord];
-      if (folded && li.kind !== 'head' && !li.lead) continue;
-      const ord = li.ord != null ? ordFmt(li.ord) : '?';
-      // Steps carry a sub-ordinal in the same cell — a faint ".2" under
-      // the head's "01" reads as 01.2, addressing each wire request
-      // without repeating the turn number down the rail.
-      const ordLabel = li.kind === 'head' || li.lead ? ord
-        : li.kind === 'final' ? '\u21b3'
-        : li.step ? '.' + li.step : '';
-      const rowCls = (li.kind === 'head' || li.lead ? ' tturn-head' : '') +
-        (li.kind === 'head' ? ' tturn-user'
-        : ' tturn-sub' + (li.kind === 'mid' ? ' tturn-mid' : ' tturn-fin'));
-      // The tooltip leads with the FULL text the row had to truncate;
-      // a divider, then metrics, then faint click hints — hover answers
-      // "what does the rest say" first, "what can I do" last.
-      const foldHint = '> click \u276F to ' + (folded ? 'unfold' : 'fold') + ' this turn\u2019s work';
-      let text = '';
-      let dot = '';
-      let tip = '';
-      let errMark = '';
-      let rowFailed = false; // a failed request: red node, dashed spine
-      let traj = trajNone;   // the trajectory gutter; blank on non-wire rows
-      if (turn.role === 'assistant') {
-        let raw = '';
-        for (const b of turn.blocks || []) {
-          if (b && b.type === 'text' && b.text) { raw = String(b.text); break; }
-        }
-        text = raw ? escapeHtml(raw.slice(0, 120)) : '';
-        if (!text) {
-          const tl = turnToolLabel(turn); // pre-escaped HTML (.tname spans)
-          text = '<span class="tturn-tools">' + (tl ? tl
-            : (turn.blocks || []).some(b => b && b.type === 'thinking' && b.thinking) ? 'thinking\u2026'
-            : '(no text)') + '</span>';
-        }
-        const u = turn.usage;
-        const p = turn.pairId ? pairOf(turn.pairId) : null;
-        // The dot leads the row — a status gutter. Assistant dots carry
-        // the wire verdict: red = failed request, green = healthy cache
-        // hit, amber = weak hit / cold / miss, neutral = no cache in
-        // play or unattributed. The row shows the MESSAGE; every metric
-        // (tokens, cost, ttft, duration, folded) lives in the hover —
-        // inline numbers were fighting the text for the same pixels.
-        const failed = p && (!p.response || p.response.status >= 400);
-        rowFailed = !!failed;
-        const cc = u && p ? summarizeCache(u, p.request.body, isNewestModelPair(p) ? pairEndMs(p) : null) : null;
-        dot = '<span class="cdot' + (failed ? ' cdot-err' : cc ? (cc.c === 'ok' ? ' cdot-hit' : ' cdot-warn') : '') + '"></span>';
-        // Step outcome: tool calls this step made whose folded results
-        // came back is_error — a failed step is state, not chrome.
-        let stepErrs = 0;
-        for (const b of turn.blocks || []) {
-          if (b && b.type === 'tool_use' && b.id && toolRes[b.id] && toolRes[b.id].is_error) stepErrs++;
-        }
-        if (stepErrs) errMark = '<span class="tturn-terr">tool err</span>';
-        traj = trajBar(u, failed);
-        const tbits = [];
-        if (raw.length > 120) tbits.push(raw.slice(0, 600) + (raw.length > 600 ? '\u2026' : ''), '---');
-        // The heading names the node in the tree: a step is one wire
-        // request of the loop; the final response is its last step.
-        tbits.push('turn ' + ord +
-          (li.kind === 'final'
-            ? ' \u00b7 final response' + (li.step > 1 ? ' \u00b7 step ' + li.step + ' of ' + (loopSteps[li.ord] || li.step) : '')
-            : li.step ? ' \u00b7 step ' + li.step + ' of ' + (loopSteps[li.ord] || li.step) : ' \u00b7 agent work'));
-        if (u && u.model) tbits.push('model: ' + shortModel(u.model));
-        if (p) tbits.push('at: ' + fmtDateTime(new Date(p.request.timestamp * 1000)));
-        if (u) {
-          tbits.push('tokens: in ' + fmtCompact(u.input) + ' \u00b7 out ' + fmtCompact(u.output));
-          const c = pairCost(u);
-          if (c && c.total > 0) tbits.push('cost: ' + fmtCost(c.total));
-        }
-        if (p) {
-          if (p.response && typeof p.response.firstTokenMs === 'number') tbits.push('ttft: ' + fmtMs(p.response.firstTokenMs));
-          tbits.push('duration: ' + formatDuration(p.duration));
-        }
-        if (u && !failed) { const tj = trajLine(u); if (tj) tbits.push('context: ' + tj.replace(/^context /, '')); }
-        // The final's stop is a wire fact, not an inference: end_turn is
-        // a finished response; tool_use here means the loop was cut
-        // mid-work and this "final" is just the last reply captured.
-        if (li.kind === 'final' && p && !failed) {
-          const ci = p._ci || (p._ci = extractCallInfo(p));
-          if (ci && ci.stopReason) tbits.push(
-            ci.stopReason === 'tool_use'
-              ? 'stop: tool_use \u2014 the loop was cut mid-work; this is the last reply, not a finished response'
-              : 'stop: ' + ci.stopReason);
-        }
-        if (stepErrs) tbits.push(stepErrs + ' tool call' + (stepErrs === 1 ? '' : 's') + ' this step returned an error');
-        if (failed) tbits.push('request FAILED: no response or HTTP error \u2014 see the wire pair');
-        if (cc) tbits.push(cc.title);
-        if (cc && cc.expiresAt && Date.now() > cc.expiresAt) tbits.push('cache EXPIRED — resuming this session now re-writes the prefix at write price');
-        if (p && p.request.body && p.request.body._cctrace_stub) tbits.push('request body folded by cctrace compact \u2014 the kept request holds the full history');
-        if (!p) tbits.push('unattributed \u2014 no captured request matches this reply');
-        tip = tbits.join('\n') + '\n---\n> click to jump to this turn' + (li.lead ? '\n' + foldHint : '');
-      } else if (li.injected) {
-        // A user-ROLE wire message the harness generated (recap, tool
-        // load, automated notification) — it must never read as the
-        // human speaking. Notifications still head their turn (they
-        // start real agent work), but as a CLI-authored one. The SYS
-        // tag is the one system-scope marker, shared with the convo.
-        let s = turnSnippet(turn.blocks) || firstUserText(turn.blocks);
-        if (!s) {
-          // reminder-only messages snippet to "" (turnSnippet strips
-          // <system-reminder>) — preview the reminder text itself
-          const tb = (turn.blocks || []).find(b => b && b.type === 'text' && b.text);
-          s = tb ? String(tb.text).replace(/<\/?system-reminder>/g, '').trim() : '';
-        }
-        text = '<span class="sys-tag">' + escapeHtml(li.injected) + '</span>' +
-          '<span class="tturn-tools">' + escapeHtml(s.slice(0, 90)) + '</span>';
-        dot = '<span class="cdot"></span>';
-        tip = s.slice(0, 600) + (s.length > 600 ? '\u2026' : '') + '\n---\n' +
-          'turn ' + ord + ' \u00b7 harness-injected prompt (' + li.injected + ')' + vtsLine(vi) + '\n' +
-          'sent with role \u201cuser\u201d by the Claude Code CLI itself, not typed by the human' +
-          '\n---\n> click to jump to this turn' + (li.kind === 'head' ? '\n' + foldHint : '');
-      } else if (sumVisAt[vi] || continuationSummaryTurn(turn.blocks)) {
-        // The auto recap: /compact (or a session resume) injected this
-        // user-role summary as the model's entire memory of the
-        // conversation above. It heads its turn — it does start real
-        // agent work — but it is harness-authored, never the human's ❯.
-        const s = turnSnippet(turn.blocks) || firstUserText(turn.blocks);
-        text = '<span class="sys-tag">recap</span>' +
-          '<span class="tturn-tools">' + escapeHtml(s.slice(0, 90)) + '</span>';
-        dot = '<span class="cdot"></span>';
-        tip = s.slice(0, 600) + (s.length > 600 ? '\u2026' : '') + '\n---\n' +
-          'turn ' + ord + ' \u00b7 auto recap (continuation summary)' + vtsLine(vi) + '\n' +
-          'injected by the harness as the model\u2019s entire memory of the conversation above \u2014 not typed by the human' +
-          '\n---\n> click to jump to this turn' + (li.kind === 'head' ? '\n' + foldHint : '');
-      } else {
-        const s = turnSnippet(turn.blocks) || firstUserText(turn.blocks);
-        text = escapeHtml(s.slice(0, 120));
-        dot = '<span class="gut-user">\u276F</span>'; // the human's prompt
-        tip = s.slice(0, 600) + (s.length > 600 ? '\u2026' : '') + '\n---\n' +
-          'turn ' + ord + ' \u00b7 user prompt' + vtsLine(vi) + '\n---\n> click to jump to this turn\n' + foldHint;
-      }
-      const hidN = folded ? loopSize[li.ord] - (li.kind === 'head' ? 0 : 1) : 0;
-      const foldN = hidN > 0 ? '<span class="tturn-fold-n" title="' + hidN + ' agent message' + (hidN === 1 ? '' : 's') + ' folded \u2014 click \u276F to unfold">\u22ef ' + hidN + '</span>' : '';
-      // The gutter is the fold toggle on head rows — hovering the
-      // symbol itself explains the symbol, not the whole row.
-      const canFold = li.ord != null && (li.kind === 'head' || li.lead);
-      const gutTip = canFold
-        ? ' data-tip="' + escapeHtml('fold toggle\n' +
-            (folded ? 'this turn\u2019s agent work is folded under the prompt line'
-              : 'collapses this turn\u2019s agent work under the prompt line') +
-            '\n---\n> click to ' + (folded ? 'unfold' : 'fold')) + '"'
-        : '';
-      const sysN = sysAfter[vi] || 0;
-      const sysDot = sysN
-        ? '<span class="tsys" data-tip="' + escapeHtml(sysN + ' harness note' + (sysN === 1 ? '' : 's') +
-            ' followed this step\nthe CLI\u2019s own nudges \u2014 terminal caveat, token budget, output style' +
-            '\n---\n> they read folded in the conversation') + '">\u00b7</span>'
-        : '';
-      html += '<a class="tturn' + rowCls + (rowFailed ? ' tturn-failed' : '') + '" href="' + threadHash(t.key) + '"' +
-        ' data-key="' + escapeHtml(t.key) + '" data-turn="' + vi + '"' +
-        (canFold ? ' data-fold="' + li.ord + '"' : '') +
-        ' data-tip="' + escapeHtml(tip) + '">' +
-        traj +
-        '<span class="rgut"' + gutTip + '>' + dot + '</span>' +
-        '<span class="tturn-ord' + (li.kind === 'mid' && li.step ? ' tturn-sord' : '') + '">' + ordLabel + '</span>' +
-        '<span class="tturn-text">' + text + '</span>' + sysDot + errMark + foldN + '</a>';
-      if (turn.role === 'assistant' && !folded) html += branchRows(turn, vi);
+  for (let vi = 0; vi < vis.length; vi++) {
+    html += marksAt(vi);
+    if (epAt[vi]) html += epRow(epAt[vi]);
+    if (!spoken(vi)) continue; // harness notes read in the conversation
+    const turn = vis[vi];
+    const place = a.at[vi] || {};
+    const L = place.ord != null ? a.loops[place.ord] : null;
+    const isHead = place.kind === 'ask' || (L && L.head == null && L.first === vi);
+    const folded = L && foldedTurns[t.key + '#' + place.ord];
+    if (folded && !isHead) continue;
+    const addr = place.kind === 'ask' || place.step ? addrStr(place.ord, place.kind === 'ask' ? 0 : place.step) : '';
+    const hidden = folded ? L.members.filter(spoken).length - (place.kind === 'ask' ? 0 : 1) : 0;
+    const canFold = isHead && L && L.members.filter(spoken).length > (place.kind === 'ask' ? 0 : 1);
+    const foldCtl = canFold ? '<span class="ofold" title="' + (folded ? 'Show' : 'Hide') + ' the steps under this ask">' + (folded ? hidden : '') + UI_ICONS.chevronRight + '</span>' : '';
+    const base = { href: threadHash(t.key) + (addr ? '/~' + addr : ''), key: t.key, vi, addr, fold: canFold ? place.ord : null };
+    if (turn.role === 'assistant') {
+      const p = turn.pairId ? pairOf(turn.pairId) : null;
+      const failed = p && (!p.response || p.response.status >= 400);
+      const ci = p ? p._ci || (p._ci = extractCallInfo(p)) : null;
+      let errs = 0;
+      for (const b of turn.blocks || []) if (b && b.type === 'tool_use' && b.id && a.results[b.id] && a.results[b.id].is_error) errs++;
+      // A step that paid for its prefix again is the one cache fact worth a
+      // mark; a healthy hit is not news.
+      const cc = turn.usage && p ? summarizeCache(turn.usage, p.request.body, isNewestModelPair(p) ? pairEndMs(p) : null) : null;
+      const state = failed ? '<span class="os err">failed</span>' : errs ? '<span class="os err">' + (errs > 1 ? errs + ' errors' : 'error') + '</span>'
+        : cc && cc.c !== 'ok' && place.step > 1 ? '<span class="os warn">' + (cc.kind === 'hit' ? 'weak cache' : 'cold cache') + '</span>' : '';
+      let raw = '';
+      for (const b of turn.blocks || []) if (b && b.type === 'text' && b.text) { raw = String(b.text); break; }
+      const gap = convoTime && convoTime.byPair ? convoTime.byPair[turn.pairId] || {} : {};
+      const tip = (raw.length > 60 ? clip(raw, 600) + '\n---\n' : '') +
+        addr + ' \u00b7 ' + (place.kind === 'final' ? 'final answer' : 'step ' + place.step + ' of ' + (L ? L.steps : place.step)) + '\n' +
+        (p ? stepTip(turn, p, gap).split('\n---')[0].split('\n').slice(1).join('\n') : 'unattributed: no captured request matches this reply') +
+        (ci && ci.stopReason && place.kind === 'final' ? '\nstop: ' + ci.stopReason : '') +
+        (errs ? '\n' + errs + ' tool call' + (errs === 1 ? '' : 's') + ' of this step returned an error' : '') +
+        (cc ? '\ncache: ' + cc.title.replace(/^prompt cache: /, '') : '') +
+        (p && p.request.body && p.request.body._cctrace_stub ? '\nrequest body folded; the request that kept the history holds it' : '');
+      html += orow(Object.assign(base, {
+        cls: (place.kind === 'final' ? 'orow-final' : 'orow-step') + (isHead ? ' orow-ask' : '') + (turn.pairId && turn.pairId === stepId ? ' picked' : ''),
+        pair: turn.pairId, text: stepLabel(turn) || 'Thinking', state: state + foldCtl, tip }));
+      if (!folded) html += agentRows(turn, vi);
+      continue;
     }
+    // A user-role message. The harness writes some of these itself. The ones
+    // the model answers (a recap, a notification) are places and are named as
+    // such; the rest are notes, and read in the conversation.
+    if (place.kind !== 'ask' && !/^(recap|notification)$/.test(place.injected)) continue;
+    const said = turnSnippet(turn.blocks) || firstUserText(turn.blocks);
+    const kind = sumVisAt[vi] || continuationSummaryTurn(turn.blocks) ? 'recap' : place.injected || '';
+    let line = said;
+    if (!line && kind) {
+      const tb = (turn.blocks || []).find(b => b && b.type === 'text' && b.text);
+      line = tb ? String(tb.text).replace(/<\/?system-reminder>/g, '').trim() : '';
+    }
+    html += orow(Object.assign(base, {
+      cls: (place.kind === 'ask' ? 'orow-ask' : 'orow-step') + (kind ? ' orow-harness' : ''),
+      text: (kind ? '<span class="sys-tag">' + escapeHtml(kind) + '</span> ' : '') + escapeHtml(promptLine(line).slice(0, 160)),
+      state: foldCtl,
+      tip: clip(line, 600) + '\n---\n' + addr + ' \u00b7 ' + (kind ? 'written by the harness (' + kind + '), not typed by the human' : 'ask') +
+        (a.ts[vi] ? '\n' + fmtDateTime(new Date(a.ts[vi] * 1000)) : '') +
+        (L ? '\ncame to: ' + plural(L.steps, 'step') + (L.cost > 0 ? ', ' + fmtCost(L.cost) : '') : '') }));
   }
-  // boundary rows / superseded exchanges / error runs whose position
-  // lands past the last turn (clamped) render at the tail — still in
-  // timeline order.
-  const lastVi = vis.length;
-  if (compAt[lastVi]) for (const c of compAt[lastVi]) html += compRow(c);
-  if (supAt[lastVi]) for (const pid of supAt[lastVi]) html += supRow(pid, lastVi - 1 >= 0 ? lastVi - 1 : 0);
-  if (errAt[lastVi]) html += errRow(errAt[lastVi]);
-  return '<div class="thread-turns">' + html + '</div>';
+  // Marks whose position lands past the last turn still render, in order.
+  return html + marksAt(vis.length);
 }
 
 // Spelled-out hover summary for a thread: what it is, when it ran,
@@ -643,14 +288,19 @@ function threadTitle(t) {
   return bits.join('\n');
 }
 
-function threadCard(t, selected, nested) {
-  return '<div class="thread' + (selected ? ' selected' : '') + '">' +
-    '<a class="thread-head" href="' + threadHash(t.key) + '" data-tip="' + escapeHtml(threadTitle(t)) + '">' +
-      '<span class="tkind tkind-' + t.kind + '" title="' + escapeHtml(t.kind) + '">' + (t.kind === 'agent' ? UI_ICONS.gitBranch : t.kind === 'chat' ? UI_ICONS.messagesSquare : UI_ICONS.fileText) + '</span>' +
-      '<span class="thread-label">' + escapeHtml(t.label) + '</span>' +
-      modelChip(t) +
-    '</a>' +
-    (selected ? epochTurnList(t) : epochRows(t)) + threadMeta(t, nested) + '</div>';
+function agentRow(t, stats) {
+  const failed = stats && /error/.test(stats);
+  return orow({ cls: 'orow-agent', href: threadHash(t.key), addr: UI_ICONS.gitBranch,
+    text: escapeHtml(t.label || 'subagent'), state: failed ? '<span class="os err">' + escapeHtml(stats.split(' \u00b7 ').pop()) + '</span>' : '',
+    tip: threadTitle(t) + '\n---\n> opens this subagent\u2019s thread' });
+}
+function threadRow(t, selected, depth, chats) {
+  if (t.kind === 'agent' && !selected) return agentRow(t, agentThreadStats[(t.agentOf || {}).toolUseId]);
+  const label = threadName(t, chats);
+  const errs = ((t.usage || {}).wireErrors || 0) + ((t.usage || {}).truncated || 0);
+  return orow({ cls: 'orow-thread' + (selected ? ' selected' : '') + (depth ? ' nested' : ''), href: threadHash(t.key),
+    addr: t.kind === 'agent' ? UI_ICONS.gitBranch : '', text: escapeHtml(label || t.kind),
+    state: errs ? '<span class="os err">' + errs + ' failed</span>' : '', tip: threadTitle(t) });
 }
 
 // Per-model breakdown for a thread's tooltip — one line per model when
@@ -662,9 +312,6 @@ function modelTitle(t) {
     (t.models[m].cost ? ' \u00b7 ' + fmtCost(t.models[m].cost) : '')).join('\n');
 }
 
-// The model as an attribute chip, right-aligned on the thread card —
-// never part of the thread's identity (a thread is a conversation; it
-// can span models). "+N" marks mid-thread switches.
 // Wire-level model config for a thread's hover: exact ids, the effort
 // level(s) requested, 1m-context beta. Read from the thread's own
 // pairs — facts the wire states, never inferred.
@@ -694,22 +341,6 @@ function pairEffortHtml(p) {
   return eff ? effortHtml(eff.v, eff.title) : '';
 }
 
-function modelChip(t) {
-  if (!t.model) return '';
-  const extra = Math.max(0, Object.keys(t.models || {}).length - 1);
-  const mt = modelTitle(t);
-  const ids = Object.keys(t.models || {});
-  const wf = threadWireFacts(t, t.model);
-  const tip = 'model ' + shortModel(t.model) + (extra ? ' (+' + extra + ' via /model)' : '') +
-    (ids.length ? '\nexact: ' + ids.join(', ') : '') +
-    (wf.effs.length ? '\neffort: ' + wf.effs.join(' / ') : '') +
-    (wf.ctx1m ? '\ncontext: 1m (anthropic-beta context-1m)' : '') +
-    '\nprimary = most output tokens, never last-used' +
-    (mt ? '\n\n' + mt : '');
-  return '<span class="tmodel" data-tip="' + escapeHtml(tip) + '">' +
-    escapeHtml(shortModel(t.model)) + effortHtml(wf.effs.join(' / ')) + (extra ? ' +' + extra : '') + '</span>';
-}
-
 // Spelled-out breakdown for an error count — the aggregate chip stays
 // compact, the tooltip says which kind of failure it was.
 function errTitle(u) {
@@ -722,32 +353,6 @@ function errTitle(u) {
 
 function pctOf(part, whole) {
   return whole > 0 ? Math.round((part / whole) * 100) + '%' : '';
-}
-
-// Session rollup across all threads: one quiet line on top of the
-// threads pane; error parts render only when nonzero (and in red).
-function sessionSummary(threads, sessionCount) {
-  const s = { requests: 0, wireErrors: 0, truncated: 0, toolErrors: 0, toolUses: 0 };
-  for (const t of threads) {
-    const u = t.usage || {};
-    s.requests += u.requests || 0;
-    s.wireErrors += u.wireErrors || 0;
-    s.truncated += u.truncated || 0;
-    s.toolErrors += u.toolErrors || 0;
-    s.toolUses += u.toolUses || 0;
-  }
-  const bits = [threads.length + ' thread' + (threads.length === 1 ? '' : 's'), s.requests + ' req'];
-  if (sessionCount > 1) bits.unshift(sessionCount + ' sessions');
-  if (s.wireErrors) {
-    const r = pctOf(s.wireErrors, s.requests);
-    bits.push('<span class="err">' + s.wireErrors + ' req err' + (r ? ' (' + r + ')' : '') + '</span>');
-  }
-  if (s.truncated) bits.push('<span class="err">' + s.truncated + ' truncated</span>');
-  if (s.toolErrors) {
-    const r = pctOf(s.toolErrors, s.toolUses);
-    bits.push('<span class="err">' + s.toolErrors + ' tool err' + (r ? ' (' + r + ')' : '') + '</span>');
-  }
-  return '<div class="threads-sum" title="' + escapeHtml(errTitle(s)) + '">' + bits.join(' \u00b7 ') + '</div>';
 }
 
 // Session-fold state must survive live re-renders — keyed by sid, not
@@ -770,165 +375,110 @@ const branchOpen = {};
 // document region, not floating chrome.
 let stageWasUp = false;
 
-function renderThreadsPane(threads, sel) {
-  const card = (t, nested) => {
-    try { return threadCard(t, t.key === sel.key, nested); }
-    catch (e) { return brokenItem('thread', t && t.key, e); }
-  };
-  // Deterministic card order: conversation start time, key as the
-  // tie-break — never wire push order, which shuffles on merged
-  // multi-run traces and long-running subagents.
-  const byStart = (a, b) => (a.firstAt || a.lastAt || 0) - (b.firstAt || b.lastAt || 0) ||
-    (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  const section = (list, face) => {
-    // A subagent nests under the thread that dispatched it — ALWAYS,
-    // so a card never jumps between "sibling" and "hidden" as the
-    // selection moves (the outline's branch row marks the spawn's
-    // timeline position; the nested card is the thread's home).
-    // face = the absorbed chat whose card is the session header:
-    // its subagents render as the section's first block.
-    const byKey = {};
-    for (const t of list) byKey[t.key] = 1;
-    if (face) byKey[face.key] = 1;
-    const isChild = (t) => t.kind !== 'utility' && t.agentOf &&
-      t.agentOf.thread !== t.key && byKey[t.agentOf.thread];
-    const kids = {};
-    for (const t of list) if (isChild(t)) (kids[t.agentOf.thread] = kids[t.agentOf.thread] || []).push(t);
-    const emitted = new Set();
-    if (face) emitted.add(face.key);
-    const tree = (t, nested) => {
-      if (emitted.has(t.key)) return '';
-      emitted.add(t.key);
-      return card(t, nested) + kidBlock(t.key);
-    };
-    const kidBlock = (key) => {
-      const ch = (kids[key] || []).sort(byStart);
-      if (!ch.length) return '';
-      let inner = '';
-      for (const t of ch) inner += tree(t, true);
-      return '<div class="tkids">' + inner + '</div>';
-    };
-    const tops = list.filter(t => t.kind !== 'utility' && !isChild(t)).sort(byStart);
-    const utils = list.filter(t => t.kind === 'utility').sort(byStart);
-    let out = face ? kidBlock(face.key) : '';
-    for (const t of tops) out += tree(t, false);
-    // Malformed parent links and cycles must not hide reachable threads.
-    for (const t of list) if (t.kind !== 'utility') out += tree(t, false);
-    if (utils.length) {
-      let inner = '';
-      for (const t of utils) inner += card(t);
-      out += fold('utility \u00b7 ' + utils.length, 'probes, title generation, side queries', inner, 'box', utils.some(t => t.key === sel.key));
+// One session's rows. A thread is one row; the selected one opens into its
+// turns. Subagents hang off the step that spawned them, or under their
+// parent when that parent is not the thread being read, so a reachable
+// thread is never missing. Utility threads (title generation, probes) fold
+// at the bottom.
+function sessionRows(g, sel) {
+  // Conversation start time, key as the tie-break: never wire push order,
+  // which shuffles on merged runs and long subagents.
+  const byStart = (a, b) => (a.firstAt || a.lastAt || 0) - (b.firstAt || b.lastAt || 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  const byKey = {};
+  for (const t of g) byKey[t.key] = t;
+  const parentOf = (t) => t.kind !== 'utility' && t.agentOf && t.agentOf.thread !== t.key && byKey[t.agentOf.thread] ? t.agentOf.thread : null;
+  const kids = {};
+  for (const t of g) if (parentOf(t)) (kids[parentOf(t)] = kids[parentOf(t)] || []).push(t);
+  const chats = g.filter(t => t.kind === 'chat');
+  const done = new Set();
+  const tree = (t, depth) => {
+    if (done.has(t.key)) return '';
+    done.add(t.key);
+    const selected = t.key === sel.key;
+    let out = '';
+    // The only conversation of a session needs no row saying so.
+    if (!(selected && chats.length === 1 && t.kind === 'chat')) out += threadRow(t, selected, depth, chats.length);
+    if (selected) out += turnRows(t);
+    for (const k of (kids[t.key] || []).sort(byStart)) {
+      // Already on the page as a row under its spawning step.
+      if (selected && out.indexOf('href="' + threadHash(k.key) + '"') !== -1) { done.add(k.key); continue; }
+      out += tree(k, depth + 1);
     }
     return out;
   };
-  // The sessions layer: threads grouped by wire session id, newest
-  // activity first. A single-session trace renders with ZERO new chrome
-  // — exactly the flat pane (the common case pays nothing).
-  const sids = [];
-  const bySid = {};
+  let html = '';
+  for (const t of g.filter(t => t.kind !== 'utility' && !parentOf(t)).sort(byStart)) html += tree(t, 0);
+  // Malformed parent links and cycles must not hide reachable threads.
+  for (const t of g) if (t.kind !== 'utility' && html.indexOf('href="' + threadHash(t.key) + '"') === -1) html += tree(t, 0);
+  const utils = g.filter(t => t.kind === 'utility').sort(byStart);
+  if (utils.length) {
+    html += '<details class="outil"' + (utils.some(t => t.key === sel.key) ? ' open' : '') + '><summary>' + plural(utils.length, 'side request') +
+      '</summary>' + utils.map(t => threadRow(t, t.key === sel.key, 0) + (t.key === sel.key ? turnRows(t) : '')).join('') + '</details>';
+  }
+  return html;
+}
+
+function renderThreadsPane(threads, sel) {
+  const sids = [], bySid = {};
   for (const t of threads) {
     const sid = t.sessionId || '';
     if (!bySid[sid]) { bySid[sid] = []; sids.push(sid); }
     bySid[sid].push(t);
   }
-  // The stage sits ABOVE the rail while replaying: the strip is the time
-  // navigation, the stage is where/what, the rail is still the outline.
-  let html = stageHtml() + sessionSummary(threads, sids.length);
-  {
-    // EVERY trace renders the sessions layer — a single-session trace
-    // is one open container (2026-07-20 round 5: the old flat mode
-    // showed a redundant "[chat] N turns" card where the session
-    // header says it better; the absorbed container IS the compact
-    // view).
-    const lastAt = (g) => Math.max.apply(null, g.map(t => t.lastAt || t.firstAt || 0));
-    // Newest activity first, sid as the tie-break — ties must not let
-    // two sessions swap places between live re-renders.
-    sids.sort((a, b) => lastAt(bySid[b]) - lastAt(bySid[a]) || (a < b ? -1 : a > b ? 1 : 0));
-    for (let i = 0; i < sids.length; i++) {
-      const sid = sids[i];
-      const g = bySid[sid];
-      const hasSel = g.some(t => t.key === sel.key);
-      const open = sid in sessOpen ? sessOpen[sid] : (i === 0 || hasSel);
-      // A container with exactly one chat collapses into its parent
-      // (session-tab design): the session header absorbs the chat card
-      // — "session → chat" said the same thing twice, and /clear
-      // rotates the sid, so one-chat sessions ARE the common case.
-      // Epochs, the request list, and agent/utility threads hang
-      // directly under the header; clicking the header selects the
-      // chat (clicking again folds).
-      const chats = g.filter(t => t.kind === 'chat');
-      const face = chats.length === 1 ? chats[0] : null;
-      const body = face
-        ? (face.key === sel.key ? epochTurnList(face) : epochRows(face)) + section(g.filter(t => t !== face), face)
-        : section(g);
-      // Selection emphasis lives on the SESSION container — the active
-      // conversation's home; the thread inside marks itself quietly.
-      html += '<details class="sess' + (hasSel ? ' selected' : '') + '" data-sid="' + escapeHtml(sid) + '"' + (open ? ' open' : '') + '>' +
-        '<summary' + (face ? ' data-goto="' + escapeHtml(face.key) + '"' : '') + ' data-tip="' + escapeHtml(sessTitle(sid, g)) + '">' +
-        sessHeader(sid, g, face) + '</summary>' + body + '</details>';
-    }
+  const lastAt = (g) => Math.max.apply(null, g.map(t => t.lastAt || t.firstAt || 0));
+  // Newest activity first, sid as the tie-break, so two sessions never swap
+  // places between live re-renders.
+  sids.sort((a, b) => lastAt(bySid[b]) - lastAt(bySid[a]) || (a < b ? -1 : a > b ? 1 : 0));
+  // While replaying, the stage sits above the outline: where the cursor is.
+  let html = stageHtml();
+  for (let i = 0; i < sids.length; i++) {
+    const sid = sids[i], g = bySid[sid];
+    let body = '';
+    try { body = sessionRows(g, sel); } catch (e) { body = brokenItem('outline', sid, e); }
+    if (sids.length === 1) { html += body; continue; }
+    const hasSel = g.some(t => t.key === sel.key);
+    const open = sid in sessOpen ? sessOpen[sid] : (i === 0 || hasSel);
+    html += '<details class="osess' + (hasSel ? ' selected' : '') + '" data-sid="' + escapeHtml(sid) + '"' + (open ? ' open' : '') + '>' + sessHeader(sid, g) + body + '</details>';
   }
   const top = threadsEl.scrollTop; // live re-renders must not move the list
   threadsEl.innerHTML = html;
   threadsEl.scrollTop = replay.active && !stageWasUp ? 0 : top;
   stageWasUp = replay.active;
   tipDetachedGuard(); // the hovered row may have just been replaced
-  for (const d of threadsEl.querySelectorAll('details.sess')) {
-    d.addEventListener('toggle', () => { sessOpen[d.dataset.sid] = d.open; });
-    const sum = d.querySelector(':scope > summary');
-    if (sum && sum.dataset.goto) sum.addEventListener('click', (e) => {
-      // First click on an absorbed session selects its chat (and opens
-      // the fold); once selected, clicks toggle the fold as usual.
-      if (sum.dataset.goto !== sel.key) {
-        e.preventDefault();
-        sessOpen[d.dataset.sid] = true;
-        location.hash = threadHash(sum.dataset.goto);
-      }
-    });
-  }
-  for (const a of threadsEl.querySelectorAll('a.tepoch[data-key], a.tturn[data-key]')) {
+  for (const d of threadsEl.querySelectorAll('details.osess')) d.addEventListener('toggle', () => { sessOpen[d.dataset.sid] = d.open; });
+  for (const a of threadsEl.querySelectorAll('.orow[data-key]')) {
     a.addEventListener('click', (e) => {
-      // The ❯ gutter on a turn head is the fold toggle; the rest of the
-      // row jumps. One row, two targets — like a tree view.
-      if (a.dataset.fold != null && e.target && e.target.closest && e.target.closest('.rgut')) {
-        e.preventDefault();
-        e.stopPropagation();
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      // The chevron on an ask is the fold; the rest of the row jumps.
+      if (a.dataset.fold != null && e.target && e.target.closest && e.target.closest('.ofold')) {
         const k = a.dataset.key + '#' + a.dataset.fold;
         foldedTurns[k] = !foldedTurns[k];
         showSession(sessionSelKey);
         return;
       }
-      e.preventDefault();
-      e.stopPropagation();
-      jumpToTurn(a.dataset.key, +a.dataset.turn);
+      jumpToTurn(a.dataset.key, +a.dataset.turn, a.dataset.pair);
+      if (a.getAttribute('href').indexOf('/~') !== -1) history.replaceState(null, '', a.getAttribute('href'));
     });
   }
   for (const b of threadsEl.querySelectorAll('button[data-branch]')) {
-    b.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      branchOpen[b.dataset.branch] = true;
-      showSession(sessionSelKey);
-    });
+    b.addEventListener('click', () => { branchOpen[b.dataset.branch] = true; showSession(sessionSelKey); });
   }
 }
 
-// Epoch/turn row click: select the thread (if needed) and scroll the
-// convo pane to that visible turn. Scroll math is done against the
-// pane's own scrollTop — scrollIntoView proved unreliable for targets
-// deep in the pane (it consults offset parents this layout doesn't
-// guarantee), which broke jumps beyond the first epoch.
-function jumpToTurn(key, vis) {
+// An outline row: read that place, and select the step if it is one. With
+// evidence open, the evidence follows.
+function jumpToTurn(key, vi, pairId) {
   closeThreadDrawer();
   if (sessionSelKey !== key) {
     history.replaceState(null, '', threadHash(key));
     showSession(key);
   }
-  const el = convoEl.querySelectorAll('.turn')[vis];
-  if (el) {
-    convoScrollTo(convoEl.scrollTop + el.getBoundingClientRect().top - convoEl.getBoundingClientRect().top - 8);
-    tailPill.classList.remove('show');
+  if (pairId) {
+    if (detailId) openDetail(pairId); else selectStep(pairId);
   }
+  convoToTurn(vi);
 }
 
 // Reverse of the spawn fold's "open thread →": from a subagent back to
@@ -987,36 +537,21 @@ function sessTitle(sid, g) {
   if (mk.length) bits.push('models: ' + mk.map(shortModel).join(', '));
   const et = errTitle(errs);
   if (et) bits.push(et);
-  return bits.join('\n') + (sid ? '\n---\n> click the id to copy it' : '');
+  return bits.join('\n');
 }
 
-// Session card header — same visual grammar as a thread card, one level
-// up: identity on the left (short sid, click = copy full, plus the
-// conversation size), quiet attributes right-aligned (time range,
-// request count, errors). No "session" word — the box IS the session.
-// face = the absorbed chat when the session holds exactly one: its
-// model chip joins the header, since the header now IS the chat's card.
-function sessHeader(sid, g, face) {
-  let t0 = Infinity, t1 = 0, req = 0, errs = 0, turns = 0;
+// A session among several: when it was, and what it opened with.
+function sessHeader(sid, g) {
+  let t0 = Infinity, errs = 0;
   for (const t of g) {
     if (t.firstAt) t0 = Math.min(t0, t.firstAt);
-    t1 = Math.max(t1, t.lastAt || t.firstAt || 0);
-    const u = t.usage || {};
-    req += u.requests || 0;
-    errs += (u.wireErrors || 0) + (u.toolErrors || 0) + (u.truncated || 0);
-    if (t.kind !== 'utility') turns += loopCountOf(t);
+    errs += ((t.usage || {}).wireErrors || 0) + ((t.usage || {}).truncated || 0);
   }
-  // HH:MM only — seconds are noise at the session level; a
-  // single-moment session shows one time, not a degenerate range.
-  const hm = (ts) => fmtTime(new Date(ts * 1000)).slice(0, 5);
-  const range = t0 === Infinity ? '' : (hm(t0) === hm(t1) ? hm(t0) : hm(t0) + '\u2013' + hm(t1));
-  return ICON_SESSION + '<span class="klabel">session</span>' +
-    '<span class="sess-sid" data-mask="sid"' +
-    (sid ? ' data-sid="' + escapeHtml(sid) + '"' +
-      ' onclick="copySessSid(event, this)"' : '') +
-    '>' + (sid ? escapeHtml(sid.slice(0, 8)) : 'no session id') + '</span>' +
-    '<span class="sess-turns">' + turns + ' turn' + (turns === 1 ? '' : 's') + '</span>' +
-    (face ? modelChip(face) : '') +
-    '<span class="sess-attrs">' + (range ? range + ' \u00b7 ' : '') + req + ' req' +
-      (errs ? ' \u00b7 <span class="err">' + errs + ' err</span>' : '') + '</span>';
+  const main = g.find(t => t.kind === 'chat');
+  const first = main ? threadAddr(main).loops.find(L => L.text && !L.injected) : null;
+  return '<summary class="osess-h" data-tip="' + escapeHtml(sessTitle(sid, g)) + '">' +
+    '<span class="osess-t">' + escapeHtml(first ? promptLine(first.text) : 'Session') + '</span>' +
+    (errs ? '<span class="os err">' + errs + ' failed</span>' : '') +
+    '<span class="os mono" data-mask="sid"' + (sid ? ' data-sid="' + escapeHtml(sid) + '" onclick="copySessSid(event, this)" title="Copy the session id"' : '') + '>' + (sid ? escapeHtml(sid.slice(0, 8)) : 'no id') + '</span>' +
+    '<span class="os">' + (t0 === Infinity ? '' : fmtDateTime(new Date(t0 * 1000)).slice(5, 16)) + '</span></summary>';
 }

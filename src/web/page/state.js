@@ -43,13 +43,23 @@ let activeCat = 'all';
 let showPrior = true;      // include prior-run pairs in the Requests list
 let selMode = false;       // select-to-purge mode (Requests view)
 const selIds = new Set();  // selected pair ids
+// Background traffic (telemetry, bootstrap, account polls, tunnels) is hidden
+// behind a counted control: the list opens on the model calls, and says how
+// much it is not showing. The choice persists.
+const BACKGROUND = { telemetry: 1, bootstrap: 1, oauth: 1, mcp: 1, tokens: 1, external: 1 };
+let showBackground = localStorage.getItem('cctrace-background') === '1';
+// '' is undecided: route() lands on the session when there is one to read.
 let view = /^#\/(context|trajectory)(?:\/|$)/.test(location.hash) ? 'context'
-  : /^#\/session(?:\/|$)/.test(location.hash) ? 'session' : 'requests';
+  : /^#\/(requests|p)(?:\/|$)/.test(location.hash) ? 'requests' : 'session';
 let requestsDirty = true;
-let detailId = null;        // request id open in the detail panel
+let detailId = null;        // request open in the evidence panel, in any view
 let sessionSelKey = null;   // selected thread in the session + context views
 let ctxGran = localStorage.getItem('cctrace-ctx-gran') === 'turn' ? 'turn' : 'step';
-let ctxPinned = null;       // pinned step's pairId (the overview's click)
+// THE selection: one wire request, shared by every view. Picking a step in
+// the conversation, a column in the context chart or a row in the list sets
+// it; the other views open on it. null = nothing picked (context follows the
+// newest response).
+let stepId = null;
 let ctxEvFilter = 'all';    // context events filter
 let ctxSort = localStorage.getItem('cctrace-ctx-sort') === 'order' ? 'order' : 'size';
 // The three readings of one selection. The deck is a preference, so it
@@ -70,11 +80,10 @@ let ctxRange = null;
 let ctxZoom = 1;            // 1 = fit; >1 = the overview is N screens wide
 let ctxFocusKey = '';       // context graph zoom (a node key; falls back to root)
 let ctxSelKey = '';         // context graph selection (the window deck's pick)
-// The inspector — one right panel for every deck. Open while there is
-// a pick and the reader has not closed it; × / Esc closes, the next
-// pick reopens. The facet is a preference: it holds across picks and
+// The inspector: one right panel for every deck. A pick opens it, x or Esc
+// closes it. The facet is a preference: it holds across picks and
 // falls back to content when the picked thing lacks it.
-let ctxInspOpen = true;
+let ctxInspOpen = false;
 let ctxFacet = 'content';
 let ctxEvSel = null;        // the events deck's pick: { key, pairId } of a rolled run
 let ctxAddr = null;         // the current thread's pairId -> {ord, step} map

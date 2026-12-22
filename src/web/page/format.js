@@ -67,6 +67,9 @@ function getStatusClass(status) {
 
 function passesFilters(pair) {
   if (pair.prior && !showPrior) return false;
+  // A text filter searches everything: a match must never sit behind the
+  // background control unseen.
+  if (BACKGROUND[pair._cat] && !showBackground && activeCat === 'all' && !filter) return false;
   if (activeCat !== 'all' && pair._cat !== activeCat) return false;
   if (filter) {
     const q = filter.toLowerCase();
@@ -79,6 +82,11 @@ function passesFilters(pair) {
     if (!parts.join(' ').toLowerCase().includes(q)) return false;
   }
   return true;
+}
+// The address of a place in the run: ask 3, step 4 -> "3.4". One format
+// everywhere: outline, conversation, tape, chart, list, citation.
+function addrStr(ord, step) {
+  return ord == null ? '' : (ord + 1) + (step ? '.' + step : '');
 }
 function visibleList() { return pairs.filter(passesFilters); }
 
@@ -120,3 +128,7 @@ window.copySessSid = function(ev, el) {
     setTimeout(function() { el.classList.remove('copied'); el.textContent = was; }, 1200);
   });
 };
+// Three decimals under a dollar, so the points line up down a column.
+function columnCost(n) { return n >= 1 ? fmtCost(n) : n < 0.001 ? '<$0.001' : '$' + n.toFixed(3); }
+// What a category is called wherever a reader meets it.
+function catName(c) { return c.id === 'messages' ? 'Model calls' : c.label; }

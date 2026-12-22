@@ -131,7 +131,7 @@ if (document.createElement && document.body) {
     if (b && b.text.trim()) {
       h += '<div class="peek-l">' + escapeHtml(b.label) + '</div>' +
         '<pre class="peek-b">' + escapeHtml(b.text) + '</pre>';
-      if (b.more) h += '<div class="peek-more">+' + b.more.toLocaleString() + ' more lines \u2014 click the row to open it</div>';
+      if (b.more) h += '<div class="peek-more">+' + b.more.toLocaleString() + ' more lines </div>';
     }
     pk.innerHTML = h;
     pk.classList.add('show');
@@ -145,7 +145,8 @@ if (document.createElement && document.body) {
     pk.style.top = y + 'px';
   };
   document.addEventListener('mouseover', (e) => {
-    const sm = e.target && e.target.closest ? e.target.closest('summary[data-peek]') : null;
+    // The numbers at a line's right edge have their own tip.
+    const sm = e.target && e.target.closest && !e.target.closest('.w-meta') ? e.target.closest('summary[data-peek]') : null;
     if (sm === pkFor) return;
     clearTimeout(pkTimer);
     pk.classList.remove('show');

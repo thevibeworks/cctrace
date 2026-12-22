@@ -68,6 +68,13 @@ selPurge.onclick = () => {
 if (IS_SNAPSHOT) selectToggle.style.display = 'none';
 
 filterEl.oninput = () => { filter = filterEl.value; render(); refreshDetailNav(); };
+bgToggle.onclick = () => {
+  showBackground = !showBackground;
+  try { localStorage.setItem('cctrace-background', showBackground ? '1' : '0'); } catch (_) {}
+  if (!showBackground && BACKGROUND[activeCat]) activeCat = 'all';
+  render();
+  refreshDetailNav();
+};
 priorToggle.onclick = () => {
   showPrior = !showPrior;
   priorToggle.classList.toggle('active', showPrior);
@@ -89,6 +96,7 @@ clearBtn.onclick = () => {
   convoKey = null;
   tailPill.classList.remove('show');
   if (replay.active) exitReplay();
-  if (detailId) location.hash = '';
+  stepId = null;
+  if (detailId) closeEvidence();
   render();
 };

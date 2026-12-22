@@ -1,17 +1,19 @@
 // ---- Detail panel ----
 
+// The request behind a step: what it was, what it cost, its headers and
+// bodies, then the conversation it carried. The same panel in every view.
+
 function detailNavHtml(id) {
-  const vis = visibleList();
-  const vIdx = vis.findIndex(p => p.id === id);
-  const pos = vIdx === -1
-    ? 'filtered out'
-    : (vIdx + 1) + ' / ' + vis.length + (vis.length !== pairs.length ? ' shown' : '');
+  const ids = evidenceList();
+  const i = ids.indexOf(id);
+  const place = places().at[id] || {};
   return '<div class="detail-top">' +
-    '<a class="btn btn-icon" href="#" title="Close (Esc)">\u2715</a>' +
-    '<button class="btn btn-icon" onclick="navDetail(-1)"' + (vIdx <= 0 ? ' disabled' : '') + ' title="Previous shown request (k)">\u2039</button>' +
-    '<button class="btn btn-icon" onclick="navDetail(1)"' + (vIdx === -1 || vIdx >= vis.length - 1 ? ' disabled' : '') + ' title="Next shown request (j)">\u203a</button>' +
-    '<span class="detail-pos">' + pos + '</span>' +
-    '<button class="detail-id" data-id="' + escapeHtml(id) + '" onclick="copyReqId(event, this)" title="request id \u2014 click to copy">' + escapeHtml(id) + '</button>' +
+    '<span class="d-addr mono">' + (addrStr(place.ord, place.step) || 'request') + '</span>' +
+    '<span class="d-pos">' + (i === -1 ? '' : (i + 1) + ' of ' + ids.length) + '</span>' +
+    '<button class="icon-btn" onclick="navDetail(-1)"' + (i <= 0 ? ' disabled' : '') + ' aria-label="Previous request" title="Previous (k)">' + UI_ICONS.arrowUp + '</button>' +
+    '<button class="icon-btn" onclick="navDetail(1)"' + (i === -1 || i >= ids.length - 1 ? ' disabled' : '') + ' aria-label="Next request" title="Next (j)">' + UI_ICONS.arrowDown + '</button>' +
+    '<button class="btn d-id mono" data-id="' + escapeHtml(id) + '" onclick="copyReqId(event, this)" title="Request id\n' + escapeHtml(id) + '\n---\n> click copies it">' + escapeHtml(id.slice(0, 8)) + '</button>' +
+    '<button class="icon-btn" onclick="closeEvidence()" aria-label="Close" title="Close (Esc)">' + UI_ICONS.x + '</button>' +
   '</div>';
 }
 
@@ -21,101 +23,47 @@ function refreshDetailNav() {
   if (nav) nav.outerHTML = detailNavHtml(detailId);
 }
 
-// ---- In-document nav rail ----
-// Jump within the open conversation: top/bottom, prev/next turn,
-// prev/next user prompt, system prompt. One rail overlays the session
-// convo, one the request detail panel; same targets, same keys.
-const RAIL_BUTTONS = [
-  { act: 'top', label: UI_ICONS.chevronsUp, title: 'Jump to top (g)' },
-  { act: 'sys', label: UI_ICONS.fileText, title: 'System prompt (s)' },
-  { gap: true },
-  { act: 'tprev', label: UI_ICONS.arrowUp, title: 'Previous turn (k)' },
-  { act: 'tnext', label: UI_ICONS.arrowDown, title: 'Next turn (j)' },
-  { gap: true },
-  { act: 'uprev', label: UI_ICONS.cornerLeftUp, title: 'Previous user prompt (p)' },
-  { act: 'unext', label: UI_ICONS.cornerLeftDown, title: 'Next user prompt (u)' },
-  { gap: true },
-  { act: 'bottom', label: UI_ICONS.chevronsDown, title: 'Jump to bottom (G)' },
-];
-
-function railJump(container, act) {
-  if (!container) return;
-  if (act === 'top') { container.scrollTop = 0; return; }
-  if (act === 'bottom') { container.scrollTop = container.scrollHeight; return; }
-  const cbox = container.getBoundingClientRect();
-  if (act === 'sys') {
-    const el = container.querySelector('.sys-fold');
-    if (el) {
-      el.open = true;
-      container.scrollTop += el.getBoundingClientRect().top - cbox.top - 8;
-    }
-    return;
-  }
-  const sel = act === 'uprev' || act === 'unext' ? '.turn-user' : '.turn';
-  const dir = act === 'uprev' || act === 'tprev' ? -1 : 1;
-  let target = null;
-  for (const el of container.querySelectorAll(sel)) {
-    const rel = el.getBoundingClientRect().top - cbox.top;
-    if (dir > 0) { if (rel > 6) { target = el; break; } }
-    else { if (rel < -6) target = el; else break; }
-  }
-  if (target) container.scrollTop += target.getBoundingClientRect().top - cbox.top - 8;
-}
-
-function initRail(railEl, getContainer) {
-  let html = '';
-  for (const b of RAIL_BUTTONS) {
-    html += b.gap
-      ? '<span class="rail-gap"></span>'
-      : '<button data-act="' + b.act + '" aria-label="' + b.title + '" title="' + b.title + '">' + b.label + '</button>';
-  }
-  railEl.innerHTML = html;
-  railEl.querySelectorAll('button').forEach(btn => {
-    btn.onclick = () => railJump(getContainer(), btn.dataset.act);
-  });
-}
-initRail(document.getElementById('rail-session'), () => convoEl);
-initRail(document.getElementById('rail-detail'), () => detailEl);
-
 function renderDetail(id) {
   const pair = detailOriginal && detailOriginal.id === id ? detailOriginal : pairs.find(p => p.id === id);
   if (!pair) {
-    return detailNavHtml(id) + '<div class="empty">Request "' + escapeHtml(id) + '" not found' +
-      (pairs.length === 0 ? ' (no requests loaded yet)' : '') +
-      ' &mdash; <a href="#">back to list</a></div>';
+    return detailNavHtml(id) + '<div class="empty">Request "' + escapeHtml(id) + '" is not on this page' +
+      (pairs.length === 0 ? ' (nothing loaded yet)' : '') + '. <a href="#/requests">Back to the list</a></div>';
   }
   const { request, response, duration } = pair;
   const cat = CAT_BY_ID[pair._cat] || CAT_BY_ID.other;
-  const status = response ? response.status : 'ERR';
-
-  let html = detailNavHtml(id) +
-    '<div class="detail-req">' +
-      '<span class="method">' + escapeHtml(request.method) + '</span>' +
-      '<span class="status-code ' + getStatusClass(response && response.status) + '">' + status + '</span>' +
-      '<span class="cat-badge" style="--cat:' + cat.color + '">' + cat.label + '</span>' +
-      (pair.prior ? '<span class="prior-badge" title="merged from a previous run of this session">prev \u00b7 ' + escapeHtml(pair.prior) + '</span>' : '') +
-      '<span class="detail-url">' + escapeHtml(request.url) + '</span>' +
-      '<span class="duration">' + formatDuration(duration) + '</span>' +
-      '<span class="time">' + fmtDateTime(new Date(request.timestamp * 1000)) + '</span>' +
+  const status = response ? response.status : 0;
+  const subject = pair._cat === 'messages' ? callSubject(pair) : '';
+  const place = places().at[id];
+  // Where it sits in the other views: the same selection, one click away.
+  const inSession = place && place.thread && view !== 'session'
+    ? '<a href="' + threadHash(place.thread.key) + (place.ord != null ? '/~' + addrStr(place.ord, place.step) : '') + '">Read in Session</a>' : '';
+  const inContext = place && view !== 'context' && wireDialect(pair)
+    ? '<a href="' + ctxHash(place.thread.key, ctxMode) + '">Open its context</a>' : '';
+  let html = detailNavHtml(id) + '<div class="detail-body"><div class="detail-req">' +
+      (subject ? '<h2>' + subject + '</h2>' : '') +
+      '<div class="d-line mono"><span class="' + (status >= 200 && status < 400 ? 'ok' : 'err') + '">' + (status || 'no response') + '</span> ' +
+        escapeHtml(request.method) + ' ' + escapeHtml(request.url) + '</div>' +
+      '<div class="d-line"><i class="cat-dot" style="--cat:' + cat.color + '"></i>' + escapeHtml(cat.id === 'messages' ? 'Model call' : cat.label) +
+        ' \u00b7 ' + fmtDateTime(new Date(request.timestamp * 1000)) + (response ? ' \u00b7 ' + escapeHtml(fmtSpan(duration || 0)) : '') +
+        (pair.prior ? ' \u00b7 from an earlier run, <span class="mono">' + escapeHtml(pair.prior) + '</span>' : '') + '</div>' +
+      (inSession || inContext ? '<div class="d-line d-links">' + inSession + inContext + '</div>' : '') +
     '</div>';
-
-  // Chips (short identity) stay on top; then the Headers + Body folds
-  // (short or collapsed); the conversation is the megabyte tail, so it
-  // renders last — reaching Headers no longer means scrolling past it.
+  // Facts, then headers and bodies (short or folded), then the conversation:
+  // it is the megabyte tail, so nothing sits behind it.
   if (pair._cat === 'messages') html += messagesChips(pair);
   else if (pair._cat === 'tokens') html += tokensChips(pair);
+  else if (pair._cat === 'usage') html += renderUsagePanel(pair);
   html += headersSection(pair);
   html += rawSections(pair);
   if (pair._cat === 'messages' || pair._cat === 'tokens') html += renderConversation(pair);
-  else if (pair._cat === 'usage') html += renderUsagePanel(pair);
-  return html;
+  return html + '</div>';
 }
 
 // Values are escaped here, not by callers: fmtCost can emit "<$0.0001"
 // and wire-derived strings can hold anything — a chip must never be able
 // to open a tag.
 function kv(label, value, cls, title) {
-  return '<span class="chip ' + (cls || '') + '"' + (title ? ' title="' + escapeHtml(title) + '"' : '') + '><b>' + label + '</b>' + escapeHtml(value) + '</span>';
+  return '<span class="kv"' + (title ? ' title="' + escapeHtml(label + '\n' + title) + '"' : '') + '><b>' + label + '</b><span' + (cls ? ' class="' + cls + '"' : '') + '>' + escapeHtml(value) + '</span></span>';
 }
 
 function isNewestModelPair(pair) {
@@ -139,7 +87,7 @@ function messagesChips(pair) {
   if (m.stopReason) row1 += kv('stop', m.stopReason, m.stopReason === 'end_turn' || m.stopReason === 'tool_use' ? '' : 'warn');
   if (pair.response && pair.response.truncated) row1 += kv('stopped', 'early', 'warn', 'stream ended before completion \u2014 the partial response up to that point was captured (cctrace keeps capturing after a CLI abort)');
   if (m.serviceTier) row1 += kv('tier', m.serviceTier);
-  if (m.error) return '<div class="chips">' + row1 + '</div>';
+  if (m.error) return '<div class="kvs">' + row1 + '</div>';
   let row2 = '';
   row2 += kv('input', m.input.toLocaleString());
   row2 += kv('output', m.output.toLocaleString());
@@ -173,7 +121,7 @@ function messagesChips(pair) {
   }
   const cost = pairCost(m);
   if (cost && cost.total > 0) row2 += kv('cost', fmtCost(cost.total), '', costTitle(cost));
-  return '<div class="chips">' + row1 + '</div><div class="chips">' + row2 + '</div>';
+  return '<div class="kvs">' + row1 + row2 + '</div>';
 }
 
 function tokensChips(pair) {
@@ -184,34 +132,25 @@ function tokensChips(pair) {
   if (t.tokens != null) out += kv('input tokens', t.tokens.toLocaleString(), 'ok');
   if (Array.isArray(req.messages)) out += kv('messages', req.messages.length);
   if (Array.isArray(req.tools) && req.tools.length) out += kv('tools', req.tools.length);
-  return '<div class="chips">' + out + '</div>';
+  return '<div class="kvs">' + out + '</div>';
 }
 
-// extraHtml is raw (not escaped) — only trusted, renderer-built markup
-// like the subagent thread link goes there, never wire-derived strings.
+// One fold, everywhere: a line that says what is inside, then the inside.
+// extraHtml sits at the right edge and is raw: only renderer-built markup
+// goes there, never wire-derived strings.
 function fold(title, hint, body, cls, open, extraHtml, icon) {
-  // A conversation fold is PEEKABLE (item 12): hovering it opens the
-  // popover instead of a tooltip — the peek says everything the hint
-  // tip said and shows the first lines of the result besides. Two hover
-  // panels over one row is one too many, so the tip is not emitted here.
-  const peek = /fold-(tool|agent|skill|mcp|sys)/.test(String(cls || '')) ? ' data-peek' : '';
-  // A hint long enough to ellipsize gets the full text in the hover,
-  // led by the fold's own name — for a tool_use that reads "Edit" then
-  // the full file list the row truncated, then metrics/hints. The
-  // tooltip answers "what does the rest of this command/preview say"
-  // before the user has to open the fold.
+  // A conversation fold is peekable: dwelling on the closed line shows the
+  // first lines of its result, so it carries no tooltip of its own.
+  const peek = /fold-(tool|agent|skill|mcp|mem|sys|work)/.test(String(cls || '')) ? ' data-peek' : '';
   const hintTip = !peek && hint && hint.length > 60
-    ? ' data-tip="' + escapeHtml(String(title) + '\n' +
-        String(hint).slice(0, 600) + (hint.length > 600 ? '\u2026' : '') +
-        '\n---\n> click to expand') + '"'
+    ? ' data-tip="' + escapeHtml(String(title) + '\n' + String(hint).slice(0, 600) + (hint.length > 600 ? '\u2026' : '')) + '"'
     : '';
   return '<details class="fold ' + (cls || '') + '"' + (open ? ' open' : '') + '>' +
     '<summary' + peek + hintTip + '>' + (icon ? '<span class="fold-ico">' + icon + '</span>' : '') +
     '<span class="fold-title">' + escapeHtml(title) + '</span>' +
-    (hint ? '<span class="fold-hint">' + escapeHtml(hint) + '</span>' : '') +
-    (extraHtml || '') +
-    (hint ? '' : '<span class="fold-hint"></span>') +
+    '<span class="fold-hint">' + (hint ? escapeHtml(hint) : '') + '</span>' +
     '<button class="fold-btn fold-copy" onclick="copyFoldBody(event, this)">copy</button>' +
+    (extraHtml || '') +
     '</summary><div class="fold-body">' + body + '</div></details>';
 }
 
@@ -267,13 +206,14 @@ function textBlock(text, cls, md, copy) {
   const box = copy && t
     ? '<div class="pre-wrap"><button class="copy-btn" onclick="copyBlock(this)" title="Copy">' + COPY_SVG + '</button>' + inner + '</div>'
     : inner;
-  if (t.length <= 2000) return box;
+  // The agent's own words are never boxed: a final answer reads in full.
+  if (md || t.length <= 2000) return box;
   const lines = t.split('\n').length;
   return '<div class="msg-box">' +
     '<div class="msg-box-h"><span class="msg-box-n">' + fmtCompact(t.length) + ' chars \u00b7 ' +
       fmtCompact(lines) + ' line' + (lines === 1 ? '' : 's') + '</span>' +
     '<button class="msg-box-x" onclick="toggleBox(this)"' +
-      ' title="expand&#10;Drops this block\u2019s height limit so it reads with the page instead of inside its own scroll.">expand</button></div>' +
+      '>expand</button></div>' +
     '<div class="msg-box-s">' + box + '</div></div>';
 }
 window.toggleBox = function(btn) {
@@ -283,23 +223,6 @@ window.toggleBox = function(btn) {
   btn.textContent = open ? 'collapse' : 'expand';
   if (!open && box.scrollIntoView) box.scrollIntoView({ block: 'nearest' });
 };
-
-// The LAST turn is what the user came back to read — the final answer
-// renders in full, no click. Earlier turns keep the bounded box (they're
-// context, and expanding all of them makes the page a scroll marathon).
-// Runs after a convo render; a live patch that rebuilds the tail node
-// re-applies it via the expand-state carry in applyConvoParts.
-function unclampLastTurn() {
-  if (!convoEl.querySelectorAll) return; // headless test stub
-  const turns = convoEl.querySelectorAll('.turn');
-  if (!turns.length) return;
-  const last = turns[turns.length - 1];
-  for (const mb of last.querySelectorAll('.msg-box')) {
-    if (mb.classList.contains('open')) continue;
-    const btn = mb.querySelector(':scope > .msg-box-h > .msg-box-x');
-    if (btn) window.toggleBox(btn);
-  }
-}
 
 // ---- Harness notes fold to one line (item 10) ----
 // Claude Code stacks the same nudges onto almost every step — as
@@ -323,7 +246,7 @@ function harnessSplit(text) {
 // every byte, one click away (and inside item 11's scroll box).
 function sysFold(text) {
   const line = harnessNoteLine(text) || fmtCompact(String(text || '').length) + ' chars';
-  return fold('SYSTEM', line, textBlock(text, 'sys-note'), 'fold-sys');
+  return fold('Harness', line, textBlock(text, 'sys-note'), 'fold-sys');
 }
 function textOrHarness(text, md, copy) {
   const hs = harnessSplit(text);
@@ -338,13 +261,13 @@ function renderBlock(b, md) {
   if (type === 'text') return textOrHarness(b.text, md, true);
   if (type === 'thinking') {
     const t = b.thinking || '';
-    if (!t) return '<div class="block-note">thinking (no visible content)</div>';
-    return fold('thinking', fmtCompact(t.length) + ' chars \u00b7 ' + snippet(t, 90), textBlock(t, 'think'));
+    if (!t) return '';
+    return fold('Thinking', snippet(t, 120), textBlock(t, 'think'), 'fold-think');
   }
   if (type === 'redacted_thinking') return '<div class="block-note">redacted thinking</div>';
   if (type === 'tool_use' || type === 'server_tool_use') {
     const pv = toolPreview(b.name || '?', b.input, wsRoot()) || snippet(b.input, 110);
-    return fold(b.name || '?', pv ? '(' + pv + ')' : '', preBlock(formatJson(b.input)), 'fold-tool');
+    return fold(b.name || '?', pv, preBlock(formatJson(b.input)), 'fold-tool');
   }
   if (type === 'tool_result') {
     let body = '';
@@ -423,13 +346,12 @@ function renderImageBlock(b) {
   return '<div class="block-note">[image' + (mt ? ' \u00b7 ' + escapeHtml(mt) : '') + ']</div>';
 }
 
+// The request as sent, message by message. Plainer than the session's
+// reading: here the role IS a wire fact, so it is named.
 function renderTurn(role, content, tag) {
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : (Array.isArray(content) ? content : []);
   const inner = renderBlockRun(blocks, (b) => renderBlock(b, role === 'assistant'));
-  return '<div class="turn turn-' + escapeHtml(String(role)) + '">' +
-    '<div class="turn-role">' + escapeHtml(String(role)) +
-    (tag ? '<span class="turn-tag">' + escapeHtml(tag) + '</span>' : '') +
-    '</div>' + inner + '</div>';
+  return '<div class="msg msg-' + escapeHtml(String(role)) + '"><div class="msg-role">' + escapeHtml(String(role)) + (tag ? ' \u00b7 ' + escapeHtml(tag) : '') + '</div>' + inner + '</div>';
 }
 
 function renderSystem(system) {
@@ -445,8 +367,7 @@ function renderSystem(system) {
       : '';
     body += '<div class="sys-block">' + cc + textBlock(text) + '</div>';
   }
-  // .sys-fold is the nav rail's jump target (§ / s key).
-  return fold('system prompt', blocks.length + ' block' + (blocks.length === 1 ? '' : 's') + ' \u00b7 ' + fmtCompact(total) + ' chars', body, 'box sys-fold');
+  return fold('System prompt', fmtCompact(total) + ' chars in ' + blocks.length + ' block' + (blocks.length === 1 ? '' : 's'), body, 'box');
 }
 
 function renderTools(tools) {
@@ -455,8 +376,8 @@ function renderTools(tools) {
     const desc = String((t && t.description) || '').split('\n')[0];
     body += '<div class="tool-row"><span class="tool-name">' + escapeHtml((t && t.name) || '?') + '</span><span class="tool-desc">' + escapeHtml(desc.slice(0, 200)) + '</span></div>';
   }
-  const names = tools.map(t => (t && t.name) || '?').slice(0, 6).join(', ') + (tools.length > 6 ? ', ...' : '');
-  return fold('tools \u00b7 ' + tools.length, names, body, 'box');
+  const names = tools.map(t => (t && t.name) || '?').slice(0, 8).join(', ') + (tools.length > 8 ? ', \u2026' : '');
+  return fold(tools.length + ' tool' + (tools.length === 1 ? '' : 's'), names, body, 'box');
 }
 
 function renderConversation(pair) {
@@ -493,7 +414,7 @@ function renderConversation(pair) {
     for (const item of (done && done.output) || []) rblocks = rblocks.concat(openaiBlocks(item));
     if (rblocks.length) html += renderTurn('assistant', rblocks, 'response');
     if (!html) return '';
-    return '<div class="section"><h4>Conversation</h4>' + html + '</div>';
+    return '<div class="section"><h3>Conversation</h3>' + html + '</div>';
   }
   if (req.system) html += renderSystem(req.system);
   if (Array.isArray(req.tools) && req.tools.length) html += renderTools(req.tools);
@@ -508,7 +429,7 @@ function renderConversation(pair) {
     if (blocks && blocks.length) html += renderTurn('assistant', blocks, 'response');
   }
   if (!html) return '';
-  return '<div class="section"><h4>Conversation</h4>' + html + '</div>';
+  return '<div class="section"><h3>Conversation</h3>' + html + '</div>';
 }
 
 function relTime(iso) {
@@ -550,7 +471,7 @@ function renderUsagePanel(pair) {
     rows += '<div class="ubar-row"><span class="ubar-label">credits</span><span class="ubar-pct" data-mask="usage" style="flex:none">' +
       (u.credits.used / d) + ' / ' + (u.credits.limit / d) + ' ' + escapeHtml(u.credits.currency) + '</span></div>';
   }
-  return '<div class="section"><h4>Usage limits</h4>' + rows + '</div>';
+  return '<div class="section"><h3>Usage limits</h3>' + rows + '</div>';
 }
 
 // ---- Headers section (DevTools-style): General + parsed k/v tables ----
@@ -644,8 +565,11 @@ function headersSection(pair) {
     general.push(['route', pair.error.via]);
     general.push(['attempts', String(pair.error.attempts)]);
   }
-  let html = '<div class="section"><h4>Headers</h4>';
-  html += '<details class="fold box" open><summary><span class="fold-title">general</span></summary>' +
+  let html = '<div class="section"><h3>Headers</h3>';
+  // The line above already says url, status and duration; this opens by
+  // itself only when something went wrong.
+  const trouble = !r || r.status >= 400 || r.truncated || pair.error;
+  html += '<details class="fold box"' + (trouble ? ' open' : '') + '><summary><span class="fold-title">general</span></summary>' +
     '<div class="fold-body"><div class="hdr-table">' + hdrRows(general) + '</div></div></details>';
   if (r) html += hdrFold('response headers', r.headers, false);
   html += hdrFold('request headers', pair.request.headers, false);
@@ -671,7 +595,7 @@ function rawSections(pair) {
   // For categories with a rich view the raw payloads stay collapsed; for
   // everything else the bodies are the content, so open them.
   const rich = pair._cat === 'messages' || pair._cat === 'tokens' || pair._cat === 'usage';
-  let html = '<div class="section"><h4>Body</h4>';
+  let html = '<div class="section"><h3>Body</h3>';
   if (pair.request.body && pair.request.body._cctrace_stub && (VIEW_RUN || !IS_SNAPSHOT)) {
     html += '<div class="block-note">Request body stored on disk. <a class="unfold" data-unfold="' + escapeHtml(pair.id) + '">load the original</a></div>';
   }

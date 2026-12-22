@@ -40,6 +40,7 @@ import { createTraceLog } from "./trace-log";
 import { setIdentityRedaction } from "./redact";
 import { parseArgs } from "util";
 import type { TracePair, TraceStart } from "./types";
+import { firstPromptOfPair } from "./session";
 
 // Live-UI port: DEFAULT_PORT (8722 — TRAC on a phone keypad) lives in
 // instances.ts so the discovery sweep and the allocation walk stay one list.
@@ -455,6 +456,14 @@ async function runSpec(args: string[]) {
   }
 }
 
+function openingPrompt(pairs: TracePair[]): string | undefined {
+  for (const p of pairs) {
+    const prompt = firstPromptOfPair(p);
+    if (prompt) return prompt.slice(0, 120);
+  }
+  return undefined;
+}
+
 // The --serve half of `cctrace view`: same target resolution, but the pairs
 // are seeded into the live web server instead of embedded in a file. The run
 // registers in the instance registry like any live capture (mode "view"), so
@@ -536,6 +545,8 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
     logFile: resolve(viewTracePath),
     mode: "view",
     client,
+    // What the trace is about, so the runs page can name this viewer.
+    firstPrompt: openingPrompt(result.pairs),
     startedAt: new Date().toISOString(),
   });
   if (tailing) {

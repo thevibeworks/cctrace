@@ -49,18 +49,18 @@ function renderPulse() {
     pulseAction = '';
     try { pulseAction = turnToolLabel({ role: 'assistant', blocks: responseBlocks(p) }) || ''; } catch (_) {}
   }
-  let cls = 'p-idle', label = 'idle', detail = '', tip = '';
+  let cls = 'p-idle', label = 'Idle', detail = '', tip = '';
   if (st.kind === 'none') {
-    label = 'no model call yet';
+    label = 'No model call yet';
     tip = 'live status\nNothing has reached /v1/messages on this run yet.';
   } else if (st.kind === 'flight') {
     cls = 'p-flight';
-    label = 'working…';
+    label = 'Working';
     detail = pulseElapsed(now - st.since);
     tip = 'live status\nA model call was forwarded and has not answered yet \u2014 the counter is its wall-clock so far.';
   } else if (st.kind === 'tools') {
     cls = 'p-tools';
-    label = 'waiting on tools';
+    label = 'Running tools';
     detail = pulseElapsed(now - st.since);
     tip = 'live status\nThe last reply stopped on tool_use and nothing has come back since \u2014 the harness is running its tools.';
   } else {
@@ -120,7 +120,7 @@ renderCats();
 // Offline snapshot: if pairs are embedded (static export), load them and
 // skip the WebSocket. Otherwise connect live.
 if (IS_SNAPSHOT) {
-  bootSay('opening ' + window.__PAIRS__.length.toLocaleString() + ' requests');
+  bootSay('Opening ' + window.__PAIRS__.length.toLocaleString() + ' requests');
   for (const p of window.__PAIRS__) ingestPair(p);
   bootDone();
   statusEl.textContent = 'snapshot';
@@ -131,7 +131,7 @@ if (IS_SNAPSHOT) {
   if (IS_VIEW) {
     // Reading a finished trace: no auto-tail, the document opens where
     // documents open. The socket still loads the pairs.
-    statusEl.textContent = 'view';
+    statusEl.textContent = 'saved';
     statusEl.className = 'status snapshot';
     autoScroll = false;
     autoScrollBtn.classList.remove('active');

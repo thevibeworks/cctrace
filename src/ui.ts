@@ -1,9 +1,9 @@
 import type { TracePair } from "./types";
 import { CATEGORIES, categorizeUrl } from "./categorize";
 import { clientLabel, wireTables } from "./clients";
-import { CLIENT_ICONS, CCTRACE_MARK } from "./icons";
+import { CLIENT_ICONS } from "./icons";
 import { UI_ICONS } from "./vendor/ui-icons";
-import { CHROME_CSS, NAV_SCRIPT, PREFS_SCRIPT } from "./chrome";
+import { FRAME_CSS, PREFS_SCRIPT, barHtml, promptLine } from "./chrome";
 import {
   parseSse,
   fmtCompact,
@@ -148,26 +148,16 @@ import {
   chaptersOf,
 } from "./replay";
 
-// The whole web UI lives in this file: one self-contained HTML page serving
-// three views — the Requests list (with a split detail panel) and the Session
-// view (wire timeline + reconstructed conversation side by side). The same
-// page powers the live server (WebSocket) and offline snapshots (__PAIRS__).
+// The trace page: one self-contained HTML file. This module assembles it from
+// the frame (src/chrome.ts), the stylesheet and script files in src/web/, and
+// the pure functions they call. The same page serves live runs (WebSocket),
+// saved traces (cctrace view) and offline snapshots (__PAIRS__).
 
-// The cctrace mark: "cc" monogram + a dot->ring trace line. Kept as raw
-// geometry (no font) so it renders identically inline and as a favicon.
-// The mark lives in src/icons.ts (one source for every surface). Here it
-// is the header lockup and the favicon; the favicon must be self-contained
-// (a data: URL cannot read the page's custom properties), so it carries the
+// The favicon cannot read the page's custom properties, so it carries the
 // same clay with the ink flipped by its own media query.
-const HEADER_LOGO = CCTRACE_MARK;
 const FAVICON_HREF = "data:image/svg+xml," + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><style>@media(prefers-color-scheme:dark){.ink{stroke:#f0efec}}</style><g fill="none" stroke-linecap="round"><path stroke="#d97757" stroke-width="30" d="M270.75 175.6A125 125 0 1 0 270.75 336.4"/><path stroke="#d97757" stroke-width="30" d="M395.75 175.6A125 125 0 1 0 395.75 336.4"/><line class="ink" stroke="#0b0b0b" stroke-width="12" x1="258" y1="256" x2="448" y2="256"/><circle fill="#d97757" stroke="none" cx="448" cy="256" r="20"/></g></svg>`,
 );
-const GITHUB_ICON = `<svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>`;
-
-const DASH_ICON = UI_ICONS.layoutGrid;
-const DEST_ICONS = { requests: UI_ICONS.listFilter, session: UI_ICONS.messagesSquare, context: UI_ICONS.chartNoAxesColumn };
-
 
 /** Run identity shown in the page header. All fields optional: `cctrace view`
  * rebuilds from a saved trace where the original cwd is unknown. */
@@ -238,7 +228,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
   buildSession, mainThread, toolPreview, wsPath, wsRelText, cwdFromText,
   harnessPrompt, harnessTurnKind, firstPromptOfPair, harnessNoteKind, harnessNoteHead, harnessNotes,
   harnessNoteLine, memoryOp, continuationSummaryTurn, loopTurns, threadTimeSplit, escHtml,
-  diffHunk, richToolBody, clientLabel,
+  diffHunk, richToolBody, clientLabel, promptLine,
 ];
 
 // Order matters: these share ONE script scope, and top-level statements run
@@ -261,6 +251,123 @@ function pageData(meta: PageMeta): string {
     "\n" + PAGE_FUNCTIONS.map((f) => f.toString()).join("\n");
 }
 
+/** The page's own markup, inside the shared frame. Ids are the contract with
+ * the scripts in src/web/page/. */
+function shellHtml(): string {
+  const bar = barHtml({
+    who: `<span class="runid" id="ctx"></span><span class="status disconnected" id="status">offline</span>`,
+    menu: `<div id="who-facts"></div><div id="inst"></div><hr><a class="mi" id="dash-link" href="/dashboard" hidden><span class="mi-l">All runs</span><span class="mi-r">every live and recorded run</span></a>`,
+    tabs: `<button class="tab" id="tab-session">Session</button>
+      <button class="tab" id="tab-context">Context</button>
+      <button class="tab" id="tab-requests">Requests</button>
+      <a class="tab" id="tab-runs" href="/dashboard" hidden>Runs</a>`,
+    tools: `<span id="trunc"></span>
+    <span class="totals" id="stats"></span>
+    <span id="tb-find">
+      <input type="text" class="field" id="sfind" aria-label="Find in session" placeholder="Find" title="Find in this session (/)&#10;Opens the folds that hold the text.&#10;---&#10;&gt; Enter next, Shift+Enter previous, Esc clears">
+      <span id="sfind-count"></span>
+    </span>
+    <button class="btn" id="replay-toggle" aria-pressed="false" title="Replay&#10;Step through the run as it happened. The tape opens to its full lanes and the page shows only what had landed by the playhead.&#10;---&#10;&gt; arrows step, Space plays, drag scrubs, shift+drag selects a slice">${UI_ICONS.play}<span>Replay</span></button>
+    <div class="menu-right" id="act-wrap">
+      <button class="icon-btn" id="actions-toggle" aria-label="More" aria-haspopup="true" aria-expanded="false" aria-controls="act-menu">${UI_ICONS.ellipsis}</button>
+      <div class="menu" id="act-menu">
+        <button class="mi" id="theme-toggle"></button>
+        <button class="mi" id="mask-toggle"></button>
+        <div id="mask-keys"></div>
+        <button class="mi" id="focus-toggle" aria-pressed="false"><span class="mi-l">Focus on reading</span><span class="mi-r mono">f</span></button>
+        <button class="mi" id="keys-toggle"><span class="mi-l">Keyboard</span><span class="mi-r mono">?</span></button>
+        <div id="act-run"></div>
+        <hr>
+        <div class="menu-foot"><span id="ver"></span><a href="https://github.com/thevibeworks/cctrace" target="_blank" rel="noopener">GitHub</a></div>
+      </div>
+    </div>`,
+  });
+  return `${bar}
+  <h1 class="sr" id="page-title">Session</h1>
+  <!-- The loading shell: markup, not a render. It sits BEFORE the data
+       script, so the browser paints the frame while a hundred megabytes of
+       trace are still parsing or streaming. Boot removes it. -->
+  <div id="boot" role="status" aria-live="polite">
+    <div id="boot-n">Loading trace</div>
+    <div class="boot-rows">${'<span class="boot-row"></span>'.repeat(18)}</div>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <div id="views">
+    <section id="session-view" aria-label="Session">
+      <div id="replay-bar">
+        <div id="rp-lanes" data-depth="map">
+          <div id="rp-gut"></div>
+          <div id="rp-scroll">
+            <div id="rp-lanes-track">
+              <div id="rp-axis"></div>
+              <div id="rp-rules"></div>
+              <div id="rp-lanes-body"></div>
+              <div id="rp-breaks"></div>
+              <div id="rp-veil"></div>
+              <div id="rp-slice"></div>
+              <div id="rp-handle"></div>
+              <div id="rp-read"></div>
+            </div>
+          </div>
+        </div>
+        <div class="rp-transport">
+          <button class="icon-btn" id="rp-restart" title="Start of this session (Home)" aria-label="Jump to start">${UI_ICONS.skipBack}</button>
+          <button class="icon-btn" id="rp-play" title="Play or pause (Space)&#10;Waits longer than 2s are cut to 2s." aria-label="Play or pause">${UI_ICONS.play}</button>
+          <button class="icon-btn" id="rp-end" title="End of the tape (End)&#10;On a live run that is the live edge; replay follows it from there." aria-label="Jump to end">${UI_ICONS.skipForward}</button>
+          <span class="rp-speeds">
+            <button class="btn rp-speed active" data-speed="1">1x</button>
+            <button class="btn rp-speed" data-speed="2">2x</button>
+            <button class="btn rp-speed" data-speed="8">8x</button>
+            <button class="btn rp-speed" data-speed="60">60x</button>
+          </span>
+          <span id="rp-time">0:00 / 0:00</span>
+          <span id="rp-slice-chip"></span>
+          <span id="rp-live"></span>
+          <button class="btn" id="rp-exit"></button>
+        </div>
+      </div>
+      <div id="session-main">
+        <button id="threads-dismiss" aria-label="Close outline" tabindex="-1"></button>
+        <aside id="threads" aria-label="Outline"></aside>
+        <div id="reading">
+          <div id="session-heading">
+            <button class="icon-btn" id="threads-toggle" aria-label="Hide outline" aria-controls="threads" aria-expanded="true">${UI_ICONS.listTree}</button>
+            <a class="btn" id="thread-parent" hidden></a>
+            <select class="field" id="thread-jump" aria-label="Thread"></select>
+            <div class="facts" id="session-chips" role="group" aria-label="Session totals" tabindex="0"></div>
+          </div>
+          <main id="convo"></main>
+          <button id="tail-pill">New activity</button>
+        </div>
+      </div>
+    </section>
+    <section id="context-view" aria-label="Context"></section>
+    <section id="requests-view" aria-label="Requests">
+      <div class="band" id="toolbar">
+        <input type="text" class="field" id="filter" aria-label="Filter requests" placeholder="Filter requests" title="Filter requests (/)&#10;Matches the url, status, headers and bodies.">
+        <div id="cats" role="group" aria-label="Category"></div>
+        <span class="band-gap"></span>
+        <button class="btn" id="bg-toggle" aria-pressed="false"></button>
+        <button class="btn active" id="prior-toggle" title="Earlier runs&#10;Requests merged from earlier runs of this same session.">earlier runs</button>
+        <button class="btn" id="select-toggle" title="Select to purge&#10;Pick requests to delete from the trace file. Removal is permanent.&#10;---&#10;&gt; Esc leaves selection">select</button>
+        <span id="sel-actions">
+          <span id="sel-count"></span>
+          <button class="btn" id="sel-shown" title="Selects every request currently listed. Filter first.">all shown</button>
+          <button class="btn" id="sel-none">none</button>
+          <button class="btn" id="sel-purge" title="Purge selected&#10;Removes the requests from the page AND rewrites the trace file. There is no undo.">purge</button>
+        </span>
+        <button class="btn active" id="autoscroll" title="Stay at the newest request as it arrives">tail</button>
+        <button class="btn" id="clear" title="Empties this page only. The trace file is untouched.">clear</button>
+      </div>
+      <main id="pairs"><div class="empty" role="status">Loading trace</div></main>
+    </section>
+    <aside id="detail" aria-label="Request"></aside>
+  </div>
+  <div id="pulse"></div>
+  <div id="keys" role="dialog" aria-label="Keyboard" hidden></div>
+`;
+}
+
 export function getLiveHtml(meta: PageMeta = {}): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -271,151 +378,18 @@ export function getLiveHtml(meta: PageMeta = {}): string {
   <link rel="icon" href="${FAVICON_HREF}">
   <script>${PREFS_SCRIPT}</script>
   <style>
-    ${CHROME_CSS}
+${FRAME_CSS}
 ${pageCss}
   </style>
 </head>
 <body>
-  <!-- The frame (0.48): a destination RAIL on the left carrying the run's
-       identity, and a header over the work surface that says what THIS
-       destination is. The card that answers "what am I looking at" belongs
-       to the navigation, not to a strip above the content; the header then
-       spends its width on the destination's own numbers and controls. -->
-  <div id="shell">
-  <nav id="nav" aria-label="destinations">
-    <a class="brand" href="#" title="cctrace &#8212; requests">${HEADER_LOGO}<b>cctrace</b></a>
-    <div class="runcard">
-      <span class="ctx" id="ctx"></span>
-      <span class="status disconnected" id="status">offline</span>
-    </div>
-    <div class="dests">
-      <button class="dest active" id="tab-requests" aria-label="Requests"><span class="gl">${DEST_ICONS.requests}</span><span class="lb">Requests</span><span class="n" id="dest-n-req"></span></button>
-      <button class="dest" id="tab-session" aria-label="Sessions"><span class="gl">${DEST_ICONS.session}</span><span class="lb">Sessions</span><span class="n" id="dest-n-sess"></span></button>
-      <button class="dest" id="tab-context" aria-label="Context" title="context&#10;The agent&#8217;s context window over time. An interactive overview on top &#8212; one column per wire request, a second track for where its time went &#8212; then three readings of what you select: the WINDOW (what the model is carrying, decomposed), the STREAM (every record the run produced, injections inline), and the EVENTS (what grew or reclaimed it).&#10;---&#10;&gt; drag the overview to select a range, wheel to zoom, click a column to pin it"><span class="gl">${DEST_ICONS.context}</span><span class="lb">Context</span><span class="n" id="dest-n-ctx"></span></button>
-      <a class="dest" id="dash-link" aria-label="Runs" href="/dashboard" hidden title="dashboard&#10;Every live instance and recent run, all projects sharing this data dir.&#10;Any instance serves the same page."><span class="gl">${DASH_ICON}</span><span class="lb">Runs</span></a>
-    </div>
-    <div class="navfoot">
-      <span class="inst" id="inst"></span>
-      <span class="nav-icons">
-        <span class="ver" id="ver"></span>
-        <button class="icon-btn" id="mask-toggle" title="mask identity"></button>
-        <button class="icon-btn" id="theme-toggle" title="theme"></button>
-        <a class="icon-btn" href="https://github.com/thevibeworks/cctrace" target="_blank" rel="noopener" aria-label="GitHub" title="GitHub">${GITHUB_ICON}</a>
-      </span>
-    </div>
-  </nav>
-  <div id="work">
-  <header>
-    <button class="icon-btn" id="nav-toggle" aria-label="Collapse navigation" aria-controls="nav" aria-expanded="true" title="Collapse navigation">${UI_ICONS.panelLeftClose}</button>
-    <h1 id="page-title">Requests</h1>
-    <span class="count" id="stats"></span>
-    <span class="trunc" id="trunc"></span>
-    <span id="act-wrap"><button class="icon-btn" id="actions-toggle" aria-label="Trace actions" aria-expanded="false" aria-controls="act-menu" title="Trace actions">${UI_ICONS.ellipsis}</button><div class="act-menu" id="act-menu" aria-label="Trace actions"></div></span>
-  </header>
-  <!-- Toolbar grammar: scope narrows left to right — the list group
-       (query + list-scoped toggles), then page behavior, then the trace
-       controls holding the right edge in both views. Groups are spans so
-       the session view hides whole groups, not button ids. Destinations
-       are not here: they live on the rail. -->
-  <div class="toolbar" id="toolbar">
-    <span class="tb-group" id="tb-list">
-      <input type="text" id="filter" aria-label="Filter requests" placeholder="Filter requests" title="Filter by URL, method, or status (/)">
-      <button id="prior-toggle" class="active" title="previous runs&#10;Requests merged from earlier runs of this session — same wire session id, older trace files.&#10;---&#10;> click shows/hides them in the list">prev runs</button>
-      <button id="select-toggle" title="select to purge&#10;Pick requests to delete from the trace file — a privacy tool, removal is permanent.&#10;---&#10;> rows grow a check gutter · Esc leaves selection">select</button>
-      <span id="sel-actions">
-        <span id="sel-count"></span>
-        <button id="sel-shown" title="select all shown&#10;Selects every request currently listed.&#10;---&#10;> filter first — pick a category chip, then select all shown">all shown</button>
-        <button id="sel-none" title="clear the selection">none</button>
-        <button id="sel-purge" title="purge selected&#10;Removes the selected requests from the page AND rewrites the backing .jsonl trace file(s).&#10;---&#10;> no undo — a confirm dialog spells out what gets deleted">purge</button>
-      </span>
-    </span>
-    <span class="tb-group" id="tb-find">
-      <input type="text" id="sfind" aria-label="Find in session" placeholder="Find in session" title="Find in session (/)&#10;Enter: next hit; Shift+Enter: previous; Esc: clear">
-      <span id="sfind-count"></span>
-    </span>
-    <span class="tb-group" id="tb-page">
-      <button id="autoscroll" class="active" title="tail&#10;Stick to the newest request as pairs arrive.&#10;---&#10;> click toggles">tail</button>
-      <button id="clear" title="clear the page&#10;Empties the request list on this page only — the trace file is untouched.">clear</button>
-    </span>
-    <span class="tb-group" id="tb-trace">
-      <button id="replay-toggle" title="replay&#10;Step back through the session as it happened: the trajectory strip — lanes over wall-clock — above, the loop row — where in the agent's loop the cursor sits — under it, the beat at the top of the outline.&#10;---&#10;> ←/→ step turns · shift+←/→ step requests · [ / ] jump chapters&#10;> Space plays · drag scrubs · shift+drag selects a slice&#10;> wheel zooms the strip · click a span jumps there&#10;> F presentation · Esc peels present, then replay">${UI_ICONS.play}<span>replay</span></button>
-      <button class="icon-btn" id="focus-toggle" aria-label="Focus session" aria-pressed="false" title="Focus session">${UI_ICONS.maximize}</button>
-    </span>
-  </div>
-  <div class="cats" id="cats"></div>
-  <!-- The loading shell (item 5): markup, not a render — it sits BEFORE the
-       data script, so the browser paints the rail, the header and a
-       skeleton of rows while a hundred megabytes of trace are still
-       parsing or streaming. Boot removes it once the pairs are in. -->
-  <div id="boot" role="status" aria-live="polite">
-    <div class="boot-line" id="boot-n">loading trace</div>
-    <div class="boot-rows">${'<span class="boot-row"></span>'.repeat(22)}</div>
-  </div>
-  <div id="notice" hidden></div>
-  <div id="split">
-    <main id="pairs"><div class="boot-wait" role="status">Loading trace...</div></main>
-    <aside id="detail"></aside>
-    <div class="nav-rail" id="rail-detail"></div>
-  </div>
-  <div id="session-view">
-    <div id="replay-bar">
-      <div id="rp-lanes" data-depth="map" title="trajectory&#10;Lanes over wall-clock: the human's prompts, the model's requests, the tool gaps, the subagents, and the harness marks (✂ compaction, ✗ failed). The selected thread draws full, the others ghost; the faint marker tracks where the conversation is scrolled. While replaying, everything right of the playhead is dimmed — it has not happened yet.&#10;---&#10;> click jumps the conversation there · ⏵ replays · wheel zooms&#10;> replaying: drag scrubs · shift+drag selects a slice&#10;> the ▾ chevron folds the lanes to the clock row">
-        <div id="rp-gut"></div>
-        <div id="rp-scroll">
-          <div id="rp-lanes-track">
-            <div id="rp-axis"></div>
-            <div id="rp-rules"></div>
-            <div id="rp-lanes-body"></div>
-            <div id="rp-breaks"></div>
-            <div id="rp-veil"></div>
-            <div id="rp-slice"></div>
-            <div id="rp-handle"></div>
-            <div id="rp-read"></div>
-          </div>
-        </div>
-      </div>
-      <div class="rp-transport">
-        <button class="rp-btn" id="rp-restart" title="jump to start&#10;> key: Home" aria-label="Jump to start">${UI_ICONS.skipBack}</button>
-        <button class="rp-btn" id="rp-play" title="play / pause&#10;Idle gaps compress to ≤2s.&#10;> key: Space · speeds 1/2/8/60x" aria-label="Play or pause">${UI_ICONS.play}</button>
-        <button class="rp-btn" id="rp-end" title="jump to the end of the tape&#10;On a live run that is the live edge — replay tails from there.&#10;> key: End" aria-label="Jump to end">${UI_ICONS.skipForward}</button>
-        <span class="rp-speeds">
-          <button class="rp-speed active" data-speed="1">1x</button>
-          <button class="rp-speed" data-speed="2">2x</button>
-          <button class="rp-speed" data-speed="8">8x</button>
-          <button class="rp-speed" data-speed="60">60x</button>
-        </span>
-        <span id="rp-time">0:00 / 0:00</span>
-        <span id="rp-slice-chip"></span>
-        <span id="rp-live"></span>
-        <button class="rp-btn" id="rp-exit"></button>
-      </div>
-    </div>
-    <div id="session-heading">
-      <button class="icon-btn" id="threads-toggle" aria-label="Collapse session navigation" aria-controls="threads" aria-expanded="true" title="Collapse session navigation">${UI_ICONS.listTree}</button>
-      <a id="thread-parent" hidden></a>
-      <select id="thread-jump" aria-label="Jump to thread"></select>
-      <div class="chips" id="session-chips" role="group" aria-label="Session statistics" tabindex="0"></div>
-    </div>
-    <div id="session-main">
-      <button id="threads-dismiss" aria-label="Close session navigation" tabindex="-1"></button>
-      <aside id="threads" aria-label="Session navigation"></aside>
-      <main id="convo"></main>
-      <div class="nav-rail" id="rail-session"></div>
-    </div>
-    <button id="tail-pill" title="Jump to the newest turn">↓ new activity</button>
-    <div id="pulse"></div>
-  </div>
-  <div id="context-view"></div>
-  </div><!-- /#work -->
-  </div><!-- /#shell -->
-
+  ${shellHtml()}
   <!--CCTRACE_DATA--><!-- renderSnapshot injects window.__PAIRS__ HERE, after
        the shell markup: a 200 MB payload parsed in <head> is a blank tab
        until it finishes (item 5). -->
   <script>${markedSrc}</script>
   <script>
 ${pageData(meta)}
-${NAV_SCRIPT};
 ${PAGE_SCRIPT}
   </script>
 </body>

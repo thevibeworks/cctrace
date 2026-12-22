@@ -82,7 +82,7 @@ describe("page meta", () => {
   test("meta carries the traced client for the header chip + title", () => {
     const html = renderSnapshot([pairWith("hi")], { client: "codex" });
     expect(JSON.parse(metaPayload(html))).toEqual({ client: "codex" });
-    expect(html).toContain("ctx-client");
+    expect(html).toContain("CLIENT_ICONS"); // the bar draws the glyph from the page's own set
   });
 
   test("meta defaults to {} when unknown", () => {

@@ -1,30 +1,43 @@
 function catCounts() {
-  const counts = { all: pairs.length };
+  const counts = { all: 0, background: 0, backgroundFailed: 0 };
   for (const c of CATS) counts[c.id] = 0;
-  for (const p of pairs) counts[p._cat] = (counts[p._cat] || 0) + 1;
+  for (const p of pairs) {
+    counts[p._cat] = (counts[p._cat] || 0) + 1;
+    if (!BACKGROUND[p._cat]) { counts.all++; continue; }
+    counts.background++;
+    if (!p.response || p.response.status >= 400) counts.backgroundFailed++;
+  }
+  if (showBackground) counts.all += counts.background;
   return counts;
 }
 
+// The category filter: text toggles with counts, in the same band as the
+// text filter. Only categories this trace has, and only the ones currently
+// listed; the background control beside them owns the rest.
 function renderCats() {
   const counts = catCounts();
   const chip = (id, label, color, n) =>
-    '<div class="cat-chip ' + (activeCat === id ? 'active' : '') +
-    '" style="--cat:' + (color || 'var(--text-muted)') + (activeCat === id ? ';color:' + (color || 'var(--text)') : '') + '" data-cat="' + id + '">' +
-    (id === 'all' ? '' : '<span class="dot"></span>') +
-    '<span>' + label + '</span><span class="n">' + n + '</span></div>';
-  let html = chip('all', 'All', 'var(--accent)', counts.all);
-  // Only categories this trace actually has: a codex run never issues
-  // count_tokens or oauth/usage calls, and an empty chip is dead weight.
-  // The active category stays visible even at zero so a live filter can
-  // always be clicked off.
+    '<button class="btn cat' + (activeCat === id ? ' active' : '') + '" data-cat="' + id + '">' +
+    (color ? '<i class="cat-dot" style="--cat:' + color + '"></i>' : '') + label + ' <span class="n">' + n + '</span></button>';
+  let html = chip('all', 'All', '', counts.all);
   for (const c of CATS) {
+    if (BACKGROUND[c.id] && !showBackground && activeCat !== c.id) continue;
     const n = counts[c.id] || 0;
-    if (n > 0 || activeCat === c.id) html += chip(c.id, c.label, c.color, n);
+    if (n > 0 || activeCat === c.id) html += chip(c.id, catName(c), c.color, n);
   }
   catsEl.innerHTML = html;
-  catsEl.querySelectorAll('.cat-chip').forEach(el => {
+  catsEl.querySelectorAll('.cat').forEach(el => {
     el.onclick = () => { activeCat = el.dataset.cat; render(); refreshDetailNav(); };
   });
+  // What is hidden is counted, where it would have been, with the control
+  // that shows it. A failure in there is said out loud.
+  bgToggle.hidden = !counts.background;
+  bgToggle.setAttribute('aria-pressed', String(showBackground));
+  bgToggle.innerHTML = counts.background + '<span class="bg-word"> background</span> ' + (showBackground ? 'shown' : 'hidden') +
+    (counts.backgroundFailed ? ' <span class="err">(' + counts.backgroundFailed + ' failed)</span>' : '') +
+    ' <span class="bg-act">' + (showBackground ? 'hide' : 'show') + '</span>';
+  bgToggle.title = 'Background requests\nTelemetry, bootstrap, account and quota checks, MCP registry, token counts and opaque tunnels: ' +
+    'traffic the client makes on its own, not the conversation.';
 }
 
 // ---- Boot + notice (item 5) ----
@@ -54,14 +67,14 @@ function connect() {
   // and a baked URL can hand this page another instance's stream.
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
   ws.onopen = () => {
-    if (IS_VIEW) { statusEl.textContent = 'view'; statusEl.className = 'status snapshot'; }
+    if (IS_VIEW) { statusEl.textContent = 'saved'; statusEl.className = 'status snapshot'; }
     else if (IS_TAIL) { statusEl.textContent = 'tail'; statusEl.className = 'status connected'; }
     else { statusEl.textContent = 'live'; statusEl.className = 'status connected'; }
   };
   ws.onclose = () => {
     // A view page losing its server is not an outage — the document is
     // already here. Only a live capture reports "offline".
-    if (IS_VIEW) { statusEl.textContent = 'view'; statusEl.className = 'status snapshot'; }
+    if (IS_VIEW) { statusEl.textContent = 'saved'; statusEl.className = 'status snapshot'; }
     else { statusEl.textContent = 'offline'; statusEl.className = 'status disconnected'; }
     bootDone(); // a shell with no socket behind it is a lie
     setTimeout(connect, 1000);
@@ -72,8 +85,8 @@ function connect() {
       // Sent right before init: how much is on its way, so the wait is
       // a number instead of a blank page.
       const n = msg.pairs || 0;
-      bootSay('receiving ' + n.toLocaleString() + ' request' + (n === 1 ? '' : 's') +
-        (msg.bytes ? ' \u00b7 ' + fmtBytes(msg.bytes) : ''));
+      bootSay('Receiving ' + n.toLocaleString() + ' request' + (n === 1 ? '' : 's') +
+        (msg.bytes ? ', ' + fmtBytes(msg.bytes) : ''));
       return;
     }
     if (msg.type === 'init') {
@@ -98,10 +111,12 @@ function connect() {
         const s = extractSessionId(p, CLIENT_WIRE);
         if (s) liveSids.add(s);
       }
+      // Shown before it is routed: a pane that is not laid out yet cannot be
+      // scrolled to its newest turn.
+      bootDone();
       render();
       route();
       renderPulse();
-      bootDone();
     } else if (msg.type === 'fold') {
       for (const item of msg.requests || []) {
         const p = pairOf(item.id);
@@ -150,10 +165,6 @@ function connect() {
       const preSpan = replay.active ? replaySpan(pairs) : null;
       const wasAtEdge = !!preSpan && replay.cursor >= preSpan.t1 - 0.5;
       const wasAtBottom = wasAtEdge && convoAtBottom();
-      // The step the stage is showing, BEFORE the pair lands: the
-      // live-arrived fade is only honest when the beat actually moves
-      // (telemetry, count_tokens probes and usage polls land here too).
-      const preBeat = wasAtEdge ? stageBeatId() : '';
       // The response retires its start even when the page rejects the
       // pair — the server retires silently on land, nothing else would.
       if (msg.pair && msg.pair.id) openStarts.delete(msg.pair.id);
@@ -163,13 +174,10 @@ function connect() {
       renderCtx();
       renderPulse();
       if (view !== 'requests') requestsDirty = true;
-      if (view === 'requests' && passesFilters(msg.pair)) {
-        const st = (msg.pair.request.timestamp || 0) * 1000;
-        if (lastRowEnd && st > lastRowEnd) appendGap(st - lastRowEnd, lastRowEnd, st);
-        lastRowEnd = st + (msg.pair.duration || 0);
-        appendPair(msg.pair, true);
-        if (autoScroll && !detailId) pairsEl.scrollTop = pairsEl.scrollHeight;
-      }
+      // An untouched page that opened before the first answer lands on the
+      // conversation once there is one: '' means "the session, if any".
+      if (view === 'requests' && !location.hash && !detailId && !filter && msg.pair._cat === 'messages') route();
+      else if (view === 'requests' && passesFilters(msg.pair)) appendLive(msg.pair);
       refreshDetailNav();
       // A NEW session id mid-run (e.g. /clear): follow it only while
       // tailing — reading history is never yanked (terminal semantics).
@@ -186,15 +194,12 @@ function connect() {
       if (view === 'context') showContext(sessionSelKey);
       rpLiveRefresh(); // the strip grows at the right edge
       if (wasAtEdge) {
-        // The cursor FOLLOWS: the loop row, the beat and the convo all
-        // move to the new edge. The beat gets the page's live-arrived
-        // fade once — a scrub never fades, and neither does a pair that
-        // left the beat where it was.
+        // The cursor FOLLOWS: the stage and the conversation move to the
+        // new edge together.
         const postSpan = replaySpan(pairs);
         if (postSpan) {
           replay.cursor = postSpan.t1;
-          stageFade = stageBeatId() !== preBeat;
-          try { refreshReplay({ follow: false }); } finally { stageFade = false; }
+          refreshReplay({ follow: false });
           if (wasAtBottom) convoToBottom();
           updateReplayHash();
         }
@@ -213,7 +218,7 @@ function connect() {
       }
       pairs.sort((a, b) => (a.request.timestamp || 0) - (b.request.timestamp || 0));
       const grew = pairs.length - before;
-      if (grew > 0) notice('merged ' + grew.toLocaleString() + ' prior request' + (grew === 1 ? '' : 's') + ' from this session');
+      if (grew > 0) notice('Added ' + grew.toLocaleString() + ' earlier request' + (grew === 1 ? '' : 's') + ' from previous runs of this session');
       bootDone();
       render();
       refreshDetailNav();
@@ -241,7 +246,8 @@ function connect() {
       fullCache = { key: '', threads: [] };
       laneCache = { key: '', lanes: null };
       rpStripKey = '';
-      if (detailId && gone.has(detailId)) location.hash = '';
+      if (stepId && gone.has(stepId)) stepId = null;
+      if (detailId && gone.has(detailId)) closeEvidence();
       render();
       updateSelBar();
       refreshDetailNav();

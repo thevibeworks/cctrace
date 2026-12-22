@@ -3,18 +3,18 @@
 // visible subset via the normal buildSession path; playback is a
 // setTimeout ladder over response-end boundaries with idle compression.
 const replay = { active: false, cursor: 0, playing: false, speed: 1, timer: null, sliceA: null, sliceB: null, zoom: 1 };
-// The overview fold (rev 3): lanes collapsed to the clock row, outside
-// replay only. Persisted — an overview the reader folded stays folded.
-let rpCollapsed = false;
-try { rpCollapsed = localStorage.getItem('cctrace-traj-fold') === '1'; } catch {}
-if (rpCollapsed) rpBar.classList.add('rp-collapsed');
+// The tape at rest is three lines: the clock, the asks, and one line of
+// activity. The chevron opens the full lanes, replay always does. The choice
+// persists.
+let rpFull = false;
+try { rpFull = localStorage.getItem('cctrace-tape') === 'full'; } catch {}
+rpBar.classList.toggle('rp-full', rpFull);
 if (rpGut.addEventListener) rpGut.addEventListener('click', (e) => {
-  const b = e.target && e.target.closest ? e.target.closest('.rp-clps') : null;
-  if (!b) return;
-  rpCollapsed = !rpCollapsed;
-  rpBar.classList.toggle('rp-collapsed', rpCollapsed);
-  try { localStorage.setItem('cctrace-traj-fold', rpCollapsed ? '1' : '0'); } catch {}
-  renderReplayStrip(true); // the chevron redraws with the fold state
+  if (!(e.target && e.target.closest && e.target.closest('.rp-clps'))) return;
+  rpFull = !rpFull;
+  rpBar.classList.toggle('rp-full', rpFull);
+  try { localStorage.setItem('cctrace-tape', rpFull ? 'full' : 'rest'); } catch {}
+  renderReplayStrip(true); // the chevron redraws with the state
 });
 const IDLE_CAP_MS = 2000;
 const RP_ZOOM_MAX = 32;    // 1 = the whole axis fits the frame
@@ -60,6 +60,7 @@ function enterReplay(cursor) {
     ? threadExtent(laneData(), (stageThread() || {}).key || '') : null;
   replay.cursor = cursor != null ? cursor : (ex ? Math.min(span.t1, ex.t1) : span.t1);
   document.body.classList.add('replaying');
+  replayToggle.setAttribute('aria-pressed', 'true');
   tailPill.classList.remove('show');
   if (view !== 'session') { location.hash = '#/session'; }
   renderReplayStrip(true);
@@ -77,10 +78,12 @@ function exitReplay() {
   replay.sliceB = null;
   replay.zoom = 1;
   document.body.classList.remove('replaying');
+  replayToggle.setAttribute('aria-pressed', 'false');
   if (view === 'session') {
     showSession(sessionSelKey);
     if (!IS_READING) convoToBottom();
     if (sessionSelKey) history.replaceState(null, '', threadHash(sessionSelKey));
+    renderReplayStrip(true);
   }
 }
 
@@ -328,7 +331,6 @@ function renderReplayStrip(force) {
     for (const s of sc.segs) if (s.kind === 'break' && a >= s.t0 && b <= s.t1) return true;
     return false;
   };
-  const ord = (n) => (n + 1 < 10 ? '0' : '') + (n + 1);
   const clock = (t) => fmtTime(new Date(t)) + ' \u00b7 +' + fmtClock(t - span.t0);
   const seekOf = (pairId, fallback) => {
     const p = pairOf(pairId);
@@ -375,11 +377,14 @@ function renderReplayStrip(force) {
     let cls = '', at = (s.x0 + s.x1) / 2, lo = at - lw / 2;
     if (sc.px - s.x1 <= 40) { cls = ' at-end'; at = s.x1; lo = at - lw; }
     else if (s.x0 <= 40) { cls = ' at-start'; at = s.x0; lo = at; }
-    skipBoxes.push([lo, lo + lw]);
+    // Two gaps side by side leave room for one label; the hatch still says
+    // there are two.
+    const room = !skipBoxes.some(b => lo < b[1] + 4 && lo + lw > b[0] - 4);
+    if (room) skipBoxes.push([lo, lo + lw]);
     breaks += '<i class="rp-break" style="left:' + l.toFixed(3) + '%;width:' + w.toFixed(3) + '%"></i>';
-    axis += '<span class="rp-bk' + cls + '" style="left:' + (at / sc.px * 100).toFixed(3) + '%"' +
+    if (room) axis += '<span class="rp-bk' + cls + '" style="left:' + (at / sc.px * 100).toFixed(3) + '%"' +
       ' data-tip="' + escapeHtml('idle \u00b7 ' + skipped + '\n' + clock(s.t0) + ' \u2013 ' + fmtTime(new Date(s.t1)) +
-        '\n---\n> nothing on this thread\u2019s wire \u2014 the axis skips it') + '">' +
+        '\n---\n> nothing on this thread\u2019s wire; the axis skips it') + '">' +
       '\u29f8\u29f8 ' + escapeHtml(skipped) + '</span>';
   }
   // The ruler is stepped PER BUSY SEGMENT, over that segment's own time
@@ -417,7 +422,7 @@ function renderReplayStrip(force) {
   let turns = '';
   for (const x of L.turns) {
     if (hidden(x.t0, x.t1)) continue;
-    const n = ord(x.ord);
+    const n = addrStr(x.ord);
     const tally = [
       x.steps + ' step' + (x.steps === 1 ? '' : 's'),
       x.calls ? x.calls + ' call' + (x.calls === 1 ? '' : 's') : '',
@@ -427,11 +432,11 @@ function renderReplayStrip(force) {
       x.cuts ? '\u2702 ' + x.cuts + ' compaction' + (x.cuts === 1 ? '' : 's') : '',
       x.failed ? '\u2717 ' + x.failed + ' failed request' + (x.failed === 1 ? '' : 's') : '',
     ].filter(Boolean).join(' \u00b7 ');
-    const tip = 'turn ' + n + ' \u00b7 ' + tally +
-      (x.injected ? '\nstarted by the harness \u00b7 ' + x.injected : '') +
-      '\n' + clock(x.t0) + ' \u00b7 ' + fmtSpan(x.t1 - x.t0) +
-      (x.label ? '\n' + x.label : '') + (marks ? '\n' + marks : '') +
-      '\n---\n> click jumps to this turn \u2014 the conversation, or the cursor while replaying';
+    const tip = n + ' \u00b7 ' + tally +
+      (x.label ? '\n' + x.label : '') +
+      (x.injected ? '\nstarted by the harness: ' + x.injected : '') +
+      '\n' + clock(x.t0) + ' \u00b7 ' + fmtSpan(x.t1 - x.t0) + (marks ? '\n' + marks : '') +
+      '\n---\n> click goes there';
     const x0 = px(x.t0), x1 = px(x.t1);
     const wide = frameW > 0 && (x1 - x0) / 100 * sc.px >= 24;
     turns += '<span class="rp-span rp-turn' + (x.injected ? ' inj' : '') + oth(x.threadKey) + (wide ? ' w24' : '') +
@@ -446,9 +451,8 @@ function renderReplayStrip(force) {
   let model = '';
   for (const x of L.model) {
     if (hidden(x.t0, x.t1)) continue;
-    const tip = 'model \u00b7 turn ' + ord(x.ord) + ' step ' + x.step + '\n' + clock(x.t0) +
-      '\n' + fmtSpan(x.t1 - x.t0) + (x.stop ? ' \u00b7 stop ' + x.stop : '') +
-      '\n---\n> click jumps there \u2014 the conversation, or the cursor while replaying';
+    const tip = 'model \u00b7 ' + addrStr(x.ord, x.step) + '\n' + clock(x.t0) +
+      '\n' + fmtSpan(x.t1 - x.t0) + (x.stop ? ' \u00b7 stop ' + x.stop : '') + '\n---\n> click goes there';
     model += bar('model' + (x.err ? ' err' : '') + oth(x.threadKey), x.t0, x.t1, x.t1, tip, '', '');
   }
   // a request still in flight: a dashed stub hugging the live edge.
@@ -459,7 +463,7 @@ function renderReplayStrip(force) {
     const t = (st && st.ts ? st.ts : 0) * 1000;
     if (!t || t > span.t1) return;
     const tip = 'model \u00b7 in flight\nstarted ' + clock(t) +
-      '\n---\n> no response yet \u2014 the strip ends at the newest known time';
+      '\n---\n> no response yet; the tape ends at the newest known time';
     const w = Math.max(0, 100 - px(t));
     model += '<span class="rp-span model open" data-rpt="' + t + '" style="right:0;width:max(' + w.toFixed(3) + '%,12px)"' +
       ' data-tip="' + escapeHtml(tip) + '"></span>';
@@ -474,14 +478,14 @@ function renderReplayStrip(force) {
     for (const n of g.names || []) if (n && uniq.indexOf(n) === -1) uniq.push(n);
     const tip = 'tools \u00b7 ' + g.count + ' call' + (g.count === 1 ? '' : 's') + '\n' + clock(g.t0) +
       '\n' + fmtSpan(g.t1 - g.t0) + (uniq.length ? '\n' + uniq.join(', ') : '') +
-      '\n---\n> one gap covers parallel calls \u2014 the wire has no per-call time';
+      '\n---\n> one gap covers parallel calls: the wire has no per-call time';
     tools += bar('tools' + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
       uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '));
   }
   for (const g of L.waiting) {
     if (hidden(g.t0, g.t1)) continue;
     const tip = 'waiting\n' + clock(g.t0) + '\n' + fmtSpan(g.t1 - g.t0) +
-      '\n---\n> no tool call \u2014 the harness came back on its own';
+      '\n---\n> no tool call: the harness came back on its own';
     tools += bar('waiting' + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip, '', 'waiting');
   }
 
@@ -523,18 +527,16 @@ function renderReplayStrip(force) {
   // spawn tool reads as zero agents, never as a missing row.
   // The clock cell carries the fold chevron (rev 3): outside replay the
   // lanes collapse to the clock row, which stays the reopen target.
-  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" data-tip="' +
-    escapeHtml('fold the trajectory\nThe lanes collapse to the clock row \u2014 a thin ruler is still an overview.\n---\n> click toggles \u00b7 replay always unfolds it') +
-    '">' + (rpCollapsed ? '\u25b8' : '\u25be') + '</button>clock</span><span class="rp-glbl">turns</span>' +
-    '<span class="rp-glbl">model</span><span class="rp-glbl">tools</span>';
+  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="' + (rpFull ? 'Fold' : 'Open') + ' the tape" title="' + (rpFull ? 'Fold the tape' : 'Open the tape to its full lanes') + '">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
+    '<span class="rp-glbl rp-gl-act">activity</span><span class="rp-glbl rp-gl-full">model</span><span class="rp-glbl rp-gl-full">tools</span>';
   let body = lane('turns', turns) + lane('model', model) + lane('tools', tools);
   const nrows = Math.max(1, arows.length);
   for (let i = 0; i < nrows; i++) {
-    gut += '<span class="rp-glbl">' +
+    gut += '<span class="rp-glbl rp-gl-full">' +
       (i === 0 ? 'agents' : (i === RP_AGENT_ROWS ? '+' + folded + ' more' : '')) + '</span>';
     body += lane('agents', arows[i] || '');
   }
-  gut += '<span class="rp-glbl">harness</span>';
+  gut += '<span class="rp-glbl rp-gl-full">harness</span>';
   body += lane('harness', harness);
   rpGut.innerHTML = gut;
   rpAxis.innerHTML = axis;
@@ -564,15 +566,16 @@ function rpFollowHandle(frac) {
 // Live: the capture grew (a pair landed, a request started). Redraw the
 // strip and keep the newest edge in view when the reader was already
 // there — terminal semantics, never yank a strip being read.
-// The strip's label gating (.w24) is measured against the frame at
-// render time, so a resized window re-renders it — debounced, replay
-// only, and a re-render is a still frame (no motion budget spent).
-let rpResizeTimer = null;
-window.addEventListener('resize', () => {
-  if (!replay.active && view !== 'session') return;
-  clearTimeout(rpResizeTimer);
-  rpResizeTimer = setTimeout(() => renderReplayStrip(true), 150);
-});
+// The tape's labels are placed against the frame's width at render time, so
+// a new width redraws them, whether the window changed or evidence opened
+// beside the page.
+let rpWidth = 0;
+if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+  const w = Math.round(rpScroll.getBoundingClientRect().width);
+  if (!w || w === rpWidth || view !== 'session') return;
+  rpWidth = w;
+  renderReplayStrip(true);
+}).observe(rpScroll);
 
 function rpLiveRefresh() {
   // The strip is the session view's overview (rev 3): it grows on every
@@ -621,9 +624,9 @@ function renderReplayBar() {
     const w = slicePairs(pairs);
     rpSliceChip.style.display = 'inline-flex';
     rpSliceChip.innerHTML = 'slice ' + fmtClock(lo - span.t0) + '\u2013' + fmtClock(hi - span.t0) +
-      ' \u00b7 ' + w.length + ' pair' + (w.length === 1 ? '' : 's') +
-      (IS_SNAPSHOT || !w.length ? '' : ' <button class="rp-btn" id="rp-slice-export" title="Download a snapshot .html holding exactly these pairs \u2014 the shareable artifact">export</button>') +
-      ' <button class="rp-btn" id="rp-slice-clear" title="Clear the slice, keep replaying">\u2715</button>';
+      ' \u00b7 ' + w.length + ' request' + (w.length === 1 ? '' : 's') +
+      (IS_SNAPSHOT || !w.length ? '' : ' <button class="btn" id="rp-slice-export" title="Download a page holding exactly these requests">export</button>') +
+      ' <button class="icon-btn" id="rp-slice-clear" aria-label="Clear the slice" title="Clear the slice, keep replaying">' + UI_ICONS.x + '</button>';
     const ex = document.getElementById('rp-slice-export');
     if (ex) ex.onclick = () => {
       const b = sliceBoundPairs(w);
@@ -657,8 +660,8 @@ function renderLiveChip() {
   rpLiveState = state;
   rpLive.innerHTML = state === 'reading' ? ''
     : state === 'edge'
-    ? '<span class="at-edge" data-tip="live\nthe cursor is at the newest landed pair \u2014 the next one moves it, and the conversation follows">live</span>'
-    : '<button class="rp-btn" id="rp-live-btn" data-tip="back to the live edge\nthe capture has moved on; this snaps the cursor to the newest landed pair\n---\n> key: End">\u2913 live</button>';
+    ? '<span class="at-edge status connected" title="At the newest request; the next one moves the playhead and the conversation follows">live</span>'
+    : '<button class="btn" id="rp-live-btn" title="The run has moved on. Back to the newest request (End)">back to live</button>';
   const b = document.getElementById('rp-live-btn');
   if (b) b.onclick = seekEnd;
 }
@@ -690,15 +693,6 @@ function stageThread() {
   return all.length ? resolveThreadSel(all, sessionSelKey) : null;
 }
 
-// The step the beat is showing at the cursor, as an id — the one thing
-// the tail has to compare to know whether a landed pair CHANGED the
-// stage (a telemetry pair or a usage poll does not).
-function stageBeatId() {
-  const t = stageThread();
-  const b = t ? beatAt(t, replay.cursor, pairOf) : null;
-  return b ? b.pairId : '';
-}
-
 // So far: which tools were called and how often as of the cursor, then
 // the coarse marks. The ONE place the per-tool call count is stated.
 function stageSoFar(L, key) {
@@ -710,28 +704,22 @@ function stageSoFar(L, key) {
   if (names.length > 4) parts.push('+' + (names.length - 4));
   if (c.agents) parts.push(c.agents + ' agent' + (c.agents === 1 ? '' : 's'));
   if (c.failed) parts.push(c.failed + ' failed');
-  if (c.cuts) parts.push(c.cuts + ' \u2702');
+  if (c.cuts) parts.push(c.cuts + ' compaction' + (c.cuts === 1 ? '' : 's'));
   if (!parts.length) return '';
-  return '<div class="st-sofar">so far&#160;&#160;' + parts.join(' \u00b7 ') + '</div>';
+  return '<div class="st-sofar">So far: ' + parts.join(' \u00b7 ') + '</div>';
 }
-
-// Set for the one render that follows a tail advance (see the ws pair
-// branch); every other render is a still frame.
-let stageFade = false;
 
 function stageBeat(t) {
   const b = t ? beatAt(t, replay.cursor, pairOf) : null;
   if (!b) return '<div class="sb"><div class="sb-none">before the first response</div></div>';
-  const ordN = (n) => (n + 1 < 10 ? '0' : '') + (n + 1);
-  let cap = '<span class="sb-turn">turn ' + ordN(b.ord) + '</span>';
-  if (b.step) cap += ' \u00b7 step ' + b.step;
+  let cap = '<span class="sb-turn mono">' + addrStr(b.ord, b.step) + '</span>';
   cap += ' \u00b7 ' + fmtSpan(b.dur);
   if (b.stop) cap += ' \u00b7 stop ' + escapeHtml(b.stop);
   // The loop's HEAD: the task this step serves. Harness-authored heads
   // are not tasks, so beatAt hands back '' for them and no line renders.
   const head = b.head
     ? '<div class="sb-head" data-rpchap="' + b.ord + '" data-tip="' +
-      escapeHtml('the loop this step serves\n' + b.head + '\n---\n> click jumps to this chapter') +
+      escapeHtml('the ask this step serves\n' + b.head + '\n---\n> click goes to it') +
       '">' + escapeHtml(b.head) + '</div>'
     : '';
   let rows = '';
@@ -771,9 +759,7 @@ function stageBeat(t) {
     foot = '<div class="sb-foot"><span class="sb-lbl">window</span>' +
       '<span class="sb-gap"></span><span class="sb-amt">' + escapeHtml(amt) + '</span></div>';
   }
-  // A TAIL advance landed a new step: the page's live-arrived fade says
-  // so once. A scrub is continuous — it never fades (ui.md 5).
-  return '<div class="sb' + (stageFade ? ' arrived' : '') + '"><div class="sb-cap">' + cap + '</div>' +
+  return '<div class="sb"><div class="sb-cap">' + cap + '</div>' +
     head + rows + foot + '</div>';
 }
 
@@ -853,7 +839,7 @@ threadsEl.addEventListener('click', (e) => {
 replayToggle.onclick = () => { replay.active ? exitReplay() : enterReplay(); };
 // Exiting is exiting: snapping to the live edge is the transport's job
 // (⏭ / the live chip), never the button that leaves the mode.
-rpExit.textContent = '\u2715 exit';
+rpExit.textContent = 'Exit replay';
 rpExit.title = 'Exit replay (Esc)';
 rpExit.onclick = exitReplay;
 rpRestart.onclick = () => {

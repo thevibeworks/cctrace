@@ -1,19 +1,14 @@
 // ---- Context view ----
-// What the model's context window was assembled from, request by
-// request (docs/design/context-view.md; the idea owes dsh-context).
-// Four sections over the SELECTED thread (selection shared with the
-// sessions view): current composition, per-step history chart, context
-// events, and a per-step browser. cctrace's edge over an event-log
-// fold: the wire carries the assembled context (a request body, or for
-// a message-thread continue the chain it extends, ctxThreadBody), so
-// each step is exact, and each carries the provider-reported prompt
-// tokens to anchor the estimates against.
+// What the model's context window was assembled from, request by request
+// (docs/design/context-view.md). One band of controls, then the overview:
+// one column per request, with where its time and money went under it. The
+// column you pick drives the balance and the window deck; the range you
+// brush scopes the stream and the events. The wire carries the assembled
+// context, so each step is exact, and each carries the provider-reported
+// prompt tokens to anchor the estimates against.
 
-// Timeline + step-address cache: recompute only when the selected
-// thread gained pairs (per-pair composition/usage memoize on the pair).
-// Keyed by THREAD, not one slot: a trace holds many sessions and many
-// threads, and switching between them must not re-walk every body.
-// Bounded (oldest entry evicted) so a 40-thread trace can't pin 40
+// Timeline cache, keyed by thread and bounded: switching between threads
+// must not re-walk every body, and a 40-thread trace must not pin 40
 // timelines in memory.
 const ctxTlCache = new Map();
 const CTX_TL_KEEP = 8;
@@ -23,21 +18,7 @@ function ctxData(t) {
   if (!hit || hit.key !== key) {
     const tpairs = t.pairIds.map(id => pairOf(id)).filter(Boolean);
     const tl = contextTimeline(tpairs, t.compactions, pairOf);
-    // pairId -> {ord, step}: the outline's working-loop address for
-    // each wire request — bars and events speak "turn 04 · step 2",
-    // the same numbering the sessions rail uses.
-    const vis = (t.turns || []).filter(x => !x.toolResultsOnly);
-    const loops = loopTurns(vis);
-    const addr = {};
-    for (let li = 0; li < loops.length; li++) {
-      const L = loops[li];
-      for (const v of L.members) {
-        const turn = vis[v];
-        // vi = the VISIBLE turn index: what jumpToTurn addresses, so a
-        // bar in the history chart can land on its turn in the rail.
-        if (turn && turn.role === 'assistant' && turn.pairId) addr[turn.pairId] = { ord: li, step: (L.steps && L.steps[v]) || 0, vi: v };
-      }
-    }
+    const addr = threadAddr(t).byPair;
     // The cost reading of the same steps (docs/design/cost.md): the
     // thread's bill by component, and the steps that re-bought a
     // prefix a warm cache would have read. The bumps join the context
@@ -99,9 +80,7 @@ function ctxFoldNote(s) {
 
 function ctxOrdLbl(addr, pairId) {
   const a = addr && addr[pairId];
-  if (!a) return '';
-  const o = a.ord + 1 < 10 ? '0' + (a.ord + 1) : '' + (a.ord + 1);
-  return 'turn ' + o + (a.step > 1 ? ' \u00b7 step ' + a.step : '');
+  return a ? addrStr(a.ord, a.step) : '';
 }
 
 // The thread's context window: models.dev limit.context (modelWindow),
@@ -123,19 +102,8 @@ function ctxStepTotal(s) { return s.actualIn != null ? s.actualIn : s.est; }
 function ctxTurnLink(s, addr) {
   const a = addr && addr[s.pairId];
   if (!a || a.vi == null || !ctxThreadKey) return '';
-  return '<a class="turn-wire" href="' + threadHash(ctxThreadKey) + '"' +
-    ' onclick="return ctxJumpTurn(event, this)" data-key="' + escapeHtml(ctxThreadKey) + '" data-vi="' + a.vi + '"' +
-    ' title="open this step in the sessions timeline">' + escapeHtml(ctxOrdLbl(addr, s.pairId)) + ' →</a>';
+  return '<a href="' + threadHash(ctxThreadKey) + '/~' + ctxOrdLbl(addr, s.pairId) + '" title="Read this step in Session">Read ' + ctxOrdLbl(addr, s.pairId) + '</a>';
 }
-window.ctxJumpTurn = function(e, el) {
-  e.preventDefault();
-  setView('session');
-  history.replaceState(null, '', threadHash(el.dataset.key));
-  showSession(el.dataset.key);
-  jumpToTurn(el.dataset.key, +el.dataset.vi);
-  return false;
-};
-
 // Column segments for one step, stacked bottom-up in CTX_CATS order.
 function ctxColSegs(s) {
   if (!s.sums || !s.est) return '<span class="cx-seg-stub" style="height:100%"></span>';
@@ -151,7 +119,7 @@ function ctxColSegs(s) {
 function ctxBarTip(s, addr, extra) {
   const bits = [];
   const at = ctxOrdLbl(addr, s.pairId);
-  bits.push((at || 'wire request') + (s.model ? ' \u00b7 ' + shortModel(s.model) : ''));
+  bits.push((at || 'request') + (s.model ? ' \u00b7 ' + shortModel(s.model) : ''));
   if (extra) bits.push(extra);
   if (s.t) bits.push(fmtDateTime(new Date(s.t * 1000)));
   // A folded body is not a missing composition: the fold stamps the
@@ -177,7 +145,7 @@ function ctxBarTip(s, addr, extra) {
 function showContext(key, sub) {
   const threads = getThreads();
   if (!threads.length) {
-    contextEl.innerHTML = '<div class="empty">No model calls captured yet.</div>';
+    contextEl.innerHTML = '<div class="empty">No model calls captured yet</div>';
     return;
   }
   const sel = resolveThreadSel(threads, key, sub);
@@ -205,12 +173,13 @@ let tjResults = {};       // tool_use id -> result, for the inspector
 let tjPage = 0;
 let tjPageKey = '';
 const TJ_PAGE_SIZE = 200;
-const TJ_KIND_COLOR = { system: '#8957e5', user: '#3fb950', context: '#db61a2', assistant: '#4184e4', tool: '#39c5cf' };
+// The record kinds wear the inks of the categories they become in the window.
+const TJ_KIND_COLOR = { system: '#8e6bd9', user: '#1e9e3c', context: '#c5621b', assistant: '#4a8fdb', tool: '#1baf7a' };
 const TJ_KINDS = ['all', 'user', 'context', 'assistant', 'tool'];
 
 function tjBadge(r) {
   const k = r.kind;
-  const txt = k === 'assistant' ? (r.think ? 'THINK' : 'ASSIST') : k.toUpperCase();
+  const txt = k === 'assistant' && r.think ? 'thinking' : k;
   const c = r.think ? 'var(--text-faint)' : (TJ_KIND_COLOR[k] || 'var(--text-faint)');
   return '<span class="tj-badge" style="--tjc:' + c + '">' + txt + '</span>';
 }
@@ -234,9 +203,9 @@ function renderTjDetail(r, results) {
 // The stream deck's own controls — level, kind, search — for the deck
 // bar's right side. They belong to this reading, not to the page.
 function renderStreamControls(hidden) {
-  const lvlBtn = (v, lbl, tip) => '<button class="tj-lvl' + (tjLevel === v ? ' active' : '') + '" data-tjlvl="' + v + '" title="' + tip + '">' + lbl + '</button>';
-  const kindBtn = k => '<button class="tj-kind' + (tjFilter === k ? ' active' : '') + '" data-tjkind="' + k + '"' +
-    (k !== 'all' ? ' style="--tjc:' + (TJ_KIND_COLOR[k] || 'var(--text-faint)') + '"' : '') + '>' + k + '</button>';
+  const lvlBtn = (v, lbl, tip) => '<button class="btn tj-lvl' + (tjLevel === v ? ' active' : '') + '" data-tjlvl="' + v + '" title="' + tip + '">' + lbl + '</button>';
+  const kindBtn = k => '<button class="btn tj-kind' + (tjFilter === k ? ' active' : '') + '" data-tjkind="' + k + '">' +
+    (k !== 'all' ? '<i class="cat-dot" style="--cat:' + TJ_KIND_COLOR[k] + '"></i>' : '') + k + '</button>';
   return '<span class="tj-toolbar">' +
     (hidden ? '<span class="tj-hidden">' + hidden + ' hidden at this level</span>' : '') +
     '<span class="tj-lvls" title="detail level — the stream is always complete; the level decides what earns a row">' +
@@ -244,7 +213,7 @@ function renderStreamControls(hidden) {
       lvlBtn('read', 'read', 'drop the budget banners and bare thinking; keep the substance') +
       lvlBtn('full', 'full', 'every record') + '</span>' +
     '<span class="tj-kinds">' + TJ_KINDS.map(kindBtn).join('') + '</span>' +
-    '<input type="text" class="tj-search" id="tj-search" placeholder="find in stream…" value="' + escapeHtml(tjQuery) + '">' +
+    '<input type="text" class="field tj-search" id="tj-search" aria-label="Find in stream" placeholder="Find in stream" value="' + escapeHtml(tjQuery) + '">' +
     '</span>';
 }
 
@@ -313,7 +282,7 @@ function renderCtxStream(leveled, bounds) {
   let lastOrd = -2;
   for (const r of shown.slice(pageStart, pageStart + TJ_PAGE_SIZE)) {
     if (r.ord !== lastOrd && r.ord != null) {
-      rows += '<div class="tj-turn">turn ' + (r.ord + 1 < 10 ? '0' + (r.ord + 1) : r.ord + 1) + '</div>';
+      rows += '<div class="tj-turn mono">' + addrStr(r.ord) + '</div>';
       lastOrd = r.ord;
     }
     const isTool = r.kind === 'tool';
@@ -326,7 +295,7 @@ function renderCtxStream(leveled, bounds) {
       tjBadge(r) +
       (mem ? '<span class="tj-ico">' + ICON_MEMORY + '</span>' : '') +
       '<span class="tj-label' + (isTool ? ' tj-mono' : '') + '">' + escapeHtml(mem ? memoryLabel(mem) : r.label) + '</span>' +
-      (isTool && r.detail ? '<span class="tj-arrow">→</span><span class="tj-result">' + escapeHtml(r.detail) + '</span>' : '') +
+      (isTool && r.detail ? '<span class="tj-result">' + escapeHtml(r.detail) + '</span>' : '') +
       '<span class="tj-gap"></span>' +
       '<span class="tj-tok">≈' + fmtCompact(r.tokens) + '</span>' +
     '</a>';
@@ -430,7 +399,7 @@ function ctxInspHead(pick) {
   }
   if (pick.kind === 'rec') {
     const r = pick.r;
-    const addr = r.ord != null ? 'turn ' + (r.ord + 1 < 10 ? '0' + (r.ord + 1) : r.ord + 1) + (r.step > 0 ? ' \u00b7 step ' + r.step : '') : '';
+    const addr = addrStr(r.ord, r.step > 0 ? r.step : 0);
     return tjBadge(r) + '<span class="cx-insp-t">' + escapeHtml(r.label) + '</span>' +
       (addr ? '<span class="cx-insp-addr">' + addr + '</span>' : '') +
       '<span class="cx-insp-tok">\u2248' + fmtCompact(r.tokens) + '</span>' + x;
@@ -456,7 +425,7 @@ function renderCtxInsp() {
   if (!pick || !ctxInspOpen) return '';
   let rail = '';
   for (const f of facets) {
-    rail += '<button class="cx-facet' + (f === facet ? ' active' : '') + '" aria-pressed="' + (f === facet) + '" data-cxfacet="' + f + '" title="' + escapeHtml(CX_FACET_TIP[f]) + '">' + f + '</button>';
+    rail += '<button class="btn cx-facet' + (f === facet ? ' active' : '') + '" aria-pressed="' + (f === facet) + '" data-cxfacet="' + f + '" title="' + escapeHtml(CX_FACET_TIP[f]) + '">' + f + '</button>';
   }
   let body = '';
   try {
@@ -578,7 +547,7 @@ function ctxSchemaHtml(pick) {
 // kept the same history. Linked, because the reader may want to see it.
 function ctxDerivedNote(s) {
   if (!s || !s.stub || !s.derived) return '';
-  return ctxKv('derived from', '<a class="turn-wire" href="#/p/' + encodeURIComponent(s.derived) + '">the retained request \u2192</a>') +
+  return ctxKv('derived from', '<a href="#/p/' + encodeURIComponent(s.derived) + '">the retained request</a>') +
     ctxNote('this request\u2019s body was folded off the page; its history is read from the request that re-sent it' +
       (s.stamped ? ', and the sums were measured before it went' : ''));
 }
@@ -663,7 +632,7 @@ function ctxWireHtml(pairId) {
       escapeHtml(costTitle(sc) + '\n---\n> every dollar is an estimate from catalog rates') + '"><b>' + fmtCost(sc.total) + '</b> this step \u00b7 hover for the split</span>');
   }
   h += ctxKv('open', ctxTurnLink({ pairId }, ctxAddr) +
-    '<a class="turn-wire" href="#/p/' + encodeURIComponent(pairId) + '" title="open the captured pair in the requests view">wire \u2192</a>');
+    '<a href="#/p/' + encodeURIComponent(pairId) + '" title="Open the captured request">open request</a>');
   return h;
 }
 
@@ -880,7 +849,7 @@ function ctxGraphOf(pairId) {
 // The step the browser (and the detail strip) shows when nothing is
 // hovered: the pinned bar, else the newest non-failed step.
 function ctxFocusStep(steps) {
-  if (ctxPinned) { for (const s of steps) if (s.pairId === ctxPinned) return s; }
+  if (stepId) { for (const s of steps) if (s.pairId === stepId) return s; }
   for (let i = steps.length - 1; i >= 0; i--) if (!steps[i].failed) return steps[i];
   return steps[steps.length - 1] || null;
 }
@@ -926,7 +895,7 @@ function renderCtxMargin(s, addr) {
   let h = '<div class="cx-mblock"><div class="cx-bal">' +
     '<span class="cx-bal-n">' + (known ? '' : '\u2248') + fmtCompact(total) +
     '<span class="cx-bal-u">' + (known ? 'prompt tokens' : 'estimated') + '</span></span>' +
-    '<span class="cx-bal-d">' + escapeHtml((at || 'wire request') + (s.model ? ' \u00b7 ' + shortModel(s.model) : '')) + (s.model ? pairEffortHtml(pairOf(s.pairId)) : '') + '</span>';
+    '<span class="cx-bal-d">' + escapeHtml((at || 'request') + (s.model ? ' \u00b7 ' + shortModel(s.model) : '')) + (s.model ? pairEffortHtml(pairOf(s.pairId)) : '') + '</span>';
   // the bar: six segments against the window when we know it, against
   // themselves when we do not — never a made-up denominator
   const segW = ctxWin ? pctWin : 100;
@@ -949,7 +918,7 @@ function renderCtxMargin(s, addr) {
 
   // ---- the ledger: six lines, each one a zoom into the graph ----
   if (s.sums && s.est) {
-    h += '<div class="cx-mblock"><div class="cx-mlabel">composition<span class="cx-mlabel-r">estimated tokens</span></div>';
+    h += '<div class="cx-mblock"><div class="cx-mlabel">Composition<span class="cx-mlabel-r">estimated tokens</span></div>';
     for (const c of CTX_CATS) {
       const v = s.sums[c.id];
       const pct = (v / s.est) * 100;
@@ -978,7 +947,7 @@ function renderCtxMargin(s, addr) {
       (cachePct != null ? ' \u00b7 ' + cachePct + '% from cache' : s.actualIn != null ? ' \u00b7 cold, nothing from cache' : '') +
       '</span>'
     : '';
-  h += '<div class="cx-mblock"><div class="cx-mlabel">this step</div>' +
+  h += '<div class="cx-mblock"><div class="cx-mlabel">This step</div>' +
     '<div class="cx-dhead">' + costLine +
     (s.t ? '<span>' + fmtTime(new Date(s.t * 1000)) + '</span>' : '') +
     (s.actualIn != null ? '<span>output ' + fmtCompact(s.out) + '</span>' : '') +
@@ -986,7 +955,7 @@ function renderCtxMargin(s, addr) {
       : cachePct != null ? '<span class="ok">' + cachePct + '% cached</span>'
       : s.actualIn != null ? '<span class="warn">cold \u2014 no cache read</span>' : '') +
     ctxTurnLink(s, addr) +
-    '<a class="turn-wire" href="#/p/' + encodeURIComponent(s.pairId) + '">wire \u2192</a>' +
+    '<a href="#/p/' + encodeURIComponent(s.pairId) + '">Open request</a>' +
     '</div></div>';
 
   // top tool schemas: where the tools budget goes, in the margin
@@ -998,7 +967,7 @@ function renderCtxMargin(s, addr) {
       const env = ctxEnvelope(fb, wireDialect(fp) || 'anthropic');
       const ranked = env.tools.slice().sort((a, b) => b.tokens - a.tokens).slice(0, 5);
       if (ranked.length) {
-        h += '<div class="cx-mblock"><div class="cx-mlabel">heaviest tool schemas<span class="cx-mlabel-r">of ' + env.tools.length + '</span></div>' +
+        h += '<div class="cx-mblock"><div class="cx-mlabel">Heaviest tool schemas<span class="cx-mlabel-r">of ' + env.tools.length + '</span></div>' +
           '<div class="cx-topt">' + ranked.map(x => escapeHtml(x.name) + ' <b>\u2248' + fmtCompact(x.tokens) + '</b>').join('<br>') + '</div></div>';
       }
     } catch (e) { /* an unparseable envelope costs the block, never the page */ }
@@ -1011,10 +980,10 @@ function renderCtxMargin(s, addr) {
 function ctxEventChips(events) {
   const kinds = {};
   for (const ev of events) kinds[ev.kind] = (kinds[ev.kind] || 0) + 1;
-  let chips = '<button class="cx-fchip' + (ctxEvFilter === 'all' ? ' active' : '') + '" data-evf="all">all ' + events.length + '</button>';
+  let chips = '<button class="btn' + (ctxEvFilter === 'all' ? ' active' : '') + '" data-evf="all">all <span class="n">' + events.length + '</span></button>';
   for (const k of ['inject', 'compact', 'cost', 'model', 'tools', 'system']) {
     if (!kinds[k]) continue;
-    chips += '<button class="cx-fchip' + (ctxEvFilter === k ? ' active' : '') + '" data-evf="' + k + '">' + k + ' ' + kinds[k] + '</button>';
+    chips += '<button class="btn' + (ctxEvFilter === k ? ' active' : '') + '" data-evf="' + k + '">' + k + ' <span class="n">' + kinds[k] + '</span></button>';
   }
   return chips;
 }
@@ -1102,7 +1071,7 @@ function renderCtxEvents(events, addr) {
         : '<span class="cx-delta"></span>') +
       '<span class="cx-ev-gap"></span>' +
       (run.n > 1 ? '<span class="cx-ev-n">\u00d7' + run.n + '</span>' : '') +
-      '<span class="cx-ev-at"><a href="#/p/' + encodeURIComponent(ev.pairId) + '" title="open the wire request">' + escapeHtml(at || 'wire') + '</a></span>' +
+      '<span class="cx-ev-at"><a href="#/p/' + encodeURIComponent(ev.pairId) + '" title="Open the request">' + escapeHtml(at || 'open') + '</a></span>' +
       (ev.t ? '<span class="cx-ev-time">' + fmtTime(new Date(ev.t * 1000)) + '</span>' : '') +
       '</div>';
   }
@@ -1362,7 +1331,7 @@ const ctxPinFromLink = (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (!ctxCurThread) return;
-  ctxPinned = a.dataset.cxpin;
+  stepId = a.dataset.cxpin;
   renderContextView(ctxCurThread);
 };
 contextEl.addEventListener('click', ctxPinFromLink, true);
@@ -1498,7 +1467,7 @@ function renderCtxThreads(threads, sel) {
         '<span class="cx-th-cut">' + (st.cuts ? '\u2702' + st.cuts : '') + '</span></a>';
     }
   }
-  return '<div class="cx-mblock"><div class="cx-mlabel">other threads<span class="cx-mlabel-r">' +
+  return '<div class="cx-mblock"><div class="cx-mlabel">Threads<span class="cx-mlabel-r">' +
     sids.length + ' session' + (sids.length === 1 ? '' : 's') + ' \u00b7 peak, one scale</span></div>' +
     '<div class="cx-thlist">' + rows + '</div></div>';
 }
@@ -1687,7 +1656,7 @@ function ctxRangeCaption(steps, addr) {
 function ctxTrackStyle(n) {
   // Cap the whole shared axis, so short runs pack left and brushing,
   // timing and cost still use exactly the same column coordinates.
-  return 'width:min(' + (ctxZoom * 100).toFixed(2) + '%, ' + (Math.max(1, n) * 30 * ctxZoom).toFixed(2) + 'px)';
+  return 'width:min(' + (ctxZoom * 100).toFixed(2) + '%, ' + (Math.max(1, n) * 46 * ctxZoom).toFixed(2) + 'px)';
 }
 
 // ---- the overview ----
@@ -1728,7 +1697,7 @@ function renderCtxOverview(steps, addr, cols, maxT, split, loops, bumpBy) {
     const hpct = Math.max(2, (total / maxT) * 100);
     const extra = c.n > 1 ? c.n + ' steps in this turn' + (c.failed ? ' · ' + c.failed + ' failed' : '') : '';
     const out = ctxOut(c) ? ' out' : '';
-    ctxCols += '<span class="cx-colw' + (s.pairId === ctxPinned ? ' pinned' : '') + (c.mark ? ' cut' : '') + out +
+    ctxCols += '<span class="cx-colw' + (s.pairId === stepId ? ' pinned' : '') + (c.mark ? ' cut' : '') + out +
       '" data-cxbar="' + escapeHtml(s.pairId) + '" data-cxc="' + i + '"' +
       ' data-tip="' + escapeHtml(ctxBarTip(s, addr, extra)) + '">' +
       (c.mark ? '<span class="cx-mark">✂</span>' : '') +
@@ -1788,21 +1757,7 @@ function renderCtxOverview(steps, addr, cols, maxT, split, loops, bumpBy) {
     (hasCost ? '<div class="cx-cost">' + costCols + '</div>' : '') +
     '<div class="cx-brush" id="cx-brush">' + ctxBrushHtml(cols) + '</div>' +
     '</div>';
-  const cap = steps.length + ' wire request' + (steps.length === 1 ? '' : 's') +
-    ' · ' + loops + ' working loop' + (loops === 1 ? '' : 's');
-  const bar = '<div class="cx-ov-bar">' +
-    '<span>' + escapeHtml(cap) + '</span>' +
-    '<span class="cx-ov-sel" id="cx-ov-sel" data-tip="the brushed range — it scopes the stream and the events, never the balance\n---\n> drag inside it to move it · drag an edge to resize · esc clears">' +
-      escapeHtml(ctxRangeCaption(steps, addr)) + '</span>' +
-    '<span class="cx-ov-tools">' +
-      '<button class="cx-fchip' + (ctxGran === 'step' ? ' active' : '') + '" data-cxgran="step" title="one column per wire request">step</button>' +
-      '<button class="cx-fchip' + (ctxGran === 'turn' ? ' active' : '') + '" data-cxgran="turn" title="one column per working loop — its deepest step is the face">turn</button>' +
-      '<button class="icon-btn" data-cxzoomb="out" aria-label="Zoom out" title="Zoom out">' + UI_ICONS.zoomOut + '</button>' +
-      '<span class="cx-ov-z" id="cx-ov-z">' + (ctxZoom > 1 ? ctxZoom.toFixed(1) + '×' : 'fit') + '</span>' +
-      '<button class="icon-btn" data-cxzoomb="in" aria-label="Zoom in" title="Zoom in">' + UI_ICONS.zoomIn + '</button>' +
-      '<button class="icon-btn" data-cxzoomb="fit" aria-label="Reset overview" title="Fit overview and clear range">' + UI_ICONS.scan + '</button>' +
-    '</span></div>';
-  return '<div class="cx-ov" id="cx-ov">' + bar +
+  return '<div class="cx-ov" id="cx-ov">' +
     '<div class="cx-ov-body">' + gut + '<div class="cx-ov-scroll" id="cx-ov-scroll">' + tracks + '</div></div></div>';
 }
 
@@ -1824,7 +1779,7 @@ function renderCtxTimeBlock(split) {
   const seg = lanes.map(x => '<span class="cx-lane" style="flex:' + x.v + ';background:' + x.c + '" title="' + x.k + ' ' + fmtSpan(x.v) + '"></span>').join('');
   const key = lanes.filter(x => x.k !== 'other').map(x =>
     '<span><i style="background:' + x.c + '"></i>' + x.k + ' ' + fmtSpan(x.v) + '</span>').join('');
-  return '<div class="cx-mblock"><div class="cx-mlabel">where the time went<span class="cx-mlabel-r">' + fmtSpan(split.wall) + ' wall</span></div>' +
+  return '<div class="cx-mblock"><div class="cx-mlabel">Where the time went<span class="cx-mlabel-r">' + fmtSpan(split.wall) + ' wall</span></div>' +
     '<div class="cx-lanes">' + seg + '</div><div class="cx-lane-key">' + key + '</div></div>';
 }
 
@@ -1845,7 +1800,7 @@ function renderCtxCostBlock(cost, bumps) {
     '<span class="cx-lane" style="flex:' + cost[x.k] + ';background:' + x.c + '" title="' + x.lbl + ' \u2248' + fmtCost(cost[x.k]) + '"></span>').join('');
   const key = parts.map(x =>
     '<span><i style="background:' + x.c + '"></i>' + x.lbl + ' \u2248' + fmtCost(cost[x.k]) + ' ' + ctxPct(cost[x.k], cost.total) + '</span>').join('');
-  let h = '<div class="cx-mblock"><div class="cx-mlabel">where the money went' +
+  let h = '<div class="cx-mblock"><div class="cx-mlabel">Where the money went' +
     '<span class="cx-mlabel-r">\u2248' + fmtCost(cost.total) + ' est</span></div>' +
     '<div class="cx-lanes">' + seg + '</div><div class="cx-lane-key">' + key + '</div>';
   const models = Object.keys(cost.byModel).sort((a, b) => cost.byModel[b].total - cost.byModel[a].total);
@@ -1888,7 +1843,7 @@ function renderCtxQuotaBlock(polls) {
   if (!polls || !polls.length) return '';
   const last = polls[polls.length - 1];
   const first = polls[0];
-  let h = '<div class="cx-mblock"><div class="cx-mlabel">quota' +
+  let h = '<div class="cx-mblock"><div class="cx-mlabel">Quota' +
     '<span class="cx-mlabel-r">' + polls.length + ' poll' + (polls.length === 1 ? '' : 's') + '</span></div>';
   for (const l of last.limits) {
     const p = Math.max(0, Math.min(100, l.percent));
@@ -1923,25 +1878,38 @@ function ctxRangeIds(steps) {
   return ids;
 }
 
-function renderCtxSelection(steps, focus, addr) {
+// The band: which thread, which request, and how the chart is drawn. One
+// line, because everything on it scopes everything below it.
+function renderCtxBand(t, steps, focus, addr, loops) {
   const i = steps.indexOf(focus);
-  const name = (ctxSummaryCollapsed ? 'Expand' : 'Collapse') + ' context summary';
-  return '<div class="cx-selection">' +
-    '<button class="icon-btn" id="cx-summary-toggle" data-cxsummary="toggle" aria-controls="cx-margin" aria-label="' + name + '" title="' + name + '">' + UI_ICONS.panelLeftClose + '</button>' +
-    '<div class="cx-step-picker"><button class="icon-btn" data-cxstep="prev" aria-label="Previous request" title="Previous request"' + (i <= 0 ? ' disabled' : '') + '>' + UI_ICONS.arrowLeft + '</button>' +
-    '<label>Request <input type="number" id="cx-step-number" min="1" max="' + steps.length + '" value="' + (i + 1) + '" aria-label="Request number"></label><span>of ' + steps.length + '</span>' +
-    '<button class="icon-btn" data-cxstep="next" aria-label="Next request" title="Next request"' + (i >= steps.length - 1 ? ' disabled' : '') + '>' + UI_ICONS.arrowRight + '</button></div>' +
-    '<span class="cx-selected-at">' + escapeHtml(ctxOrdLbl(addr, focus.pairId) || '') + (focus.t ? ' · ' + fmtTime(new Date(focus.t * 1000)) : '') + '</span>' +
-    '<span class="cx-pin-state">' + (ctxPinned ? 'Pinned' : 'Latest response') + '</span>' +
-    '<button class="icon-btn" data-cxstep="latest" aria-label="Follow latest request" aria-pressed="' + !ctxPinned + '" title="Follow latest request">' + UI_ICONS.skipForward + '</button>' +
-    '<button class="icon-btn" id="cx-overview-toggle" aria-controls="cx-ov" aria-expanded="' + !ctxOverviewCollapsed + '" aria-label="' + (ctxOverviewCollapsed ? 'Expand' : 'Collapse') + ' overview" title="' + (ctxOverviewCollapsed ? 'Expand' : 'Collapse') + ' overview">' + (ctxOverviewCollapsed ? UI_ICONS.panelTopOpen : UI_ICONS.panelTopClose) + '</button></div>';
+  const at = ctxOrdLbl(addr, focus.pairId);
+  const threads = getThreads();
+  const range = ctxRangeCaption(steps, addr);
+  return '<div class="band cx-band">' +
+    '<button class="icon-btn" id="cx-summary-toggle" data-cxsummary="toggle" aria-controls="cx-margin"></button>' +
+    '<select class="field" id="cx-thread-jump" aria-label="Thread"' + (threads.length < 2 ? ' hidden' : '') + '>' + threadOptions(threads) + '</select>' +
+    '<span class="cx-step-picker"><button class="icon-btn" data-cxstep="prev" aria-label="Previous request" title="Previous request (\u2190)"' + (i <= 0 ? ' disabled' : '') + '>' + UI_ICONS.arrowLeft + '</button>' +
+      '<label>Request <input class="field" type="number" id="cx-step-number" min="1" max="' + steps.length + '" value="' + (i + 1) + '"></label><span>of ' + steps.length + '</span>' +
+      '<button class="icon-btn" data-cxstep="next" aria-label="Next request" title="Next request (\u2192)"' + (i >= steps.length - 1 ? ' disabled' : '') + '>' + UI_ICONS.arrowRight + '</button></span>' +
+    '<button class="btn" data-cxstep="latest" aria-pressed="' + !stepId + '" title="' + (stepId ? 'Follow the newest request' : 'Showing the newest answered request, and following it') + '">latest</button>' +
+    '<span class="cx-selected-at"><span class="mono">' + escapeHtml(at) + '</span>' + (focus.t ? ' ' + fmtTime(new Date(focus.t * 1000)) : '') + '</span>' +
+    '<span class="cx-ov-sel" id="cx-ov-sel" title="The brushed range&#10;It scopes the stream and the events, never the balance.&#10;---&#10;&gt; drag inside it to move it, drag an edge to resize, Esc clears">' + escapeHtml(range) + '</span>' +
+    '<span class="band-gap"></span>' +
+    '<span class="cx-ov-tools" title="' + escapeHtml(plural(steps.length, 'request') + ' in ' + plural(loops, 'turn')) + '">' +
+      '<button class="btn' + (ctxGran === 'step' ? ' active' : '') + '" data-cxgran="step" title="One column per request">by step</button>' +
+      '<button class="btn' + (ctxGran === 'turn' ? ' active' : '') + '" data-cxgran="turn" title="One column per ask; its deepest step is the face">by turn</button>' +
+      '<button class="icon-btn" data-cxzoomb="out" aria-label="Zoom out" title="Zoom out">' + UI_ICONS.zoomOut + '</button>' +
+      '<span class="cx-ov-z mono" id="cx-ov-z">' + (ctxZoom > 1 ? ctxZoom.toFixed(1) + '\u00d7' : 'fit') + '</span>' +
+      '<button class="icon-btn" data-cxzoomb="in" aria-label="Zoom in" title="Zoom in (wheel on the chart)">' + UI_ICONS.zoomIn + '</button>' +
+      '<button class="icon-btn" data-cxzoomb="fit" aria-label="Fit chart" title="Fit the chart and clear the range">' + UI_ICONS.scan + '</button></span>' +
+    '<button class="icon-btn" id="cx-overview-toggle" aria-controls="cx-ov" aria-expanded="' + !ctxOverviewCollapsed + '" aria-label="' + (ctxOverviewCollapsed ? 'Show' : 'Hide') + ' chart" title="' + (ctxOverviewCollapsed ? 'Show' : 'Hide') + ' chart">' + (ctxOverviewCollapsed ? UI_ICONS.panelTopOpen : UI_ICONS.panelTopClose) + '</button></div>';
 }
 function paintCtxSummary() {
   const b = document.getElementById('cx-summary-toggle');
   if (!b) return;
   const narrow = contextEl.clientWidth > 0 && contextEl.clientWidth <= 1000;
   const open = narrow ? contextEl.classList.contains('cx-summary-mobile-open') : !ctxSummaryCollapsed;
-  const label = (open ? 'Collapse' : 'Expand') + ' context summary';
+  const label = (open ? 'Hide' : 'Show') + ' balance';
   b.setAttribute('aria-expanded', String(open)); b.setAttribute('aria-label', label); b.title = label; b.dataset.tip = label;
   b.innerHTML = open ? UI_ICONS.panelLeftClose : UI_ICONS.panelLeftOpen;
 }
@@ -1951,12 +1919,12 @@ function wireCtxSelection(t, steps) {
   number.onchange = () => {
     const n = Number(number.value);
     if (!Number.isInteger(n) || n < 1 || n > steps.length) { number.value = steps.indexOf(ctxFocusStep(steps)) + 1; return; }
-    ctxPinned = steps[n - 1].pairId;
+    stepId = steps[n - 1].pairId;
     renderContextView(t);
   };
   contextEl.querySelectorAll('[data-cxstep]').forEach(b => b.addEventListener('click', () => {
     const i = steps.indexOf(ctxFocusStep(steps));
-    ctxPinned = b.dataset.cxstep === 'latest' ? null : steps[Math.max(0, Math.min(steps.length - 1, i + (b.dataset.cxstep === 'next' ? 1 : -1)))].pairId;
+    stepId = b.dataset.cxstep === 'latest' ? null : steps[Math.max(0, Math.min(steps.length - 1, i + (b.dataset.cxstep === 'next' ? 1 : -1)))].pairId;
     renderContextView(t);
   }));
   const narrow = () => contextEl.clientWidth > 0 && contextEl.clientWidth <= 1000;
@@ -1976,13 +1944,15 @@ function wireCtxSelection(t, steps) {
 
 function renderContextView(t, opts) {
   const deckOnly = !!(opts && opts.deckOnly && ctxThreadKey === t.key && contextEl.querySelector('#cx-canvas'));
-  // Switching threads drops the pin, the brush and the zoom — they name
-  // pairs and positions of the OLD thread. The deck, the granularity
-  // and the lenses are preferences and stay.
+  // Switching threads drops the brush and the zoom: they name positions of
+  // the OLD thread. The deck, the granularity and the lenses are
+  // preferences and stay. The selection is the page's, and survives when it
+  // is a step of this thread.
+  if (stepId && (t.pairIds || []).indexOf(stepId) === -1) stepId = null;
   if (ctxThreadKey !== t.key) {
-    ctxThreadKey = t.key; ctxPinned = null; ctxRange = null; ctxZoom = 1;
+    ctxThreadKey = t.key; ctxRange = null; ctxZoom = 1;
     ctxFocusKey = ''; ctxSelKey = ''; ctxEvSel = null;
-    if (contextEl.clientWidth > 0 && contextEl.clientWidth <= 1000) ctxInspOpen = false;
+    ctxInspOpen = false;
     contextEl.classList.remove('cx-summary-mobile-open');
   }
   const d = ctxData(t);
@@ -2020,13 +1990,7 @@ function renderContextView(t, opts) {
   const bumpBy = {};
   for (const b of d.bumps) bumpBy[b.pairId] = b;
 
-  // ---- head ----
-  const head = '<div class="cx-head">' +
-    '<select id="cx-thread-jump" aria-label="Context thread">' + threadOptions(getThreads()) + '</select>' +
-    modelChip(t) +
-    (t.sessionId ? '<span class="sess-sid" data-mask="sid">' + escapeHtml(t.sessionId.slice(0, 8)) + '</span>' : '') +
-    '<a class="cx-goto" href="' + threadHash(t.key) + '" title="Open this thread in Sessions">Session ' + UI_ICONS.arrowRight + '</a>' +
-    '</div>' + renderCtxSelection(steps, focus, addr);
+  const head = renderCtxBand(t, steps, focus, addr, threadAddr(t).loops.length);
 
   // ---- the deck bar + the picked deck ----
   const leveled = tjBuild(t);
@@ -2034,7 +1998,8 @@ function renderContextView(t, opts) {
   const compEvs = evAll.filter(ev => ev.kind === 'compact');
   let reclaimed = 0;
   for (const ev of compEvs) if (ev.tokens < 0) reclaimed += -ev.tokens;
-  const modeBtn = (m, n, tip) => '<button class="cx-mode' + (ctxMode === m ? ' active' : '') + '" role="tab" aria-selected="' + (ctxMode === m) + '" data-cxmode="' + m + '" title="' + escapeHtml(tip) + '">' + m +
+  const modeName = { window: 'Window', stream: 'Stream', events: 'Events' };
+  const modeBtn = (m, n, tip) => '<button class="cx-mode' + (ctxMode === m ? ' active' : '') + '" role="tab" aria-selected="' + (ctxMode === m) + '" data-cxmode="' + m + '" title="' + escapeHtml(tip) + '">' + modeName[m] +
     (n != null ? '<span class="cx-mode-n">' + n + '</span>' : '') + '</button>';
   let right = '', hint = '', deck = '';
   if (ctxMode === 'stream') {
@@ -2056,8 +2021,8 @@ function renderContextView(t, opts) {
     deck = '<div id="cx-events">' + renderCtxEvents(evAll, addr) + '</div>';
   } else {
     right = '<span class="tj-toolbar">' +
-      '<button class="cx-fchip' + (ctxSort === 'size' ? ' active' : '') + '" data-cxsort="size" title="heaviest node first — what is eating the window">by size</button>' +
-      '<button class="cx-fchip' + (ctxSort === 'order' ? ' active' : '') + '" data-cxsort="order" title="wire order — how the window was assembled">in order</button>' +
+      '<button class="btn' + (ctxSort === 'size' ? ' active' : '') + '" data-cxsort="size" title="Heaviest first: what is eating the window">by size</button>' +
+      '<button class="btn' + (ctxSort === 'order' ? ' active' : '') + '" data-cxsort="order" title="Wire order: how the window was assembled">in order</button>' +
       '</span>';
     hint = !focus.sums ? ''
       : focus.derived ? 'Composition estimated from the request that kept this history'
@@ -2065,14 +2030,14 @@ function renderContextView(t, opts) {
       : 'Composition estimated from the captured request';
     deck = '<div id="cx-graph">' + renderCtxGraph(focus, addr) + '</div>';
   }
-  const bar = '<div class="cx-modes" role="tablist" aria-label="Context views">' +
-    modeBtn('window', null, 'what the model is carrying at the pinned step, decomposed') +
-    modeBtn('stream', tjRecs.length, 'every record the run produced, in order — injections inline') +
-    modeBtn('events', evAll.length, 'what grew or reclaimed the window') +
-    '</div><div class="cx-controls">' + right + '</div>';
+  const bar = '<div class="cx-modes"><span class="cx-tabs" role="tablist" aria-label="Context views">' +
+    modeBtn('window', null, 'What the model is carrying at the selected step, decomposed (1)') +
+    modeBtn('stream', tjRecs.length, 'Every record the run produced, in order, injections inline (2)') +
+    modeBtn('events', evAll.length, 'What grew or reclaimed the window (3)') +
+    '</span>' + (hint ? '<span class="cx-deck-hint">' + hint + '</span>' : '') + '<span class="band-gap"></span>' + right + '</div>';
 
   const margin = deckOnly ? '' : '<aside class="cx-margin" id="cx-margin">' +
-    '<div class="cx-summary-head"><span>Context summary</span><button class="icon-btn" data-cxsummary="close" aria-label="Close context summary" title="Close context summary">' + UI_ICONS.x + '</button></div>' +
+    '<div class="cx-summary-head"><span>Balance</span><button class="icon-btn" data-cxsummary="close" aria-label="Close balance" title="Close">' + UI_ICONS.x + '</button></div>' +
     '<div id="cx-bal">' + renderCtxMargin(focus, addr) + '</div>' +
     renderCtxCostBlock(d.cost, d.bumps) +
     renderCtxTimeBlock(split) +
@@ -2085,7 +2050,6 @@ function renderContextView(t, opts) {
   ctxAddr = addr;
   const insp = renderCtxInsp();
   const canvas = '<div class="cx-canvas mode-' + ctxMode + '" id="cx-canvas">' + bar +
-    (hint ? '<div class="cx-deck-hint">' + hint + '</div>' : '') +
     '<div class="cx-deck" id="cx-deck"><div class="cx-deck-main" id="cx-deck-main">' + deck + '</div>' +
     '<aside class="cx-insp" id="cx-insp"' + (insp ? '' : ' hidden') + '>' + insp + '</aside></div></div>';
 
@@ -2115,7 +2079,7 @@ function renderContextView(t, opts) {
   if (deckOnly) document.getElementById('cx-canvas').outerHTML = canvas;
   else contextEl.innerHTML = head +
     renderCtxOverview(steps, addr, cols, maxT, split, loopCountOf(t), bumpBy) +
-    '<div class="cx-cols"><button class="cx-summary-dismiss" data-cxsummary="close" aria-label="Close context summary" tabindex="-1"></button>' + margin + canvas + '</div>';
+    '<div class="cx-cols"><button class="cx-summary-dismiss" data-cxsummary="close" aria-label="Close balance" tabindex="-1"></button>' + margin + canvas + '</div>';
 
   if (!deckOnly) {
     const picker = document.getElementById('cx-thread-jump');
@@ -2286,7 +2250,7 @@ function wireCtxOverview(t, steps, addr, cols) {
       // click) — the brush is for ranges, the click is for one step.
       // True inside the range too: a click there is still a click.
       const id = cols[d.kind === 'new' ? d.anchor : d.at].s.pairId;
-      ctxPinned = ctxPinned === id ? null : id;
+      stepId = stepId === id ? null : id;
       renderContextView(t);
       return;
     }

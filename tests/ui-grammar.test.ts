@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { parseFragment } from "parse5";
 import { renderSnapshot, verifySnapshot, getLiveHtml } from "../src/ui";
+import { getDashboardHtml } from "../src/dashboard";
 import { parseTraceText, type TraceParseStats } from "../src/history";
 import { bootSnapshotPage, bootPage } from "./dom-stub";
 import { pairEndMs } from "../src/replay";
@@ -72,12 +73,36 @@ const HOSTILE: TracePair[] = [
 ];
 
 function allRoutes(page: ReturnType<typeof bootSnapshotPage>, pairs: TracePair[]) {
+  page.goto("#/requests");
   for (const p of pairs) page.goto("#/p/" + encodeURIComponent(p.id));
   page.goto("#/session");
-  const keys = [...page.els["threads"].innerHTML.matchAll(/#\/session\/([^"]+)"/g)].map((m) => m[1]);
+  const links = [...page.els["threads"].innerHTML.matchAll(/#\/session\/([^"]+)"/g)].map((m) => m[1]!);
+  // every thread, and every address the outline prints
+  const keys = [...new Set(links.map((l) => l.replace(/\/~.*$/, "")))];
+  for (const l of links) page.goto("#/session/" + l);
   for (const k of keys) page.goto("#/session/" + k);
   page.goto("#/context");
   for (const k of keys) page.goto("#/context/" + k);
+}
+
+// One tool step and its answer, on the thread msgPair("p1") opens.
+function loopPairWithTool(): TracePair {
+  return msgPair("p7", {
+    reqBody: { messages: [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "text", text: "hello" }, { type: "tool_use", name: "Bash", id: "t1", input: { command: "bun test" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+    ] },
+    resBody: { content: [{ type: "text", text: "all green" }] },
+  });
+}
+
+// Click a node of the context graph, the way the page's own delegated
+// listener sees it.
+function pickNode(page: ReturnType<typeof bootSnapshotPage>, key: string) {
+  const node = { dataset: { cxnode: key } };
+  const target = { closest: (sel: string) => (sel.includes("[data-cxnode]") ? node : null) };
+  for (const f of page.els["context-view"].listeners.click || []) f({ target, preventDefault() {}, stopPropagation() {} });
 }
 
 function fragmentErrors(page: ReturnType<typeof bootSnapshotPage>): string[] {
@@ -174,25 +199,28 @@ describe("live page boot", () => {
     expect(page.els["convo"].innerHTML).toContain("hello");
   });
 
-  test("session turns carry wall-clock: role-bar time, user rows inherit it", () => {
+  test("session turns carry wall-clock: asks show the time they were sent, steps show how long they took", () => {
     const page = bootPage(getLiveHtml({}));
     const ws = page.sockets[0]!;
-    ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")] }) });
+    ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1"), loopPairWithTool()] }) });
     page.goto("#/session");
     const convo = page.els["convo"].innerHTML;
-    // Both the user head (inherited from the request that carried it) and
-    // the attributed reply wear a time on the role bar.
-    expect((convo.match(/class="turn-time/g) || []).length).toBe(2);
-    // The user-prompt row hover names the wall-clock too (epoch fixture —
-    // the rendered date is TZ-dependent, so match the shape).
-    expect(page.els["threads"].innerHTML).toMatch(/user prompt\n\d{4}-\d{2}-\d{2} /);
+    // The ask's clock is inherited from the request that carried it (epoch
+    // fixture: the rendered time is TZ-dependent, so match the shape).
+    expect(convo).toMatch(/<div class="ask"><time class="mono" title="\d{4}-\d{2}-\d{2} [\d:]+">\d{2}:\d{2}<\/time>/);
+    // A final answer closes with what the ask came to, a step ends in its time.
+    expect(convo).toMatch(/class="receipt"[^>]*>2 steps · 1 tool call · 8\.0s · \$/);
+    expect(convo).toMatch(/class="w-time">[\d.]+s</);
+    // The outline names the ask's wall-clock in its hover.
+    expect(page.els["threads"].innerHTML).toMatch(/1 · ask\n\d{4}-\d{2}-\d{2} /);
   });
 
   // 0.39.0 moved the live trace to /trace and turned the root into a
   // redirect to the dashboard: a switcher row still pointing at the sibling's
   // root would bounce you off the trace view you just clicked toward.
-  test("the instance switcher links siblings at their /trace", async () => {
-    const others = [{ id: "b", port: 8723, project: "other", client: "codex", pid: 42, sessionId: "abcdef01-2222-3333-4444-555555555555" }];
+  test("the instance switcher links siblings at their /trace, by what they are about", async () => {
+    const others = [{ id: "b", port: 8723, project: "other", client: "codex", pid: 42, sessionId: "abcdef01-2222-3333-4444-555555555555",
+      firstPrompt: '<pasted_content id="1"> why is <b>this</b> slow </pasted_content>' }];
     const page = bootPage(getLiveHtml({}), {
       hostname: "host.example",
       fetch: (url) => url === "/api/instances"
@@ -203,15 +231,19 @@ describe("live page boot", () => {
     const html = page.els["inst"].innerHTML;
     expect(html).toContain('href="http://host.example:8723/trace"');
     expect(html).not.toContain('href="http://host.example:8723/"');
-    expect(html).toContain('href="/dashboard"'); // the menu's all-runs row
+    expect(html).toContain("1 other live run<");
+    // the row's name is the prompt without its wrapper, the project trails it
+    expect(html).toContain('<span class="mi-l">why is this slow</span><span class="mi-r">other</span>');
+    // the menu's all-runs row is static chrome, beside the list
+    expect(getLiveHtml({})).toContain('id="dash-link" href="/dashboard"');
     expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
   });
 
-  test("a view page boots as a document: status view, no auto-tail", () => {
+  test("a view page boots as a document: status saved, no auto-tail", () => {
     const page = bootPage(getLiveHtml({ mode: "view" }));
     expect(page.errors).toEqual([]);
-    expect(page.els["status"].textContent).toBe("view");
+    expect(page.els["status"].textContent).toBe("saved");
     expect(page.els["autoscroll"].classList.contains("active")).toBe(false);
   });
 
@@ -222,7 +254,7 @@ describe("live page boot", () => {
     page.goto("#/session/aaaabbbb/@p1..p2");
     expect(page.errors).toEqual([]);
     expect(page.els["rp-slice"].style.display).toBe("block");
-    expect(page.els["rp-slice-chip"].innerHTML).toContain("2 pairs");
+    expect(page.els["rp-slice-chip"].innerHTML).toContain("2 requests");
     expect(page.els["rp-slice-chip"].innerHTML).toContain("export");
     expect(fragmentErrors(page)).toEqual([]);
   });
@@ -237,7 +269,7 @@ describe("live page boot", () => {
     const bar = page.els["pulse"].innerHTML;
     // nothing in flight, the last reply ended on end_turn: idle, counting
     expect(bar).toContain('class="p-state p-idle"');
-    expect(bar).toContain(">idle<");
+    expect(bar).toContain(">Idle<");
     expect(bar).not.toContain("Last response");
     expect(bar).not.toContain("p-verb");
   });
@@ -250,9 +282,9 @@ describe("live page boot", () => {
     const ws = page.sockets[0]!;
     const toolStop = msgPair("p1", { resBody: { stop_reason: "tool_use" } });
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [toolStop] }) });
-    expect(page.els["pulse"].innerHTML).toContain("waiting on tools");
+    expect(page.els["pulse"].innerHTML).toContain("Running tools");
     ws.onmessage!({ data: JSON.stringify({ type: "start", start: { id: "p2", url: "https://api.anthropic.com/v1/messages", method: "POST", ts: Date.now() / 1000 } }) });
-    expect(page.els["pulse"].innerHTML).toContain("working…");
+    expect(page.els["pulse"].innerHTML).toContain(">Working<");
     expect(page.els["pulse"].innerHTML).toContain('class="p-state p-flight"');
     expect(page.errors).toEqual([]);
   });
@@ -264,7 +296,7 @@ describe("live page boot", () => {
       model: "gpt-5.4", effort: { v: "xhigh", title: "requested reasoning effort" } };
     const check = () => {
       const bar = page.els.pulse.innerHTML;
-      expect(bar).toMatch(/>gpt-5.4<\/span> <span[^>]*>effort xhigh<\/span><span class="p-label">working…/);
+      expect(bar).toMatch(/>gpt-5.4<\/span> <span[^>]*>effort xhigh<\/span><span class="p-label">Working/);
       expect(bar).not.toContain("claude-opus");
     };
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [], starts: [start] }) });
@@ -272,7 +304,7 @@ describe("live page boot", () => {
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")], starts: [start] }) });
     check();
     ws.onmessage!({ data: JSON.stringify({ type: "start-end", id: "p2" }) });
-    expect(page.els.pulse.innerHTML).toContain(">idle<");
+    expect(page.els.pulse.innerHTML).toContain(">Idle<");
     expect(page.errors).toEqual([]);
   });
 
@@ -298,7 +330,7 @@ describe("live page boot", () => {
     expect(shellAt).toBeGreaterThan(-1);
     expect(shellAt).toBeLessThan(html.indexOf("<!--CCTRACE_DATA-->"));
     expect(html).toContain('class="boot-row"');
-    expect(html).toContain("body.booted #boot { display: none; }");
+    expect(html).toContain(".booted #boot { display: none; }");
     // a snapshot's payload lands after the shell, not in <head>
     const snap = renderSnapshot([msgPair("p1")]);
     expect(snap.indexOf('id="boot"')).toBeLessThan(snap.indexOf("window.__PAIRS__"));
@@ -309,7 +341,7 @@ describe("live page boot", () => {
     expect(page.body.classList.contains("booted")).toBe(false);
     const ws = page.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "loading", pairs: 480, bytes: 71 * 1024 * 1024 }) });
-    expect(page.els["boot-n"].textContent).toBe("receiving 480 requests · 71.0MB");
+    expect(page.els["boot-n"].textContent).toBe("Receiving 480 requests, 71.0MB");
     expect(page.body.classList.contains("booted")).toBe(false);
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")] }) });
     expect(page.body.classList.contains("booted")).toBe(true);
@@ -321,14 +353,14 @@ describe("live page boot", () => {
     const ws = page.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")] }) });
     ws.onmessage!({ data: JSON.stringify({ type: "history", pairs: [msgPair("p2"), msgPair("p3")] }) });
-    expect(page.els["notice"].textContent).toBe("merged 2 prior requests from this session");
+    expect(page.els["notice"].textContent).toBe("Added 2 earlier requests from previous runs of this session");
     expect(page.els["notice"].hidden).toBe(false);
     expect(page.errors).toEqual([]);
   });
 
   test("loading and live status have no invented activity; view pages hide the footer", () => {
     const html = getLiveHtml({});
-    expect(html).toContain('id="boot-n">loading trace');
+    expect(html).toContain('id="boot-n">Loading trace');
     expect(html).not.toContain("Reticulating");
     expect(html).not.toContain("rotateBootVerb");
     expect(html).not.toContain("mid-loop");
@@ -384,27 +416,32 @@ describe("steps tree (turn → steps → final/recap)", () => {
     return frag!.html;
   }
 
-  test("intermediate steps carry sub-ordinals and step-of-N hovers", () => {
+  test("every step carries its address, and the hover says which step of how many", () => {
     const html = threadsHtml([loopPair]);
-    expect(html).toContain('class="tturn-ord tturn-sord">.1<');
-    expect(html).toContain('class="tturn-ord tturn-sord">.2<');
+    expect(html).toContain('<span class="oa">1</span><span class="ot">please fix the bug</span>');
+    expect(html).toContain('<span class="oa">1.1</span>');
+    expect(html).toContain('<span class="oa">1.2</span>');
+    expect(html).toContain('<span class="oa">1.3</span><span class="ot">fixed it</span>');
     expect(html).toContain("step 1 of 3");
     expect(html).toContain("step 2 of 3");
+    // the address is the link, in the same format the page prints
+    expect(html).toMatch(/href="#\/session\/[^"]+\/~1\.2"/);
   });
 
-  test("a step whose tool call errored wears the outcome mark", () => {
+  test("a step whose tool call errored says so, in a word", () => {
     const html = threadsHtml([loopPair]);
-    expect(html).toContain('<span class="tturn-terr">tool err</span>');
-    expect(html).toContain("1 tool call this step returned an error");
+    expect(html).toContain('<span class="os err">error</span>');
+    expect(html).toContain("1 tool call of this step returned an error");
   });
 
   test("the final row names its wire stop reason", () => {
     const html = threadsHtml([loopPair]);
-    expect(html).toContain("final response");
+    expect(html).toContain('class="orow orow-final"');
+    expect(html).toContain("final answer");
     expect(html).toContain("stop: end_turn");
   });
 
-  test("a continuation summary heads its turn as a recap node, never the human's ❯", () => {
+  test("a continuation summary heads its turn as a recap, never as the human's ask", () => {
     const cont = msgPair("p2", {
       reqBody: {
         messages: [
@@ -415,18 +452,25 @@ describe("steps tree (turn → steps → final/recap)", () => {
     });
     const html = threadsHtml([cont]);
     expect(html).toContain('<span class="sys-tag">recap</span>');
-    expect(html).toContain("auto recap (continuation summary)");
-    // the recap row's gutter is a neutral dot, not the human's prompt glyph
-    const row = html.slice(html.indexOf("auto recap") - 800, html.indexOf("auto recap"));
-    expect(row).not.toContain("gut-user");
+    expect(html).toContain("written by the harness (recap), not typed by the human");
+    expect(html).toContain('class="orow orow-ask orow-harness"');
+    // and in the conversation it never gets the ask's ground
+    const page = bootSnapshotPage(renderSnapshot([cont]));
+    page.goto("#/session");
+    expect(page.els["convo"].innerHTML).toContain("Continuation summary");
+    expect(page.els["convo"].innerHTML).not.toContain('<div class="ask">');
   });
 
-  test("a genuine user head still wears ❯ and plain steps stay unmarked", () => {
+  test("a genuine ask is never tagged as harness, and healthy steps report no state", () => {
     const html = threadsHtml([loopPair]);
-    expect(html).toContain("gut-user");
-    // the healthy Edit step has no outcome mark of its own
-    const editRow = html.slice(html.indexOf(">.2<"), html.indexOf(">.2<") + 400);
-    expect(editRow).not.toContain("tturn-terr");
+    expect(html).toContain('class="orow orow-ask"');
+    expect(html).not.toContain("orow-harness");
+    expect(html).not.toContain("sys-tag");
+    // the healthy Edit step has no state word of its own
+    const at = html.indexOf('<span class="oa">1.2</span>');
+    const editRow = html.slice(at, html.indexOf("</a>", at));
+    expect(editRow).toContain("Edit");
+    expect(editRow).not.toContain('class="os');
   });
 });
 
@@ -466,14 +510,16 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
     return { page, html: frag!.html };
   }
 
-  test("a subagent card nests under its dispatching thread, whatever is selected", () => {
-    const { html } = sidebar(PAIRS);
-    expect(html).toContain('class="tkids"');
-    // the agent card lives inside the nested block, not as a floating sibling
-    const kidsAt = html.indexOf('class="tkids"');
-    const agentAt = html.indexOf("tkind-agent");
-    expect(kidsAt).toBeGreaterThan(-1);
-    expect(agentAt).toBeGreaterThan(kidsAt);
+  test("a subagent hangs off the step that dispatched it", () => {
+    const { page } = sidebar(PAIRS);
+    page.goto("#/session/aaaabbbb");
+    const html = page.els["threads"].innerHTML as string;
+    const agents = [...html.matchAll(/class="orow orow-agent"/g)].map((m) => m.index!);
+    expect(agents).toHaveLength(1); // one row, not one there and one in a list
+    // right after the spawning step (1.1), before the answer it led to (1.2)
+    expect(html.indexOf('<span class="oa">1.1</span>')).toBeLessThan(agents[0]!);
+    expect(agents[0]!).toBeLessThan(html.indexOf('<span class="oa">1.2</span>'));
+    expect(page.errors).toEqual([]);
   });
 
   test("nested subagents remain reachable in both the outline and the thread picker", () => {
@@ -487,8 +533,9 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
     });
     const grandchild = msgPair("p5", { reqBody: { messages: [{ role: "user", content: nestedPrompt }] } });
     const { page, html } = sidebar([dispatchPair, child, grandchild]);
-    expect((html.match(/class="tkids"/g) || []).length).toBe(2);
-    expect((html.match(/class="thread-head"/g) || []).length).toBe(2);
+    // child under its spawning step, grandchild under the child
+    const rows = [...html.matchAll(/class="orow orow-agent"[^>]*>.*?<span class="ot">([^<]*)</gs)].map((m) => m[1]);
+    expect(rows).toEqual(["[Explore] explore repo", "[Explore] mobile layout"]);
     expect(html).toContain("mobile layout");
     const picker = page.els["thread-jump"];
     expect((picker.innerHTML.match(/<option /g) || []).length).toBe(3);
@@ -507,14 +554,14 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
     page.els["threads-toggle"].onclick!({});
     expect(page.body.classList.contains("threads-collapsed")).toBe(true);
     page.els["focus-toggle"].onclick!({});
-    expect(page.body.classList.contains("session-focus")).toBe(true);
+    expect(page.body.classList.contains("present")).toBe(true);
     page.fireKey("Escape");
-    expect(page.body.classList.contains("session-focus")).toBe(false);
+    expect(page.body.classList.contains("present")).toBe(false);
     expect(page.body.classList.contains("threads-collapsed")).toBe(true);
     expect(page.body.classList.contains("view-session")).toBe(true);
     page.els["focus-toggle"].onclick!({});
     page.goto("#/context");
-    expect(page.body.classList.contains("session-focus")).toBe(false);
+    expect(page.body.classList.contains("present")).toBe(false);
     expect(page.errors).toEqual([]);
   });
 
@@ -539,14 +586,15 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
     expect(aAt).toBeGreaterThan(bAt); // p9 (t=1009) is newer than session A's pairs
   });
 
-  test("the nested card survives selecting the parent (no jump between sibling and hidden)", () => {
+  test("the subagent stays reachable whichever thread is selected", () => {
     const page = bootSnapshotPage(renderSnapshot(PAIRS));
     page.goto("#/session");
-    const keys = [...page.els["threads"].innerHTML.matchAll(/#\/session\/([^"]+)"/g)].map((m) => m[1]);
+    const keys = [...page.els["thread-jump"].innerHTML.matchAll(/value="([^"]+)"/g)].map((m) => m[1]!);
+    expect(keys).toHaveLength(3);
     for (const k of keys) {
-      page.goto("#/session/" + k);
+      page.goto("#/session/" + encodeURIComponent(k));
       const frag = page.fragments.filter((f) => f.id === "threads").pop();
-      expect(frag!.html).toContain('class="tkids"');
+      expect((frag!.html.match(/\[Explore\] explore repo<\/span>/g) || []).length).toBe(1);
     }
     expect(page.errors).toEqual([]);
   });
@@ -554,7 +602,7 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
   test("a subagent's convo pane carries the jump back to the parent's spawn turn", () => {
     const page = bootSnapshotPage(renderSnapshot(PAIRS));
     page.goto("#/session");
-    const keys = [...page.els["threads"].innerHTML.matchAll(/#\/session\/([^"]+)"/g)].map((m) => m[1]);
+    const keys = [...page.els["thread-jump"].innerHTML.matchAll(/value="([^"]+)"/g)].map((m) => encodeURIComponent(m[1]!));
     let note = "";
     for (const k of keys) {
       page.goto("#/session/" + k);
@@ -563,7 +611,7 @@ describe("sessions sidebar: ordering + subagent nesting", () => {
     }
     expect(note).toContain("jumpToParent(event, this)");
     expect(note).toContain('data-tuid="tu_task"');
-    expect(note).toContain("parent thread");
+    expect(note).toContain("dispatched by <a ");
     expect(page.errors).toEqual([]);
   });
 });
@@ -663,13 +711,16 @@ describe("the session rail's spine", () => {
   const u = (s: string) => ({ role: "user", content: s });
   const a = (s: string) => ({ role: "assistant", content: [{ type: "text", text: s }] });
 
-  test("the context gutter leads every row instead of trailing it", () => {
+  test("a row is an address, words, and a state: no gutter of measurements", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
     page.goto("#/session");
     const rail = page.els["threads"].innerHTML;
-    // the gutter is the row's first child, before the rail node
-    expect(rail).toMatch(/<a class="tturn[^"]*"[^>]*><span class="tctx/);
-    expect(rail).not.toMatch(/<span class="tctx[^"]*"><\/span><\/a>/);
+    for (const row of rail.split("<a class=\"orow").slice(1)) {
+      expect(row).toMatch(/^[^>]*><span class="oa">.*?<\/span><span class="ot">/s);
+    }
+    expect(rail).not.toContain("tctx");
+    // what the gutter measured is one hover away, with its denominator
+    expect(rail).toMatch(/context: 100, 0% of a [\d.]+m window/);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -688,9 +739,10 @@ describe("the session rail's spine", () => {
     const page = bootSnapshotPage(renderSnapshot([parent, ...kids]));
     page.goto("#/session");
     const rail = page.els["threads"].innerHTML;
-    expect(rail).toContain('class="tbranches"');
-    expect((rail.match(/class="tbranch"/g) || []).length).toBe(3);
-    expect(rail).toContain("+2 more");
+    // three under the step that ordered them, the rest behind a count
+    const step = rail.slice(rail.indexOf('<span class="oa">1.1</span>'), rail.indexOf('<span class="oa">1.2</span>'));
+    expect((step.match(/class="orow orow-agent"/g) || []).length).toBe(3);
+    expect(step).toContain("2 more subagents</span></button>");
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -703,15 +755,16 @@ describe("the session rail's spine", () => {
     const ok2 = msgPair("p3", { reqBody: { messages: hist }, resBody: { content: [{ type: "text", text: "r2" }] } });
     const page = bootSnapshotPage(renderSnapshot([ok1, fail, ok2]));
     page.goto("#/session");
-    expect(page.els["threads"].innerHTML).toContain("terr-run");
-    expect(getLiveHtml({})).toContain(".tturn-failed .rgut::before, .terr-run .rgut::before {");
+    expect(page.els["threads"].innerHTML).toMatch(/class="orow orow-err" href="#\/p\/p2"[^>]*>.*?Failed request · 500/s);
+    // red is a word, not a drawing
+    expect(getLiveHtml({})).toContain(".orow-err .ot { color: var(--red); }");
     expect(page.errors).toEqual([]);
   });
 
   test("the outline lights the turn under the reading position", () => {
     const html = getLiveHtml({});
     expect(html).toContain("function syncOutlineCur()");
-    expect(html).toContain(".tturn.cur {");
+    expect(html).toContain(".orow.cur {");
   });
 });
 
@@ -731,20 +784,25 @@ describe("the session chips stay put", () => {
     expect(chips.parentNode).toBe(find(shell, "session-heading"));
   });
 
-  test("the heading carries the model, effort and context jump", () => {
+  test("the thread's facts are one line: model and effort first, errors last", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1", {
       reqBody: { output_config: { effort: "high" } },
     })]));
     page.goto("#/session");
-    const chips = page.els["session-chips"].innerHTML;
-    expect(chips).toContain('<b>model</b>claude-opus-4-6</span><span class="chip "');
-    expect(chips).toContain('<b>effort</b>high</span><span class="chip "><b>requests</b>');
-    expect(chips).toContain("context →");
-    expect(page.els.convo.innerHTML).not.toContain('<div class="chips">');
+    const facts = page.els["session-chips"].innerHTML;
+    expect(facts).toMatch(/^<span class="fact fact-model"[^>]*>opus-4-6 <span class="model-effort">effort high<\/span><\/span>/);
+    expect(facts).toContain("effort requested: high");
+    expect(facts).toContain(">1 request</span>");
+    // a clean thread reports no errors rather than a zero
+    expect(facts).not.toContain("err");
+    // the conversation carries no chip row of its own
+    expect(page.els.convo.innerHTML).not.toContain('class="kvs"');
     expect(page.els.convo.innerHTML).toContain('>effort high</span>');
-    expect(page.els.threads.innerHTML).toContain('>effort high</span>');
+    expect(page.els.threads.innerHTML).toContain("effort high");
     page.goto("#/p/p1");
-    expect(page.els.detail.innerHTML).toMatch(/<b>model<\/b>claude-opus-4-6<\/span><span[^>]*><b>effort<\/b>high<\/span><span[^>]*><b>stream/);
+    expect(page.els.detail.innerHTML).toMatch(/<b>model<\/b><span class="model">claude-opus-4-6<\/span><\/span><span class="kv"[^>]*><b>effort<\/b><span>high<\/span><\/span><span class="kv"[^>]*><b>stream/);
+    // from a request, its context is one click away
+    expect(page.els.detail.innerHTML).toMatch(/<a href="#\/context\/[^"]+">Open its context<\/a>/);
     expect(page.errors).toEqual([]);
   });
 });
@@ -783,7 +841,7 @@ describe("images are shown, bounded, galleried", () => {
     const html = getLiveHtml({});
     expect(html).toContain("content-visibility: auto");
     expect(html).toContain(".lbx.show { display: flex; }");
-    expect(html).toContain("max-height: 320px");
+    expect(html).toContain(".msg-img { display: block; max-width: 100%; max-height: 360px;");
   });
 
   test("a remote image is still named, never fetched", () => {
@@ -825,7 +883,7 @@ describe("memory operations get a mark", () => {
   test("the rail names it too, in the memory ink", () => {
     const page = bootSnapshotPage(renderSnapshot([p]));
     page.goto("#/session");
-    expect(page.els["threads"].innerHTML).toContain('tname tname-mem">Memory</span>(write · cctrace-cost-view.md)');
+    expect(page.els["threads"].innerHTML).toContain('tname tname-mem">Memory</span> write · cctrace-cost-view.md');
     expect(page.errors).toEqual([]);
   });
 
@@ -879,25 +937,30 @@ describe("rich tool bodies in the session view", () => {
     const html = getLiveHtml({});
     expect(html).toContain('data-mask="sid"');
     expect(html).toContain("mask-title [data-mask=");
-    expect(html).toContain("['title', 'usage']; // default: sid stays readable");
+    expect(html).toContain("return ['title', 'usage'];");
   });
 
-  test("the actions menu runs housekeeping and hides on snapshots", () => {
+  test("the overflow menu runs housekeeping, and a snapshot has none to run", () => {
     const live = bootPage(getLiveHtml({}));
-    expect(live.els["actions-toggle"].style.display || "").not.toBe("none");
     const ws = live.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")], traceBytes: 5 * 1024 * 1024 }) });
-    // the trace-size metric rides the ws frames into the header rollup
-    expect(live.els["stats"].textContent).toContain("MB");
+    // the trace-size metric rides the ws frames into the totals' breakdown
+    expect(live.els["stats"].dataset.tip).toContain("trace file: 5.0MB");
     // opening the menu renders runnable housekeeping, not copy-a-command rows
     live.els["actions-toggle"].onclick!({ stopPropagation() {} } as any);
-    const menu = live.els["act-menu"].innerHTML;
-    expect(menu).toContain("purge telemetry");
-    expect(menu).toContain("compact bodies");
-    expect(menu).toContain("snapshot .html");
+    const menu = live.els["act-run"].innerHTML;
+    expect(menu).toContain("Purge telemetry");
+    expect(menu).toContain('data-compact="plan"');
+    expect(menu).toContain('href="/api/snapshot.html"');
+    expect(menu).toContain('href="/api/session.md?sid=');
     expect(menu).not.toContain("click copies");
+    // theme, mask and keyboard are the page's own: a snapshot keeps the menu
+    // and loses only what needs a server
     const snap = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
-    expect(snap.els["actions-toggle"].style.display).toBe("none");
+    snap.els["actions-toggle"].onclick!({ stopPropagation() {} } as any);
+    expect(snap.els["act-run"].innerHTML).toBe("");
+    expect(snap.els["theme-toggle"].innerHTML).toContain("Theme");
+    expect(snap.errors).toEqual([]);
   });
 });
 
@@ -926,41 +989,71 @@ describe("generated markup grammar", () => {
   });
 });
 
-// 0.48 moved the destinations out of the toolbar onto a rail and gave the
-// work column a header that names where you are. The rail is navigation:
-// if the active mark or the title stops following the route, the page
-// stops answering "where am I" — the one question chrome exists for.
-describe("the destination rail", () => {
-  test("the active destination and the page title follow the route", () => {
+// One bar answers "what am I looking at" and "where am I". If the active tab
+// or the title stops following the route, or the identity stops naming the
+// run, the page stops answering the only questions chrome exists for.
+describe("the bar", () => {
+  test("an empty hash lands on the conversation; the active tab and the title follow the route", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
+    expect(page.els["page-title"].textContent).toBe("Session");
+    expect(page.els["tab-session"].classList.contains("active")).toBe(true);
+    expect(page.els["convo"].innerHTML).toContain('<div class="ask">');
+    page.goto("#/requests");
     expect(page.els["page-title"].textContent).toBe("Requests");
     expect(page.els["tab-requests"].classList.contains("active")).toBe(true);
+    expect(page.els["tab-session"].classList.contains("active")).toBe(false);
     page.goto("#/session");
-    expect(page.els["page-title"].textContent).toBe("Sessions");
-    expect(page.els["tab-session"].classList.contains("active")).toBe(true);
-    expect(page.els["tab-requests"].classList.contains("active")).toBe(false);
+    expect(page.els["page-title"].textContent).toBe("Session");
     page.goto("#/context");
     expect(page.els["page-title"].textContent).toBe("Context");
     expect(page.errors).toEqual([]);
   });
 
-  // The card answers "what am I looking at": a place and a subject, not a
-  // path and two hashes.
-  test("the run card reads project + client label, then the run's own name", () => {
+  test("a trace without a conversation lands on the request list", () => {
+    const quota = msgPair("p1", { reqBody: { max_tokens: 1, messages: [{ role: "user", content: "quota" }] } });
+    const page = bootSnapshotPage(renderSnapshot([quota]));
+    expect(page.els["page-title"].textContent).toBe("Requests");
+    expect(page.fragments.some((f) => f.id === "pairs" && f.html.includes("quota probe"))).toBe(true);
+    expect(page.errors).toEqual([]);
+  });
+
+  test("one selection: a step picked in Requests is the step Session, Context and the evidence show", () => {
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), loopPairWithTool()]));
+    page.goto("#/p/p7");
+    expect(page.els["detail"].innerHTML).toContain('class="d-addr mono">1.2<');
+    page.goto("#/session/aaaabbbb");
+    expect(page.els["convo"].innerHTML).toMatch(/class="turn turn-assistant[^"]* picked"[^>]*data-pair="p7"/);
+    expect(page.els["threads"].innerHTML).toMatch(/class="orow orow-final picked"[^>]*data-pair="p7"/);
+    page.goto("#/context/aaaabbbb");
+    expect(page.els["context-view"].innerHTML).toMatch(/class="cx-colw[^"]* pinned"[^>]*data-cxbar="p7"/);
+    // and an address in the URL selects the step it names
+    const fresh = bootSnapshotPage(renderSnapshot([msgPair("p1"), loopPairWithTool()]));
+    fresh.goto("#/session/aaaabbbb/~1.2");
+    fresh.goto("#/context/aaaabbbb");
+    expect(fresh.els["context-view"].innerHTML).toMatch(/class="cx-colw[^"]* pinned"[^>]*data-cxbar="p7"/);
+    expect(fresh.errors).toEqual([]);
+  });
+
+  // The identity is a place and a subject, not a path and two hashes.
+  test("the bar reads project / subject, with the client as a mark", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1", {
       reqBody: { messages: [{ role: "user", content: "fold the harness notes to one line" }] },
     })], { project: "cctrace", projectPath: "/repo/cctrace", client: "claude", traceFile: "trace-x.jsonl", traceRelPath: "/store/trace-x.jsonl" }));
-    const card = page.els["ctx"].innerHTML;
-    expect(card).toContain('class="runid-top"');
-    expect(card).toContain(">cctrace</span>");
-    // the client label is capitalized, never the bare wire word
-    expect(card).toContain('class="runid-client">Claude<');
-    expect(card).not.toContain(">claude<");
+    const who = page.els["ctx"].innerHTML;
+    // the client is a glyph with a name, never the bare wire word
+    expect(who).toContain('<span class="runid-mark" title="Claude">');
+    expect(who).not.toContain(">claude<");
+    expect(who).toContain('>cctrace</span><span class="runid-sep">/</span>');
     // no generated title: the human's own first prompt stands in
-    expect(card).toContain("fold the harness notes to one line");
-    // the meta line is the id and the clock
-    expect(card).toContain('class="runid-meta"');
-    expect(card).toContain(">aaaabbbb</button>");
+    expect(who).toMatch(/class="runid-title"[^>]*>fold the harness notes to one line</);
+    expect(who).not.toContain("aaaabbbb"); // a hash is not a subject
+    // the ids and the clock are one click away, each copyable in full
+    page.els["who-btn"].onclick!({ stopPropagation() {} } as any);
+    const facts = page.els["who-facts"].innerHTML;
+    expect(facts).toContain('data-copy="aaaabbbb-cccc-dddd-eeee-ffff00001111"');
+    expect(facts).toContain('data-copy="/repo/cctrace"');
+    expect(facts).toContain("trace-x.jsonl");
+    expect(facts).toMatch(/Started<\/span><span class="mi-r mono">\d{4}-\d{2}-\d{2} /);
     expect(page.errors).toEqual([]);
   });
 
@@ -974,11 +1067,20 @@ describe("the destination rail", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("each destination counts what it holds, in its own unit", () => {
-    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
-    expect(page.els["dest-n-req"].textContent).toBe("2");
-    // both pairs carry the same wire session id: one session, not two
-    expect(page.els["dest-n-sess"].textContent).toBe("1");
+  test("the bar is one row: no rail, no counts on tabs, and the same four tabs on every page", () => {
+    const html = getLiveHtml({});
+    const bar = html.slice(html.indexOf('<header id="bar">'), html.indexOf("</header>"));
+    const tabs = [...bar.matchAll(/id="tab-[a-z]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(tabs).toEqual(["Session", "Context", "Requests", "Runs"]);
+    expect(html).not.toContain('id="nav"');
+    const dash = getDashboardHtml({});
+    const dashBar = dash.slice(dash.indexOf('<header id="bar">'), dash.indexOf("</header>"));
+    const dashTabs = [...dashBar.matchAll(/class="tab[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(dashTabs.slice(0, 4)).toEqual(["Session", "Context", "Requests", "Runs"]);
+    // both pages read the same frame stylesheet
+    const token = "--bar: 44px;";
+    expect(html).toContain(token);
+    expect(dash).toContain(token);
   });
 });
 
@@ -987,14 +1089,62 @@ describe("the destination rail", () => {
 // its own band. An hour of nothing must never read as the next line.
 describe("the recorded request row", () => {
   function rowsHtml(page: ReturnType<typeof bootSnapshotPage>): string {
-    return page.fragments.filter((f) => f.id === "pairs").map((f) => f.html).join("\n");
+    const from = page.fragments.length;
+    page.goto("#/requests");
+    return page.fragments.slice(from).filter((f) => f.id === "pairs").map((f) => f.html).join("\n");
   }
 
-  test("every row opens with its pen, inked by category", () => {
+  test("a row lines up under the header: address, words, numbers, the pen beside its time", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
     const html = rowsHtml(page);
+    const cols = (s: string) => [...s.matchAll(/<span class="(rq-[a-z]+(?: rq-[a-z]+)?)/g)].map((m) => m[1]!.split(" ").pop());
+    const head = cols(html.slice(html.indexOf('class="rq rq-head"'), html.indexOf("</div>", html.indexOf('class="rq rq-head"'))));
+    const row = html.slice(html.indexOf('<a class="rq" href="#/p/p1">'));
+    for (const c of ["rq-model", "rq-in", "rq-out", "rq-cache", "rq-cost", "rq-ttft", "rq-dur", "rq-at"]) {
+      expect(head).toContain(c);
+      expect(cols(row)).toContain(c);
+    }
+    expect(row).toContain('<span class="rq-addr">1.1</span>');
+    expect(row).toContain('<span class="rq-s">hello</span>');
     expect(html).toContain('class="pen"');
-    expect(html).toContain("scale: 30s is full width");
+    expect(html).toContain("drawn on a 30s scale"); // the scale is stated once, in the header
+    // grouped under the ask it served, which links to it
+    expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr">1<\/span><span class="rq-ask">hi</);
+  });
+
+  test("two conversations that ran at once are never filed under each other", () => {
+    const SID_B = JSON.stringify({ session_id: "bbbb2222-cccc-dddd-eeee-ffff00002222" });
+    const other = msgPair("p2", { reqBody: { metadata: { user_id: SID_B }, messages: [{ role: "user", content: "the other one" }] } });
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), other, loopPairWithTool()])); // p7 continues p1's thread
+    const html = rowsHtml(page);
+    const order = [...html.matchAll(/class="rq-ask">([^<]+)<|href="#\/p\/(p\d)"/g)].map((m) => m[1] || m[2]);
+    expect(order).toEqual(["hi", "p1", "the other one", "p2", "hi", "p7"]);
+  });
+
+  test("background traffic starts hidden behind a counted control, and the choice persists", () => {
+    const tele = (id: string) => ({
+      id,
+      request: { timestamp: 1000, method: "POST", url: "https://api.anthropic.com/api/event_logging/batch", headers: {}, body: {} },
+      response: { timestamp: 1001, status: 200, headers: {}, body: {} },
+      duration: 10, loggedAt: "x",
+    }) as unknown as TracePair;
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), tele("t2"), tele("t3")]));
+    page.goto("#/requests");
+    expect(page.els["bg-toggle"].hidden).toBe(false);
+    expect(page.els["bg-toggle"].innerHTML.replace(/<[^>]+>/g, "")).toContain("2 background hidden show");
+    expect(rowsHtml(page)).not.toContain("event_logging");
+    const before = page.fragments.length;
+    page.els["bg-toggle"].onclick!({} as any);
+    expect(page.fragments.slice(before).some((f) => f.id === "pairs" && f.html.includes("event_logging"))).toBe(true);
+    expect(page.els["bg-toggle"].innerHTML.replace(/<[^>]+>/g, "")).toContain("2 background shown hide");
+    expect(getLiveHtml({})).toContain("localStorage.setItem('cctrace-background'");
+    // a text filter searches everything: a hidden row is never a missing one
+    page.els["bg-toggle"].onclick!({} as any);
+    page.els["filter"].value = "event_logging";
+    page.els["filter"].oninput?.({ target: page.els["filter"] } as any);
+    expect(page.errors).toEqual([]);
+    // nothing to hide: no control
+    expect(bootSnapshotPage(renderSnapshot([msgPair("p1")])).els["bg-toggle"].hidden).toBe(true);
   });
 
   test("a quiet stretch over the fold threshold becomes a named band", () => {
@@ -1017,11 +1167,8 @@ describe("header trace totals", () => {
   test("the stats rollup sums requests, tokens, and est cost with a breakdown tip", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
     const stats = page.els["stats"]!;
-    expect(stats.textContent).toContain("2 req");
-    expect(stats.textContent).toContain("in 200");
-    expect(stats.textContent).toContain("out 100");
-    expect(stats.textContent).toContain("$");
-    expect(String(stats.dataset.tip)).toContain("2 model calls");
+    expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span><span>2 requests<\/span>$/);
+    expect(String(stats.dataset.tip)).toContain("requests: 2, 2 to a model");
   });
 
   // A budgeted page must SAY it is the newest slice — a silent 78% drop
@@ -1079,16 +1226,15 @@ describe("verifySnapshot", () => {
 describe("sessions layer rendering", () => {
   const SID_B = JSON.stringify({ session_id: "bbbb2222-cccc-dddd-eeee-ffff00002222" });
 
-  test("single-session traces render as one open absorbed container (no chat card)", () => {
+  test("a trace with one session and one conversation is just its outline: no header row for either", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
     page.goto("#/session");
     const threadsFrag = page.fragments.filter((f) => f.id === "threads").pop();
-    // 2026-07-20 round 5: the flat "[chat] N turns" card said less than the
-    // session header does — every trace renders the sessions layer, a
-    // single session as one container, open by default.
-    expect(threadsFrag!.html).toContain("sess-sid");
-    expect(threadsFrag!.html).toMatch(/<details class="sess[^"]*"[^>]* open>/);
-    expect(threadsFrag!.html).not.toContain("tkind-chat");
+    expect(threadsFrag!.html).not.toContain("osess");
+    expect(threadsFrag!.html).not.toContain("orow-thread");
+    expect(threadsFrag!.html).toMatch(/^<a class="orow orow-ask"/); // the first ask is the first row
+    // the thread picker has nothing to pick either
+    expect(page.els["thread-jump"].hidden).toBe(true);
     expect(fragmentErrors(page)).toEqual([]);
   });
 
@@ -1099,11 +1245,10 @@ describe("sessions layer rendering", () => {
     const page = bootSnapshotPage(renderSnapshot([older, newer]));
     page.goto("#/session");
     const frag = page.fragments.filter((f) => f.id === "threads").pop();
-    expect(frag!.html).toContain('class="sess"');
-    expect(frag!.html).toContain(">bbbb2222</span>"); // newest section
-    expect(frag!.html).toContain(">aaaabbbb</span>"); // older section
-    expect(frag!.html.indexOf("bbbb2222")).toBeLessThan(frag!.html.indexOf("aaaabbbb"));
-    expect(frag!.html).toContain("2 sessions");
+    // each named by what it opened with, the id beside it
+    const heads = [...frag!.html.matchAll(/<span class="osess-t">([^<]*)<\/span>.*?data-mask="sid"[^>]*>([^<]*)</gs)].map((m) => [m[1], m[2]]);
+    expect(heads).toEqual([["hi", "bbbb2222"], ["hi", "aaaabbbb"]]);
+    expect((frag!.html.match(/<details class="osess/g) || []).length).toBe(2);
     expect(fragmentErrors(page)).toEqual([]); // grammar-check the new markup
     expect(page.errors).toEqual([]);
   });
@@ -1137,18 +1282,18 @@ describe("sessions layer rendering", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("outline rows carry sectioned tips, a fold-gutter tip, and copy feedback", () => {
-    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
-    page.goto("#/session");
-    const frag = page.fragments.filter((f) => f.id === "threads").pop();
-    // The ❯ gutter (the fold toggle) explains itself on hover — the symbol's
-    // own tip, separate from the row's content tip.
-    expect(frag!.html).toContain("fold toggle");
-    // Tips read content → divider (---) → metrics → "> " hints.
-    expect(frag!.html).toContain("---");
-    expect(frag!.html).toMatch(/data-tip="[^"]*&gt; click/);
+  test("outline rows carry sectioned tips, an ask folds its steps, and the id copies with feedback", () => {
+    const other = msgPair("p9", { reqBody: { metadata: { user_id: SID_B } } });
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), other]));
+    page.goto("#/session/aaaabbbb");
+    const html = page.els["threads"].innerHTML as string;
+    // The chevron on an ask explains itself, apart from the row's own tip.
+    expect(html).toContain('class="ofold" title="Hide the steps under this ask"');
+    // Tips read content, a divider (---), then the metrics.
+    expect(html).toMatch(/data-tip="hi\n---\n1 · ask\n/);
+    expect(html).toContain("came to: 1 step");
     // The sid copy goes through the feedback handler, not a bare writeText.
-    expect(frag!.html).toContain("copySessSid(event, this)");
+    expect(html).toContain("copySessSid(event, this)");
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -1161,9 +1306,11 @@ describe("sessions layer rendering", () => {
     page.goto("#/session");
     const frag = page.fragments.filter((f) => f.id === "threads").pop();
     // session -> chat said the same thing twice: the header IS the chat now
-    expect(frag!.html).toContain("data-goto=");
-    expect(frag!.html).not.toContain("tkind-chat");
-    expect(frag!.html).toContain('class="tmodel"'); // the chat's model chip moved up
+    const open = frag!.html.slice(frag!.html.indexOf('class="osess selected"'));
+    expect(open.slice(0, open.indexOf("</details>"))).not.toContain("orow-thread");
+    // the other session's one chat is a row, so it can be opened
+    page.goto("#/session/aaaabbbb");
+    expect(page.els["threads"].innerHTML).toMatch(/data-sid="bbbb2222[^>]*>.*?class="orow orow-thread"[^>]*>.*?Main session</s);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -1196,7 +1343,7 @@ describe("outline tool labels", () => {
     const page = bootSnapshotPage(renderSnapshot([p]));
     page.goto("#/session");
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
-    expect(threads!.html).toContain('tname tname-agent">Agent</span>(general-purpose · map repo)');
+    expect(threads!.html).toContain('tname tname-agent">Agent</span> general-purpose · map repo');
     expect(fragmentErrors(page)).toEqual([]);
   });
 
@@ -1215,13 +1362,132 @@ describe("outline tool labels", () => {
     const page = bootSnapshotPage(renderSnapshot([p]));
     page.goto("#/session");
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
-    // ToolName(args) items: file tools name what they touched; 3 shown,
+    // "ToolName object" items: file tools name what they touched; 3 shown,
     // remainder counted
-    expect(threads!.html).toContain('Read</span>(a)');
-    expect(threads!.html).toContain('Edit</span>(a)');
-    expect(threads!.html).toContain('Bash</span>(x)');
+    expect(threads!.html).toContain('Read</span> a');
+    expect(threads!.html).toContain('Edit</span> a');
+    expect(threads!.html).toContain('Bash</span> x');
     expect(threads!.html).toContain(", +1");
     expect(fragmentErrors(page)).toEqual([]);
+  });
+});
+
+// The turn grammar: the ask has the ground, work is one line per step, the
+// final answer is never folded, and every step's address opens its request.
+describe("turn grammar", () => {
+  const busy = msgPair("p1", {
+    reqBody: { messages: [
+      { role: "user", content: "tidy the parser" },
+      { role: "assistant", content: [
+        { type: "tool_use", name: "Read", id: "r1", input: { file_path: "a.ts" } },
+        { type: "tool_use", name: "Read", id: "r2", input: { file_path: "b.ts" } },
+        { type: "tool_use", name: "Read", id: "r3", input: { file_path: "a.ts" } },
+        { type: "tool_use", name: "Bash", id: "b1", input: { command: "bun test" } },
+        { type: "tool_use", name: "Skill", id: "s1", input: { skill: "review" } },
+      ] },
+      { role: "user", content: ["r1", "r2", "r3", "b1", "s1"].map((id) => ({ type: "tool_result", tool_use_id: id, content: "ok", is_error: id === "b1" })) },
+    ] },
+    resBody: { content: [{ type: "text", text: "word ".repeat(2000) }], stop_reason: "end_turn" },
+  });
+  const convoOf = (pairs: TracePair[]) => {
+    const page = bootSnapshotPage(renderSnapshot(pairs));
+    page.goto("#/session");
+    expect(page.errors).toEqual([]);
+    expect(fragmentErrors(page)).toEqual([]);
+    return page.els["convo"].innerHTML as string;
+  };
+
+  test("several plain calls in one step read as a sentence; a skill keeps its own line", () => {
+    const convo = convoOf([busy]);
+    // the same file read twice is one file
+    expect(convo).toContain('<span class="fold-title">Read 2 files, ran 1 command</span>');
+    expect(convo).toContain('<span class="fold-title">Skill review</span>');
+    expect(convo).toContain('<span class="err">1 error</span>');
+    // the calls themselves are inside, each with its own input and result
+    expect((convo.match(/class="fold fold-tool[^"]*"/g) || []).length).toBe(4);
+  });
+
+  test("a final answer is never folded or boxed, however long; a long result is", () => {
+    const convo = convoOf([busy]);
+    const final = convo.slice(convo.indexOf('class="turn turn-assistant final'));
+    expect(final).toContain("word word word");
+    expect(final).not.toContain("msg-box");
+    expect(final).toContain('class="receipt"');
+  });
+
+  test("only the human's ask has a ground, and nothing wears a role bar", () => {
+    const convo = convoOf([busy]);
+    expect((convo.match(/<div class="ask">/g) || []).length).toBe(1);
+    expect(convo).not.toMatch(/>(user|assistant)</i);
+  });
+
+  test("a step's address opens its request in place, and is a link to the step", () => {
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), loopPairWithTool()]));
+    page.goto("#/session");
+    const convo = page.els["convo"].innerHTML as string;
+    expect(convo).toMatch(/<a class="addr" href="#\/session\/[^"]+\/~1\.2" data-open="p7"/);
+    const link = { dataset: { open: "p7" }, getAttribute: () => "#/session/x/~1.2" };
+    for (const f of page.els["convo"].listeners.click || []) {
+      f({ target: { closest: (sel: string) => (sel === "a.addr[data-open]" ? link : null) }, preventDefault() {} });
+    }
+    expect(page.body.classList.contains("detail-open")).toBe(true);
+    expect(page.body.classList.contains("view-session")).toBe(true); // still reading
+    expect(page.els["detail"].innerHTML).toContain('class="d-addr mono">1.2<');
+    // Esc closes the evidence and nothing else
+    page.fireKey("Escape");
+    expect(page.body.classList.contains("detail-open")).toBe(false);
+    expect(page.body.classList.contains("view-session")).toBe(true);
+    expect(page.errors).toEqual([]);
+  });
+
+  test("a result is read inside its call: a skill body posted behind it brings no loose rows and no ask", () => {
+    const convo = convoOf([msgPair("p1", {
+      reqBody: { messages: [
+        { role: "user", content: "ship it" },
+        { role: "assistant", content: [{ type: "tool_use", name: "Skill", id: "s1", input: { skill: "deploy" } }] },
+        { role: "user", content: [
+          { type: "tool_result", tool_use_id: "s1", content: "Launching skill: deploy" },
+          { type: "text", text: "Base directory for this skill: /s/deploy\n\n# deploy" },
+        ] },
+        { role: "system", content: [
+          { type: "tool_addition", tool: { type: "tool_definition", definition: { name: "mcp__x__one" } } },
+          { type: "tool_addition", tool: { type: "tool_definition", definition: { name: "mcp__x__two" } } },
+        ] },
+      ] },
+      resBody: { content: [{ type: "text", text: "shipped" }], stop_reason: "end_turn" },
+    })]);
+    expect((convo.match(/<div class="ask">/g) || []).length).toBe(1);
+    expect((convo.match(/Launching skill: deploy/g) || []).length).toBe(1);
+    expect(convo).toContain('<span class="fold-title">Skill</span>');
+    expect(convo).not.toContain('fold-title">tool_result');
+    expect(convo).toContain("2 tools added · mcp__x__one, mcp__x__two");
+  });
+
+  test("Escape at rest never leaves the view", () => {
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
+    for (const view of ["session", "context", "requests"]) {
+      page.goto("#/" + view);
+      for (let i = 0; i < 4; i++) page.fireKey("Escape");
+      expect(page.body.classList.contains("view-" + view)).toBe(true);
+    }
+    expect(page.errors).toEqual([]);
+  });
+
+  test("a request whose reply matched no turn still counts toward the ask it served", () => {
+    // p1's reply was edited before it entered the history p2 re-sent
+    const p1 = msgPair("p1", { resBody: { content: [{ type: "tool_use", name: "Bash", id: "gone", input: { command: "x" } }], stop_reason: "tool_use" } });
+    const p2 = msgPair("p2", {
+      reqBody: { messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [{ type: "tool_use", name: "Bash", id: "kept", input: { command: "y" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "kept", content: "ok" }] },
+      ] },
+      resBody: { content: [{ type: "text", text: "done" }] },
+    });
+    const convo = convoOf([p1, p2]);
+    expect(convo).toContain("unattributed");
+    // both requests, $0.0018 each, not just the one that could be placed
+    expect(convo).toMatch(/class="receipt"[^>]*>2 steps · 1 tool call · [\d.]+s · \$0\.0035/);
   });
 });
 
@@ -1244,7 +1510,7 @@ describe("harness notes fold to one line", () => {
     resBody: { content: [{ type: "text", text: "fixed it" }], stop_reason: "end_turn" },
   });
 
-  test("a role:system nudge renders as ONE folded line naming its notes", () => {
+  test("a role:system nudge folds to one line, hidden behind a count that shows it in place", () => {
     const page = bootSnapshotPage(renderSnapshot([p]));
     page.goto("#/session");
     const convo = page.els["convo"].innerHTML;
@@ -1252,8 +1518,11 @@ describe("harness notes fold to one line", () => {
     expect(convo).toContain("3 harness notes");
     expect(convo).toContain("terminal caveat");
     expect(convo).toContain("14.89m tokens left");
-    // no role bar, no box: the step above already carries ordinal and clock
-    expect(convo).toContain('class="turn turn-sys"');
+    // it repeats every step, so it does not sit between the steps
+    expect(convo).toContain('class="turn turn-sys nudge"');
+    expect(getLiveHtml({})).toContain(".nudge { display: none; }");
+    // hidden is never silent: the facts line counts it and is the control
+    expect(page.els["session-chips"].innerHTML).toMatch(/onclick="toggleNotes\(\)"[^>]*>1 harness note hidden, show</);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -1270,13 +1539,12 @@ describe("harness notes fold to one line", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("the rail drops the system row and dots the step it followed", () => {
+  test("the outline has no row for a harness note", () => {
     const page = bootSnapshotPage(renderSnapshot([p]));
     page.goto("#/session");
     const threads = page.els["threads"].innerHTML;
-    expect(threads).toContain('class="tsys"');
-    expect(threads).toContain("harness note followed this step");
     expect(threads).not.toContain("Only you see that command");
+    expect((threads.match(/<a class="orow/g) || []).length).toBe(3); // ask, step, answer
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -1301,7 +1569,9 @@ describe("harness-authored messages", () => {
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
     expect(threads!.html).toContain('sys-tag">recap</span>');
     const convo = page.fragments.filter((f) => f.id === "convo").pop();
-    expect(convo!.html).toContain('sum-tag" title="sent with role');
+    // in the conversation it is a named faint line, never on the ask's ground
+    expect(convo!.html).toMatch(/class="turn turn-user turn-harness".*?class="fold-title">Recap</s);
+    expect((convo!.html.match(/<div class="ask">/g) || []).length).toBe(1);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -1321,47 +1591,39 @@ describe("model epochs rendering", () => {
     const page = bootSnapshotPage(renderSnapshot([r1, r2]));
     page.goto("#/session");
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
-    expect(threads!.html).toContain('class="tepoch"');       // T0 / T1 section heads
-    expect(threads!.html).toContain(">T0</span>");
-    expect(threads!.html).toContain(">fable-5</span>");
-    expect(threads!.html).toContain(">opus-4-8</span>");
-    // ordinals count working-loop turns (user → work → final), BARE and
-    // 1-based on the rail: two user exchanges = 01, 02 — the last label
-    // agrees with the "2 turns" count
-    expect(threads!.html).toContain('tturn-ord">01</span>');
-    expect(threads!.html).toContain('tturn-ord">02</span>');
-    // the final response nests under its head with the ↳ marker
-    expect(threads!.html).toContain('tturn-sub tturn-fin');
-    expect(threads!.html).toContain(">↳</span>");
-    expect(threads!.html.indexOf(">T0</span>")).toBeLessThan(threads!.html.indexOf('tturn-ord">01</span>'));
-    expect(threads!.html.indexOf('tturn-ord">01</span>')).toBeLessThan(threads!.html.indexOf(">T1</span>"));
-    // every row leads its gutter: user = ❯ prompt glyph, assistant = verdict dot
-    expect(threads!.html).toContain('gut-user');
-    expect(threads!.html).toContain('❯');
+    // the switch is one row, where it happened; the first model is a fact of
+    // the thread, not an event
+    expect((threads!.html.match(/class="orow orow-model"/g) || []).length).toBe(1);
+    expect(threads!.html).toMatch(/orow-model"[^>]*>.*?<span class="ot">opus-4-8/s);
+    expect(page.els["session-chips"].innerHTML).toContain("fable-5 +1");
+    // addresses count asks, 1-based and unpadded, the answer under its ask
+    const addrs = [...threads!.html.matchAll(/<span class="oa">([\d.]*)<\/span>/g)].map((m) => m[1]);
+    expect(addrs).toEqual(["1", "1.1", "", "2", "2.1"]);
     const convo = page.fragments.filter((f) => f.id === "convo").pop();
-    expect(convo!.html).toContain('class="epoch-mark"');     // divider at the switch
+    expect(convo!.html).toMatch(/turn-mark mark-model".*?Model changed to opus-4-8/s); // a line at the switch
     expect(convo!.html).toContain("opus-4-8");
-    // prose surfaces spell the same 1-based number: "01" on the rail is
-    // "turn 01" on the convo role bar
-    expect(convo!.html).toContain('<span class="turn-ord">turn 01</span>');
-    expect(convo!.html).toContain('<span class="turn-ord">turn 02</span>');
-    expect(convo!.html).not.toContain('<span class="turn-ord">turn 03</span>');
+    // the margin prints the same addresses in the same format
+    const margin = [...convo!.html.matchAll(/<a class="addr"[^>]*>([\d.]+)</g)].map((m) => m[1]);
+    expect(margin).toEqual(["1", "1.1", "2", "2.1"]);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
 
-  test("session headers carry the icon + label; model chips stay bare", () => {
+  test("a session header is its first ask, its id and when: no kind label, no model chip", () => {
     const SID_B = JSON.stringify({ session_id: "bbbb2222-cccc-dddd-eeee-ffff00002222" });
     const a = msgPair("p1");
-    const b = msgPair("p9", { reqBody: { metadata: { user_id: SID_B } } });
+    const b = msgPair("p9", { reqBody: { metadata: { user_id: SID_B }, messages: [{ role: "user", content: "the second session" }] } });
     (b.request as any).timestamp = 99999;
     const page = bootSnapshotPage(renderSnapshot([a, b]));
     page.goto("#/session");
     const frag = page.fragments.filter((f) => f.id === "threads").pop();
-    expect(frag!.html).toContain('<span class="klabel">session</span>');
-    expect(frag!.html).toContain('class="ui-icon"');         // shared Lucide session glyph
-    expect(frag!.html).not.toContain('>model</span>');       // no "model" label — the id speaks
-    expect(frag!.html).toContain('data-tip=');               // instant hover details
+    const head = frag!.html.slice(frag!.html.indexOf("<summary"), frag!.html.indexOf("</summary>"));
+    expect(head).toContain('<span class="osess-t">the second session</span>');
+    expect(head).toContain(">bbbb2222</span>");
+    expect(head).toMatch(/<span class="os">\d{2}-\d{2} \d{2}:\d{2}<\/span>$/);
+    expect(head).toContain("data-tip=");      // the rollup is the hover
+    expect(head).toContain("models: opus-4-6");
+    expect(head.replace(/data-tip="[^"]*"/, "")).not.toContain("opus");
     expect(page.errors).toEqual([]);
   });
 
@@ -1391,11 +1653,11 @@ describe("compact boundary rendering (session-tab round 10)", () => {
     const th = page.els["threads"].innerHTML;
     const cv = page.els["convo"].innerHTML;
     // outline: the cut row on the rail, spelling out the context collapse
-    expect(th).toContain('class="tcompact"');
-    expect(th).toContain("15 → 1 turns");
-    // convo: the dashed divider + the tagged continuation summary turn
-    expect(cv).toContain('class="cmark"');
-    expect(cv).toContain('class="sum-tag"');
+    expect(th).toMatch(/class="orow orow-cut"[^>]*>.*?<span class="ot">Compacted<\/span>/s);
+    expect(th).toContain("messages: 15 to 1");
+    // convo: the line at the cut, then the summary named as the harness's
+    expect(cv).toMatch(/turn-mark mark-cut".*?Context compacted<\/a> · 15 to 1 messages/s);
+    expect(cv).toContain('class="fold-title">Continuation summary</span>');
     // hostile summary content stays escaped through the new markup
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
@@ -1417,10 +1679,10 @@ describe("rewind boundaries and failed-request runs", () => {
     const page = bootSnapshotPage(renderSnapshot([pPre, pNew]));
     page.goto("#/session");
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
-    expect(threads!.html).toMatch(/class="tcompact-label">rewound</);
-    expect(threads!.html).not.toMatch(/class="tcompact-label">compacted</);
+    expect(threads!.html).toMatch(/class="orow orow-cut"[^>]*>.*?<span class="ot">Rewound</s);
+    expect(threads!.html).not.toContain('<span class="ot">Compacted<');
     const convo = page.fragments.filter((f) => f.id === "convo").pop();
-    expect(convo!.html).toContain("rewound · history stepped back");
+    expect(convo!.html).toContain("History stepped back</a>");
     expect(convo!.html).toContain("a new answer"); // the live branch renders
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
@@ -1446,13 +1708,13 @@ describe("rewind boundaries and failed-request runs", () => {
     page.goto("#/session");
     const threads = page.fragments.filter((f) => f.id === "threads").pop();
     // one collapsed run, not three tail rows
-    expect(threads!.html.match(/terr-run/g)!.length).toBe(1);
+    expect(threads!.html.match(/class="orow orow-err"/g)!.length).toBe(1);
     expect(threads!.html).toContain("3 failed requests");
     expect(threads!.html).toContain("429 engine_overloaded_error");
     // ordered: the run sits before the retry's turn, not dumped at the tail
-    expect(threads!.html.indexOf("terr-run")).toBeLessThan(threads!.html.indexOf(">r2<"));
+    expect(threads!.html.indexOf("orow-err")).toBeLessThan(threads!.html.indexOf(">r2<"));
     const convo = page.fragments.filter((f) => f.id === "convo").pop();
-    expect(convo!.html).toContain("errrun-mark");
+    expect(convo!.html).toContain("turn-mark mark-err");
     expect(convo!.html).toContain("3 failed requests");
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
@@ -1466,9 +1728,9 @@ describe("find in session (toolbar)", () => {
     expect(html).toContain('id="tb-find"');
     expect(html).toContain('id="sfind"');
     expect(html).toContain('id="sfind-count"');
-    expect(html).toContain("body.view-session #tb-find { display: flex; }");
+    expect(html).toContain(".view-session #tb-find { display: flex; }");
     // The live status bar participates in layout instead of covering content.
-    expect(html).toContain("body.view-session.pulse-on #pulse { display: flex; }");
+    expect(html).toContain(".pulse-on #pulse { display: flex; }");
     // The page still boots clean with the new script block.
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
     page.goto("#/session");
@@ -1571,14 +1833,14 @@ describe("the trajectory strip (#rp-lanes)", () => {
     const body = page.els["rp-lanes-body"].innerHTML as string;
     // The gutter names every lane — a lane whose meaning is unstated is
     // decoration (and the geometry is fixed, so none of them can vanish).
-    for (const l of ["turns", "model", "tools", "agents", "harness"]) expect(gut).toContain(">" + l + "<");
+    for (const l of ["asks", "model", "tools", "agents", "harness"]) expect(gut).toContain(">" + l + "<");
     for (const l of ["turns", "model", "tools", "agents", "harness"]) expect(body).toContain('data-lane="' + l + '"');
     // ONE turn block: the human's own working loop, numbered, jumping to
     // its prompt. A subagent's head is the parent model's dispatch text,
     // not a person's — it rides the agents lane (sessionLanes skips
     // threads with agentOf). No bare points remain.
     expect((body.match(/rp-span rp-turn/g) || []).length).toBe(1);
-    expect(body).toContain('class="rp-lbl i">01<');
+    expect(body).toContain('class="rp-lbl i">1<');
     expect(body).toContain("data-rpj=");
     expect(body).not.toContain("rp-point");
     expect((body.match(/rp-span model/g) || []).length).toBe(4); // p1 p2 p5 + the child's own
@@ -1608,9 +1870,9 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(page.body.classList.contains("replaying")).toBe(false);
     const body = page.els["rp-lanes-body"].innerHTML as string;
     for (const l of ["turns", "model", "tools", "agents", "harness"]) expect(body).toContain('data-lane="' + l + '"');
-    // the clock cell carries the fold chevron, unfolded by default
-    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps"');
-    expect(page.els["rp-gut"].innerHTML).toContain("▾");
+    // at rest it is three lines, and the clock cell's chevron opens the rest
+    expect(page.els["replay-bar"].classList.contains("rp-full")).toBe(false);
+    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps" aria-expanded="false" aria-label="Open the tape"');
     expect(page.els["replay-bar"].classList.contains("rp-empty")).toBe(false);
     expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
@@ -1637,7 +1899,7 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(fragmentErrors(page)).toEqual([]);
   });
 
-  test("the chevron folds the bar and the fold survives a strip re-render", () => {
+  test("the chevron opens every lane and the choice survives a strip re-render", () => {
     const page = bootSnapshotPage(renderSnapshot(fixture()));
     page.goto("#/session");
     const gut = page.els["rp-gut"];
@@ -1645,12 +1907,12 @@ describe("the trajectory strip (#rp-lanes)", () => {
     const click = (gut.listeners.click || [])[0];
     expect(typeof click).toBe("function");
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
-    expect(bar.classList.contains("rp-collapsed")).toBe(true);
-    // the chevron redrew pointing right — the fold state is in the drawing
-    expect(page.els["rp-gut"].innerHTML).toContain("▸");
+    expect(bar.classList.contains("rp-full")).toBe(true);
+    // the chevron redrew with its state
+    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="true" aria-label="Fold the tape"');
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
-    expect(bar.classList.contains("rp-collapsed")).toBe(false);
-    expect(page.els["rp-gut"].innerHTML).toContain("▾");
+    expect(bar.classList.contains("rp-full")).toBe(false);
+    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="false"');
     expect(page.errors).toEqual([]);
   });
 
@@ -1864,7 +2126,7 @@ describe("the replay stage (#stage)", () => {
     expect(page.els["rp-now"]).toBeUndefined();
     expect(String(page.els["replay-bar"].innerHTML || "")).not.toContain("rp-now");
     // the beat names the turn it is showing (the outline's own numbering)
-    expect(stage).toMatch(/turn\s*\d+/);
+    expect(stage).toMatch(/<span class="sb-turn mono">1\.\d+<\/span>/);
     expect(stage).toContain("all done"); // the reply's first line
     // the loop's head — which task this step serves — and its chapter seek
     expect(stage).toContain('class="sb-head" data-rpchap="0"');
@@ -1967,9 +2229,14 @@ describe("replay tails the live session", () => {
     expect(page.errors).toEqual([]);
   });
 
+  // Which step the stage is showing.
+  const stageAt = (page: any) => /<span class="sb-turn mono">([\d.]+)</.exec(page.els["threads"].innerHTML)?.[1];
+
   test("a pair landing while the cursor is AT the edge advances it", () => {
     const { fix, page, ws } = live();
     page.goto("#/session/aaaabbbb/@p3"); // p3's end IS the live edge
+    const stageOnly = () => String(page.els["threads"].innerHTML).split('<a class="orow')[0]!;
+    const before = stageOnly();
     expect(offsetOf(page)).toBe("+0:04 / 0:04");
     expect(page.els["rp-live"].innerHTML).toContain("at-edge");
     page.els["convo"].scrollTop = page.els["convo"].scrollHeight; // reading the newest turn
@@ -1977,11 +2244,12 @@ describe("replay tails the live session", () => {
     // the cursor followed: still at the edge, and the tape is longer
     expect(offsetOf(page)).toBe("+0:06 / 0:06");
     expect(page.els["rp-live"].innerHTML).toContain("at-edge");
-    // the beat moved with it, and it got the page's one live-arrived fade
-    // (showSession rewrites the threads column, #stage with it)
+    // the stage moved to the new step with it
     const stage = page.els["threads"].innerHTML as string;
-    expect(stage).toContain('class="sb arrived"');
-    expect(stage).toContain("all done");
+    expect(before).toContain('id="stage"');
+    expect(before).not.toContain("all done");
+    expect(stageOnly()).toContain("all done");
+    expect(stage.indexOf('id="stage"')).toBeLessThan(stage.indexOf("orow"));
     // the convo's bottom IS the moment, and the reader was there
     expect(page.els["convo"].scrollTop).toBe(page.els["convo"].scrollHeight);
     expect(page.errors).toEqual([]);
@@ -1991,12 +2259,13 @@ describe("replay tails the live session", () => {
   test("a pair landing while the reader is BEHIND moves nothing", () => {
     const { fix, page, ws } = live();
     page.goto("#/session/aaaabbbb/@p1"); // two pairs back from the edge
+    const step = stageAt(page);
     expect(offsetOf(page)).toBe("+0:02 / 0:04");
     expect(page.els["rp-live"].innerHTML).toContain("rp-live-btn"); // the snap-back
     ws.onmessage!({ data: JSON.stringify({ type: "pair", pair: fix[3] }) });
-    // the strip grew; the cursor did not move and the beat did not fade
+    // the strip grew; neither the cursor nor the stage moved
     expect(offsetOf(page)).toBe("+0:02 / 0:06");
-    expect(page.els["threads"].innerHTML).not.toContain("sb arrived");
+    expect(stageAt(page)).toBe(step);
     expect(page.errors).toEqual([]);
   });
 
@@ -2012,16 +2281,17 @@ describe("replay tails the live session", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("a pair that changes no step advances the cursor without the fade", () => {
+  test("a pair that changes no step advances the cursor and leaves the stage", () => {
     const { page, ws } = live();
     page.goto("#/session/aaaabbbb/@p3");
+    const step = stageAt(page);
     // A count_tokens probe lands at the edge: it is on the tape, it is not a
-    // step. The live-arrived fade says "a new step" — it must stay quiet.
+    // step.
     const probe = msgPair("p6");
     (probe.request as { url: string }).url = "https://api.anthropic.com/v1/messages/count_tokens";
     ws.onmessage!({ data: JSON.stringify({ type: "pair", pair: probe }) });
     expect(offsetOf(page)).toBe("+0:07 / 0:07"); // the cursor still followed
-    expect(page.els["threads"].innerHTML).not.toContain("sb arrived");
+    expect(stageAt(page)).toBe(step);
     expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
   });
@@ -2077,7 +2347,7 @@ describe("replay tails the live session", () => {
     const page = bootSnapshotPage(renderSnapshot(fixture()));
     page.goto("#/session/aaaabbbb/@p3");
     expect(page.els["rp-live"].innerHTML).toBe("");
-    expect(page.els["rp-exit"].textContent).toBe("\u2715 exit");
+    expect(page.els["rp-exit"].textContent).toBe("Exit replay");
   });
 });
 
@@ -2101,23 +2371,18 @@ describe("the trajectory gutter on the session rail", () => {
     }),
   ];
 
-  test("a track is drawn only where the wire reported usage; every other row gets the spacer", () => {
+  test("context is stated only for a step whose request reported usage", () => {
     const page = bootSnapshotPage(renderSnapshot(TRAJ));
     page.goto("#/session");
     const rail = page.els["threads"].innerHTML;
     // Exactly one row here HAS provider-reported usage: the assistant turn
     // j2's response produced. The human's "start" row and the history-only
     // assistant turn (a tool_use replayed from j2's request, never a wire
-    // request of its own) have nothing to measure, so they get the
-    // invisible spacer — NOT an empty outlined track, which would be a bar
-    // claiming a measurement it does not have.
-    expect((rail.match(/class="tctx"/g) || []).length).toBe(1);
-    expect((rail.match(/tctx-none/g) || []).length).toBe(2);
-    // and the one real track is split: 60k of 60.5k came from cache
-    expect(rail).toContain("tctx-c");
-    expect(rail).toContain("tctx-f");
-    // an empty bordered track must never appear
-    expect(rail).not.toMatch(/<span class="tctx"><\/span>/);
+    // request of its own) have nothing to measure, so they claim nothing.
+    expect((rail.match(/context: /g) || []).length).toBe(1);
+    expect((rail.match(/unattributed: no captured request matches this reply/g) || []).length).toBe(1);
+    // and the one real reading is split: 60k of 60.5k came from cache
+    expect(rail).toContain("from cache: 60.0k");
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -2129,7 +2394,7 @@ describe("the trajectory gutter on the session rail", () => {
     // opus 4.6's window is known (1M — the offline fallback follows the
     // docs' 4.6+ rule), so the % is against the window
     expect(rail).toContain("context: 60.5k");
-    expect(rail).toMatch(/context: [\d.]+k · \d+% of a [\d.]+[km] window/);
+    expect(rail).toMatch(/context: [\d.]+k, \d+% of a [\d.]+[km] window/);
   });
 });
 
@@ -2256,8 +2521,10 @@ describe("context view", () => {
     expect(cx).toContain('id="cx-tracks"');
     expect(cx).toContain('id="cx-brush"');
     expect(cx).toContain('id="cx-ov-scroll"');
-    expect(cx).toContain('aria-label="Request number"');
-    expect(cx).toContain('aria-label="Context thread"');
+    // one band scopes everything under it: thread, request, chart
+    const band = cx.slice(cx.indexOf('class="band cx-band"'), cx.indexOf('id="cx-ov"'));
+    for (const id of ["cx-thread-jump", "cx-step-number", "cx-overview-toggle", "cx-ov-sel", "cx-summary-toggle"]) expect(band).toContain('id="' + id + '"');
+    expect((cx.match(/class="band[ "]/g) || []).length).toBe(1);
     // the shell: a margin that reconciles beside a deck that scrolls
     expect(cx).toContain('class="cx-cols"');
     expect(cx).toContain('id="cx-margin"');
@@ -2273,8 +2540,7 @@ describe("context view", () => {
     expect(cx).toContain("of context used");
     expect(cx).toContain("cx-recon");
     // counts caption the thing they count — never an orphan chips row
-    expect(cx).toContain("wire request");
-    expect(cx).toContain("working loop");
+    expect(cx).toMatch(/\d+ requests? in \d+ turns?"/);
     // one column per wire request, each addressable by the brush
     expect((cx.match(/data-cxbar=/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(cx).toContain('data-cxc="0"');
@@ -2317,9 +2583,10 @@ describe("context view", () => {
     expect(cx).toContain('<aside class="cx-insp" id="cx-insp" hidden></aside>');
     expect(cx).not.toContain("tj-detail");
     expect(cx).toContain('class="tj-badge"');
-    expect(cx).toContain("USER");
-    expect(cx).toContain("CONTEXT"); // the reminder is the harness's, not the human's
-    expect(cx).toContain("TOOL");
+    const kinds = [...cx.matchAll(/class="tj-badge"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(kinds).toContain("user");
+    expect(kinds).toContain("context"); // the reminder is the harness's, not the human's
+    expect(kinds).toContain("tool");
     // archify's MAP/READ/FULL, and the kind filter
     expect(cx).toContain('data-tjlvl="map"');
     expect(cx).toContain('data-tjlvl="read"');
@@ -2331,20 +2598,22 @@ describe("context view", () => {
     expect(fragmentErrors(page)).toEqual([]);
   });
 
-  test("the inspector: one right panel beside the deck, a vertical facet rail, open on the window deck's default pick", () => {
+  test("the inspector: one right panel beside the deck, a vertical facet rail, opened by a pick", () => {
     const page = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     page.goto("#/context");
     expect(page.errors).toEqual([]);
-    const cx = page.els["context-view"].innerHTML;
-    // the deck row: the deck's main column beside the inspector
-    expect(cx).toContain('id="cx-deck-main"');
-    expect(cx).toContain('<aside class="cx-insp" id="cx-insp">');
+    // closed until something is picked: evidence never opens by itself
+    expect(page.els["context-view"].innerHTML).toContain('<aside class="cx-insp" id="cx-insp" hidden></aside>');
+    expect(page.els["context-view"].innerHTML).toContain('id="cx-deck-main"');
+    pickNode(page, "c:toolResult");
+    expect(page.els["cx-insp"].hidden).toBe(false);
+    const cx = page.els["cx-insp"].innerHTML;
     // the head names the pick and carries the close; the rail lists the
     // facets the wire can answer, content first and active
     expect(cx).toContain('class="cx-insp-h"');
     expect(cx).toContain('data-cxinsp="close"');
     expect(cx).toContain('class="cx-insp-rail"');
-    expect(cx).toContain('class="cx-facet active" aria-pressed="true" data-cxfacet="content"');
+    expect(cx).toContain('class="btn cx-facet active" aria-pressed="true" data-cxfacet="content"');
     expect(cx).toContain('id="cx-insp-body"');
     // the under-graph pane is gone: the pick opens beside the graph
     expect(cx).not.toContain('id="cx-pane"');
@@ -2391,11 +2660,11 @@ describe("context view", () => {
     expect(cx).toContain('class="tj-list"');
   });
 
-  test("where the time went is a margin block, and a track on the overview", () => {
+  test("Where the time went is a margin block, and a track on the overview", () => {
     const page = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    expect(cx).toContain("where the time went");
+    expect(cx).toContain("Where the time went");
     expect(cx).toContain('class="cx-time"'); // the second overview track
     expect(cx).toContain('class="cx-ov-gn">time<');
     expect(fragmentErrors(page)).toEqual([]);
@@ -2528,7 +2797,7 @@ describe("context view", () => {
   test("a multi-session trace gets the thread picker; a single-thread one does not", () => {
     const one = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     one.goto("#/context");
-    expect(one.els["context-view"].innerHTML).not.toContain("other threads");
+    expect(one.els["context-view"].innerHTML).not.toContain(">Threads<");
 
     // two sessions on the wire (a /clear rotates the sid) — the picker is
     // both the switcher and the cross-session comparison
@@ -2542,7 +2811,7 @@ describe("context view", () => {
     const page = bootSnapshotPage(renderSnapshot([...CTX_PAIRS, other]));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    expect(cx).toContain("other threads");
+    expect(cx).toContain(">Threads<");
     expect(cx).toContain("2 sessions");
     // each thread is a row linking to its own context route
     expect((cx.match(/class="cx-th[ "]/g) || []).length).toBe(2);
@@ -2577,7 +2846,7 @@ describe("context view", () => {
     page.goto("#/context/=events");
     const cx = page.els["context-view"].innerHTML;
     // the chips still count every raw event...
-    expect(cx).toContain("inject 6");
+    expect(cx).toContain('inject <span class="n">6</span>');
     // ...but the list shows one rolled row for the run
     expect(cx).toContain("token budget");
     expect((cx.match(/class="cx-ev"/g) || []).length).toBe(1);
@@ -2586,15 +2855,17 @@ describe("context view", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("a step links back to its turn in the sessions timeline", () => {
+  test("a step links back to its place in the session, by address", () => {
     const page = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    // the reverse of the convo pane's "context →": the picked step names
-    // its turn and jumps into the rail
-    expect(cx).toContain('onclick="return ctxJumpTurn(event, this)"');
-    expect(cx).toMatch(/data-vi="\d+"/);
-    expect(cx).toContain("turn 01");
+    const link = /<a href="(#\/session\/[^"]+\/~(1\.\d+))"[^>]*>Read \2<\/a>/.exec(cx);
+    expect(link).not.toBeNull();
+    // the link lands: same thread, that step selected
+    page.goto(link![1]!);
+    page.goto("#/session");
+    expect(page.els["convo"].innerHTML).toMatch(/class="turn turn-assistant[^"]* picked"/);
+    expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
   });
 
@@ -2654,7 +2925,7 @@ describe("context view", () => {
     const page = bootSnapshotPage(renderSnapshot(COST_PAIRS));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    expect(cx).toContain("where the money went");
+    expect(cx).toContain("Where the money went");
     for (const part of ["cache read", "cache write", "input", "output"]) {
       expect(cx).toContain("</i>" + part + " ≈$");
     }
@@ -2699,7 +2970,7 @@ describe("context view", () => {
     const page = bootSnapshotPage(renderSnapshot([...COST_PAIRS, poll]));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    expect(cx).toContain(">quota<");
+    expect(cx).toContain(">Quota<");
     expect(cx).toContain('class="cx-qlabel">5h<');
     expect(cx).toContain('class="cx-qn">37%<');
     expect(cx).toContain("resets ");
@@ -2708,7 +2979,7 @@ describe("context view", () => {
 
     const bare = bootSnapshotPage(renderSnapshot(COST_PAIRS));
     bare.goto("#/context");
-    expect(bare.els["context-view"].innerHTML).not.toContain(">quota<");
+    expect(bare.els["context-view"].innerHTML).not.toContain(">Quota<");
   });
 
   test("a session-id-prefix context route resolves like the sessions view", () => {

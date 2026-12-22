@@ -1,10 +1,11 @@
-const statusEl = document.getElementById('status');
-const statsEl = document.getElementById('stats');
-const pairsEl = document.getElementById('pairs');
-const detailEl = document.getElementById('detail');
-// The run id in the URL when this page came from /view/<run-id> — what
-// a folded body's "load the original" fetch is addressed to. Empty on a
-// live page or a file:// snapshot, where there is nothing to fetch from.
+const $id = (id) => document.getElementById(id);
+const statusEl = $id('status');
+const statsEl = $id('stats');
+const pairsEl = $id('pairs');
+const detailEl = $id('detail');
+// The run id in the URL when this page came from /view/<run-id>: what a
+// folded body's "load the original" fetch is addressed to. Empty on a live
+// page or a file:// snapshot, where there is nothing to fetch from.
 const VIEW_RUN = (function () {
   const path = (typeof location !== 'undefined' && location.pathname) || '';
   if (path.indexOf('/view/') !== 0) return '';
@@ -12,284 +13,281 @@ const VIEW_RUN = (function () {
   const cut = rest.indexOf('/');
   return decodeURIComponent(cut === -1 ? rest : rest.slice(0, cut));
 })();
-const threadsEl = document.getElementById('threads');
-const convoEl = document.getElementById('convo');
-const tailPill = document.getElementById('tail-pill');
-const replayToggle = document.getElementById('replay-toggle');
-const rpPlay = document.getElementById('rp-play');
-const rpRestart = document.getElementById('rp-restart');
-const rpExit = document.getElementById('rp-exit');
-const rpLanes = document.getElementById('rp-lanes');
-const rpBar = document.getElementById('replay-bar');
-const rpGut = document.getElementById('rp-gut');
-const rpScroll = document.getElementById('rp-scroll');
-const rpTrack = document.getElementById('rp-lanes-track');
-const rpBody = document.getElementById('rp-lanes-body');
-const rpAxis = document.getElementById('rp-axis');
-const rpRules = document.getElementById('rp-rules');
-const rpBreaks = document.getElementById('rp-breaks');
-const rpVeil = document.getElementById('rp-veil');
-const rpHandle = document.getElementById('rp-handle');
-const rpRead = document.getElementById('rp-read');
-const rpTime = document.getElementById('rp-time');
-const rpEnd = document.getElementById('rp-end');
-const rpLive = document.getElementById('rp-live');
-const rpSlice = document.getElementById('rp-slice');
-const pulseEl = document.getElementById('pulse');
-const rpSliceChip = document.getElementById('rp-slice-chip');
-const filterEl = document.getElementById('filter');
-const autoScrollBtn = document.getElementById('autoscroll');
-const clearBtn = document.getElementById('clear');
-const priorToggle = document.getElementById('prior-toggle');
-const catsEl = document.getElementById('cats');
-const themeToggle = document.getElementById('theme-toggle');
-const tabRequests = document.getElementById('tab-requests');
-const tabSession = document.getElementById('tab-session');
-const tabContext = document.getElementById('tab-context');
-const contextEl = document.getElementById('context-view');
+const threadsEl = $id('threads');
+const convoEl = $id('convo');
+const tailPill = $id('tail-pill');
+const replayToggle = $id('replay-toggle');
+const rpPlay = $id('rp-play');
+const rpRestart = $id('rp-restart');
+const rpExit = $id('rp-exit');
+const rpLanes = $id('rp-lanes');
+const rpBar = $id('replay-bar');
+const rpGut = $id('rp-gut');
+const rpScroll = $id('rp-scroll');
+const rpTrack = $id('rp-lanes-track');
+const rpBody = $id('rp-lanes-body');
+const rpAxis = $id('rp-axis');
+const rpRules = $id('rp-rules');
+const rpBreaks = $id('rp-breaks');
+const rpVeil = $id('rp-veil');
+const rpHandle = $id('rp-handle');
+const rpRead = $id('rp-read');
+const rpTime = $id('rp-time');
+const rpEnd = $id('rp-end');
+const rpLive = $id('rp-live');
+const rpSlice = $id('rp-slice');
+const pulseEl = $id('pulse');
+const rpSliceChip = $id('rp-slice-chip');
+const filterEl = $id('filter');
+const autoScrollBtn = $id('autoscroll');
+const clearBtn = $id('clear');
+const priorToggle = $id('prior-toggle');
+const bgToggle = $id('bg-toggle');
+const catsEl = $id('cats');
+const themeToggle = $id('theme-toggle');
+const tabRequests = $id('tab-requests');
+const tabSession = $id('tab-session');
+const tabContext = $id('tab-context');
+const contextEl = $id('context-view');
+const threadsToggle = $id('threads-toggle');
+const threadJump = $id('thread-jump');
+const sessionChips = $id('session-chips');
+const threadParent = $id('thread-parent');
+const focusToggle = $id('focus-toggle');
 
-const threadsToggle = document.getElementById('threads-toggle');
-const threadJump = document.getElementById('thread-jump');
-const sessionChips = document.getElementById('session-chips');
-const threadParent = document.getElementById('thread-parent');
-const focusToggle = document.getElementById('focus-toggle');
+// ---- Outline and focus ----
+// The outline's open state is a preference. Focus is a moment: it hides the
+// bar and the outline without touching that preference, and Esc ends it.
 const narrowNavigation = () => !!(window.matchMedia && window.matchMedia('(max-width: 760px)').matches);
 try { document.body.classList.toggle('threads-collapsed', localStorage.getItem('cctrace-threads-collapsed') === '1'); } catch (_) {}
+function outlineOpen() {
+  if (narrowNavigation()) return document.body.classList.contains('threads-mobile-open');
+  return !document.body.classList.contains('present') && !document.body.classList.contains('threads-collapsed');
+}
 function paintThreadsToggle() {
-  const open = !document.body.classList.contains('session-focus') && (narrowNavigation()
-    ? document.body.classList.contains('threads-mobile-open')
-    : !document.body.classList.contains('threads-collapsed'));
-  const label = (open ? 'Collapse' : 'Expand') + ' session navigation';
+  const open = outlineOpen();
   threadsToggle.setAttribute('aria-expanded', String(open));
-  threadsToggle.setAttribute('aria-label', label);
-  threadsToggle.title = label;
-  threadsToggle.dataset.tip = label;
+  threadsToggle.setAttribute('aria-label', (open ? 'Hide' : 'Show') + ' outline');
+  threadsToggle.title = (open ? 'Hide' : 'Show') + ' outline ([)';
 }
 function closeThreadDrawer() {
   document.body.classList.remove('threads-mobile-open');
   paintThreadsToggle();
 }
-function setSessionFocus(on) {
-  document.body.classList.toggle('session-focus', on);
+function setFocus(on) {
+  document.body.classList.toggle('present', on);
   focusToggle.setAttribute('aria-pressed', String(on));
-  focusToggle.setAttribute('aria-label', on ? 'Exit session focus' : 'Focus session');
-  focusToggle.title = on ? 'Exit session focus (Esc)' : 'Focus session';
-  focusToggle.dataset.tip = focusToggle.title;
-  focusToggle.innerHTML = on ? UI_ICONS.minimize : UI_ICONS.maximize;
   closeThreadDrawer();
 }
-focusToggle.onclick = () => setSessionFocus(!document.body.classList.contains('session-focus'));
-threadsToggle.onclick = () => {
-  const wasFocused = document.body.classList.contains('session-focus');
-  if (wasFocused) setSessionFocus(false);
-  if (narrowNavigation()) document.body.classList.toggle('threads-mobile-open');
+function toggleOutline() {
+  const body = document.body.classList;
+  if (body.contains('present')) setFocus(false);
+  else if (narrowNavigation()) body.toggle('threads-mobile-open');
   else {
-    const collapsed = document.body.classList.toggle('threads-collapsed', !wasFocused && !document.body.classList.contains('threads-collapsed'));
+    const collapsed = body.toggle('threads-collapsed');
     try { localStorage.setItem('cctrace-threads-collapsed', collapsed ? '1' : '0'); } catch (_) {}
   }
   paintThreadsToggle();
-};
-document.getElementById('threads-dismiss').onclick = closeThreadDrawer;
+}
+threadsToggle.onclick = toggleOutline;
+focusToggle.onclick = () => { closeMenus(); setFocus(!document.body.classList.contains('present')); };
+$id('threads-dismiss').onclick = closeThreadDrawer;
 threadsEl.addEventListener('click', (e) => {
-  if (e.target && e.target.closest && e.target.closest('a.thread-head, a.tbranch')) closeThreadDrawer();
+  if (e.target && e.target.closest && e.target.closest('a.orow-thread, a.orow-agent')) closeThreadDrawer();
 });
 threadJump.onchange = () => { closeThreadDrawer(); location.hash = threadHash(threadJump.value); };
 if (window.matchMedia) window.matchMedia('(max-width: 760px)').addEventListener('change', closeThreadDrawer);
 paintThreadsToggle();
 
-// Dashboard link: only meaningful when a server answers /dashboard —
-// a snapshot opened from disk (file://) has no routes to link to.
+// The runs page only exists where a server answers it: a snapshot opened
+// from disk has no routes to link to.
 if (location.protocol === 'http:' || location.protocol === 'https:') {
-  document.getElementById('dash-link').hidden = false;
+  $id('tab-runs').hidden = false;
+  $id('dash-link').hidden = false;
+} else {
+  $id('mark').removeAttribute('href');
 }
 
-// Theme toggle: system -> light -> dark -> system
-const THEME_ICONS = { system: UI_ICONS.monitor, light: UI_ICONS.sun, dark: UI_ICONS.moon };
+// ---- Menus: one open at a time, a click outside or Esc closes ----
+const actionsToggle = $id('actions-toggle');
+const actMenu = $id('act-menu');
+const whoBtn = $id('who-btn');
+const whoMenu = $id('who-menu');
+const MENUS = [[actionsToggle, actMenu, () => renderActMenu()], [whoBtn, whoMenu, () => renderWho()]];
+function openMenu() { return MENUS.find(m => m[1].classList.contains('open')) || null; }
+function closeMenus() {
+  for (const [btn, menu] of MENUS) { menu.classList.remove('open'); btn.setAttribute('aria-expanded', 'false'); }
+}
+for (const [btn, menu, fill] of MENUS) {
+  btn.onclick = (e) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    const open = !menu.classList.contains('open');
+    closeMenus();
+    if (!open) return;
+    fill();
+    menu.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+  };
+  menu.onclick = (e) => { e.stopPropagation(); };
+}
+document.addEventListener('click', closeMenus);
+
+// Theme: system, light, dark, in one menu row that cycles.
 function getThemePref() { return localStorage.getItem('cctrace-theme') || 'system'; }
 function applyTheme(pref) {
   if (pref === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', pref);
-  themeToggle.innerHTML = THEME_ICONS[pref];
+  themeToggle.innerHTML = '<span class="mi-l">Theme</span><span class="mi-r">' + pref + '</span>';
   themeToggle.setAttribute('aria-label', 'Theme: ' + pref);
-  themeToggle.title = 'theme: ' + pref + '\n> click cycles system \u2192 light \u2192 dark';
 }
 themeToggle.onclick = function() {
-  var order = ['system', 'light', 'dark'];
-  var cur = getThemePref();
-  var next = order[(order.indexOf(cur) + 1) % 3];
+  const order = ['system', 'light', 'dark'];
+  const next = order[(order.indexOf(getThemePref()) + 1) % 3];
   localStorage.setItem('cctrace-theme', next);
   applyTheme(next);
 };
 applyTheme(getThemePref());
 
-// ---- Mask toggle: blur identity for screen sharing ----
-// Display-layer courtesy only (capture-time redaction is a separate
-// thing, src/redact.ts): blur [data-mask] values (session id, project,
-// credits); hover any one to reveal it deliberately.
-const maskToggle = document.getElementById('mask-toggle');
-const MASK_ICONS = { off: UI_ICONS.eye, on: UI_ICONS.eyeOff };
-// What masks is a SET the user owns (right-click the eye): session id
-// is excluded by default — it's a local uuid, not a credential, and a
-// blurred header chip reads worse than it protects. The eye stays the
-// master switch.
+// ---- Mask: blur identity for screen sharing ----
+// Display-layer courtesy only (capture-time redaction is src/redact.ts):
+// blurs [data-mask] values; hovering one reveals it deliberately. What masks
+// is a set the user owns. Session ids are off by default: a local uuid is
+// not a credential, and a blurred id reads worse than it protects.
+const maskToggle = $id('mask-toggle');
+const maskKeysEl = $id('mask-keys');
 const MASK_KEYS = [
-  { k: 'title', label: 'project & trace title' },
+  { k: 'title', label: 'project and title' },
   { k: 'sid', label: 'session ids' },
-  { k: 'usage', label: 'usage & credits' },
+  { k: 'usage', label: 'usage and credits' },
 ];
 function maskKeySet() {
   try {
     const v = JSON.parse(localStorage.getItem('cctrace-mask-keys') || 'null');
     if (Array.isArray(v)) return v;
   } catch {}
-  return ['title', 'usage']; // default: sid stays readable
+  return ['title', 'usage'];
 }
 function applyMask(on) {
   const keys = maskKeySet();
   document.body.classList.toggle('masked', on);
   for (const mk of MASK_KEYS) document.body.classList.toggle('mask-' + mk.k, on && keys.indexOf(mk.k) !== -1);
-  maskToggle.innerHTML = on ? MASK_ICONS.on : MASK_ICONS.off;
-  maskToggle.setAttribute('aria-label', on ? 'Unmask identity' : 'Mask identity');
+  maskToggle.innerHTML = '<span class="mi-l">Mask identity</span><span class="mi-r">' + (on ? 'on' : 'off') + '</span>';
   maskToggle.setAttribute('aria-pressed', String(on));
-  maskToggle.title = on
-    ? 'identity masked\nHover any blurred value to reveal it deliberately.\n---\n> click to unmask \u00b7 right-click to choose what blurs'
-    : 'mask identity\nBlur identity values for screen sharing \u2014 project & trace title, usage & credits by default.\n---\n> click to mask \u00b7 right-click to choose what blurs';
-}
-maskToggle.onclick = function() {
-  var on = !document.body.classList.contains('masked');
-  localStorage.setItem('cctrace-mask', on ? '1' : '0');
-  applyMask(on);
-};
-// Right-click: the category picker.
-const maskMenu = document.createElement('div');
-maskMenu.className = 'mask-menu';
-if (document.body.appendChild) document.body.appendChild(maskMenu);
-maskToggle.addEventListener('contextmenu', function(e) {
-  e.preventDefault();
-  const keys = maskKeySet();
-  maskMenu.innerHTML = '<div class="mm-head">blur when masked:</div>' + MASK_KEYS.map(mk =>
-    '<label><input type="checkbox" data-mk="' + mk.k + '"' + (keys.indexOf(mk.k) !== -1 ? ' checked' : '') + '>' + mk.label + '</label>').join('');
-  maskMenu.classList.add('open');
-  maskMenu.querySelectorAll('input[data-mk]').forEach(inp => {
+  maskKeysEl.innerHTML = !on ? '' : MASK_KEYS.map(mk =>
+    '<label class="mi mi-sub"><input type="checkbox" data-mk="' + mk.k + '"' + (keys.indexOf(mk.k) !== -1 ? ' checked' : '') + '>' + mk.label + '</label>').join('');
+  maskKeysEl.querySelectorAll('input[data-mk]').forEach(inp => {
     inp.onchange = function() {
       const set = maskKeySet().filter(k => k !== inp.dataset.mk);
       if (inp.checked) set.push(inp.dataset.mk);
       localStorage.setItem('cctrace-mask-keys', JSON.stringify(set));
-      applyMask(document.body.classList.contains('masked'));
+      applyMask(true);
     };
   });
-});
-document.addEventListener('click', function() { maskMenu.classList.remove('open'); });
+}
+maskToggle.onclick = function() {
+  const on = !document.body.classList.contains('masked');
+  localStorage.setItem('cctrace-mask', on ? '1' : '0');
+  applyMask(on);
+};
 applyMask(localStorage.getItem('cctrace-mask') === '1');
 
-// ---- Actions: the CLI's surface, runnable from the page ----
-// Two sections, two contracts. Downloads stream from the server with
-// the CLI's redaction rules. Housekeeping RUNS here: category purge
-// rides the existing /api/purge (memory + file rewrite + broadcast),
-// compact is plan → confirm → apply against /api/compact (applyCompact
-// re-stats, so a live capture appending mid-flight is skipped, never
-// torn). merge/compress stay terminal-only — they sweep the whole log
-// dir, which is more than a page should reach for. Snapshots have no
-// server; the button hides there.
-const actionsToggle = document.getElementById('actions-toggle');
-const actMenu = document.getElementById('act-menu');
-if (IS_SNAPSHOT) {
-  actionsToggle.style.display = 'none';
-  // With actions gone and replay session-only, the trace group can sit
-  // empty in the requests view — its hairline must not float alone.
-  const tbTrace = document.getElementById('tb-trace');
-  if (tbTrace) { tbTrace.style.borderLeft = 'none'; tbTrace.style.paddingLeft = '0'; }
-}
-else {
-  const NOISE_CATS = ['telemetry', 'tokens', 'external'];
-  function renderActMenu() {
-    const counts = {};
-    for (const c of NOISE_CATS) counts[c] = 0;
-    for (const p of pairs) if (counts[p._cat] !== undefined) counts[p._cat]++;
-    // Session dumps: one .jsonl (wire pairs, merge format) + one .md
-    // (readable transcript) per session on the page, newest first.
-    const dumpSids = [];
-    const seenSid = {};
-    for (let i = pairs.length - 1; i >= 0; i--) {
-      const s = extractSessionId(pairs[i], CLIENT_WIRE);
-      if (s && !seenSid[s]) { seenSid[s] = 1; dumpSids.push(s); }
-    }
-    actMenu.innerHTML =
-      '<div class="am-head">download</div>' +
-      '<a href="/api/snapshot.html">snapshot .html <span class="am-hint">whole page, offline</span></a>' +
-      '<a href="/api/spec.json">wire spec .json <span class="am-hint">observed catalog</span></a>' +
-      '<a href="/api/spec.md">wire spec .md</a>' +
-      dumpSids.slice(0, 4).map(s =>
-        '<a href="/api/session.jsonl?sid=' + encodeURIComponent(s) + '">session <span data-mask="sid">' + s.slice(0, 8) + '</span> .jsonl <span class="am-hint">wire pairs, merge format</span></a>' +
-        '<a href="/api/session.md?sid=' + encodeURIComponent(s) + '">session <span data-mask="sid">' + s.slice(0, 8) + '</span> .md <span class="am-hint">readable transcript</span></a>').join('') +
-      (dumpSids.length > 4 ? '<div class="am-head">+' + (dumpSids.length - 4) + ' more session' + (dumpSids.length - 4 === 1 ? '' : 's') + ' \u2014 terminal: cctrace merge</div>' : '') +
-      '<a href="/dashboard">\u2302 instances dashboard <span class="am-hint">every live + recent run</span></a>' +
-      '<div class="am-sep"></div>' +
-      '<div class="am-head">housekeeping \u2014 runs on this trace</div>' +
-      NOISE_CATS.map(c => counts[c]
-        ? '<button data-purgecat="' + c + '">purge ' + c + ' <span class="am-hint">' + counts[c] + ' pairs, rewrites the file</span></button>'
-        : '<button disabled>purge ' + c + ' <span class="am-hint">none</span></button>').join('') +
-      '<button data-compact="plan">compact bodies <span class="am-hint">plan first \u2014 folds superseded request bodies</span></button>' +
-      '<div class="am-sep"></div>' +
-      '<div class="am-head">deeper (whole log dir): terminal \u2014 cctrace merge \u00b7 compress</div>';
-    actMenu.querySelectorAll('button[data-purgecat]').forEach(btn => {
-      btn.onclick = function(ev) {
-        ev.stopPropagation();
-        const cat = btn.dataset.purgecat;
-        const ids = pairs.filter(p => p._cat === cat).map(p => p.id).filter(Boolean);
-        if (!ids.length) return;
-        if (!confirm('Purge ' + ids.length + ' ' + cat + ' request' + (ids.length === 1 ? '' : 's') + ' from the trace?\n\nThis deletes them from the page AND rewrites the .jsonl trace file(s). There is no undo.')) return;
-        fetch('/api/purge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
-          .then(r => r.json())
-          .then(() => renderActMenu())
-          .catch(() => { btn.querySelector('.am-hint').textContent = 'failed \u2014 see server log'; });
-      };
-    });
-    const cbtn = actMenu.querySelector('button[data-compact]');
-    if (cbtn) cbtn.onclick = function(ev) {
-      ev.stopPropagation();
-      const hint = cbtn.querySelector('.am-hint');
-      if (cbtn.dataset.compact === 'plan') {
-        hint.textContent = 'planning\u2026';
-        fetch('/api/compact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-          .then(r => r.json())
-          .then(plan => {
-            if (!plan.stubbed && !plan.collapsed) { hint.textContent = 'nothing to fold'; return; }
-            cbtn.dataset.compact = 'apply';
-            hint.textContent = 'would fold ' + (plan.stubbed + plan.collapsed) + ' bodies in ' + plan.files + ' file(s), save ' + fmtBytes(plan.savedBytes) + ' \u2014 click again to apply';
-          })
-          .catch(() => { hint.textContent = 'failed \u2014 see server log'; });
-      } else {
-        hint.textContent = 'applying\u2026';
-        fetch('/api/compact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"apply":true}' })
-          .then(r => r.json())
-          .then(res => {
-            cbtn.dataset.compact = 'plan';
-            hint.textContent = 'done: ' + res.rewritten + ' file(s) rewritten, saved ' + fmtBytes(res.savedBytes) + (res.skipped ? ', ' + res.skipped + ' skipped (changed mid-flight)' : '');
-          })
-          .catch(() => { hint.textContent = 'failed \u2014 see server log'; });
-      }
-    };
+// ---- Keyboard card ----
+const KEYS = [
+  ['Anywhere', [['/', 'find or filter'], ['?', 'this card'], ['Esc', 'close the innermost thing']]],
+  ['Session', [['j k', 'next, previous step'], ['u p', 'next, previous ask'], ['g G', 'top, bottom'], ['s', 'system prompt and tools'],
+    ['Enter', 'open the request behind this step'], ['[', 'show or hide the outline'], ['{ }', 'newer, older session'], ['f', 'focus on reading']]],
+  ['Replay', [['Space', 'play or pause'], ['\u2190 \u2192', 'step through this thread'], ['Shift \u2190 \u2192', 'step every request'],
+    ['[ ]', 'previous, next ask'], ['Home End', 'start, end of the tape']]],
+  ['Context', [['\u2190 \u2192', 'previous, next request'], ['1 2 3', 'window, stream, events']]],
+  ['Requests', [['j k', 'next, previous row'], ['Enter', 'open the row']]],
+];
+const keysEl = $id('keys');
+let keysOpen = false;
+function toggleKeys(on) {
+  keysOpen = on === undefined ? !keysOpen : on;
+  keysEl.hidden = !keysOpen;
+  if (keysOpen && !keysEl.innerHTML) {
+    keysEl.innerHTML = KEYS.map(([name, rows]) => '<section><h2>' + name + '</h2>' +
+      rows.map(([k, what]) => '<div class="key-row"><kbd>' + escapeHtml(k) + '</kbd><span>' + what + '</span></div>').join('') + '</section>').join('');
   }
-  actionsToggle.onclick = function(e) {
-    e.stopPropagation();
-    if (!actMenu.classList.contains('open')) renderActMenu();
-    const open = actMenu.classList.toggle('open');
-    actionsToggle.setAttribute('aria-expanded', String(open));
+}
+$id('keys-toggle').onclick = () => { closeMenus(); toggleKeys(true); };
+keysEl.onclick = () => toggleKeys(false);
+
+// ---- Trace actions: the CLI's surface, runnable from the page ----
+// Downloads stream from the server with the CLI's redaction rules.
+// Housekeeping runs here: category purge rides /api/purge (memory + file
+// rewrite + broadcast), compact is plan, confirm, apply against /api/compact.
+// merge and compress stay in the terminal: they sweep the whole log dir,
+// which is more than a page should reach for. A snapshot has no server, so
+// it gets none of this.
+const NOISE_CATS = ['telemetry', 'tokens', 'external'];
+function renderActMenu() {
+  const box = $id('act-run');
+  if (IS_SNAPSHOT) { box.innerHTML = ''; return; }
+  const counts = {};
+  for (const c of NOISE_CATS) counts[c] = 0;
+  for (const p of pairs) if (counts[p._cat] !== undefined) counts[p._cat]++;
+  // One .jsonl (wire pairs, merge format) and one .md (readable transcript)
+  // per session on the page, newest first.
+  const dumpSids = [];
+  const seenSid = {};
+  for (let i = pairs.length - 1; i >= 0; i--) {
+    const s = extractSessionId(pairs[i], CLIENT_WIRE);
+    if (s && !seenSid[s]) { seenSid[s] = 1; dumpSids.push(s); }
+  }
+  const item = (tag, attrs, label, hint) => '<' + tag + ' class="mi" ' + attrs + '><span class="mi-l">' + label + '</span><span class="mi-r">' + hint + '</span></' + tag + '>';
+  const sidOf = (s) => '<span data-mask="sid">' + escapeHtml(s.slice(0, 8)) + '</span>';
+  box.innerHTML = '<hr><h2>Download</h2>' +
+    dumpSids.slice(0, 4).map(s =>
+      item('a', 'href="/api/session.md?sid=' + encodeURIComponent(s) + '"', 'Transcript ' + sidOf(s), '.md') +
+      item('a', 'href="/api/session.jsonl?sid=' + encodeURIComponent(s) + '"', 'Requests of ' + sidOf(s), '.jsonl')).join('') +
+    (dumpSids.length > 4 ? '<div class="mi mi-text"><span class="mi-l">' + (dumpSids.length - 4) + ' older sessions</span><span class="mi-r mono">cctrace merge</span></div>' : '') +
+    item('a', 'href="/api/snapshot.html"', 'This page, offline', '.html') +
+    item('a', 'href="/api/spec.md"', 'Wire spec', '.md') +
+    item('a', 'href="/api/spec.json"', 'Wire spec', '.json') +
+    '<hr><h2>Rewrite this trace</h2>' +
+    NOISE_CATS.map(c => item('button', counts[c] ? 'data-purgecat="' + c + '"' : 'disabled', 'Purge ' + CAT_BY_ID[c].label.toLowerCase(), counts[c] ? counts[c] + ' requests' : 'none')).join('') +
+    item('button', 'data-compact="plan"', 'Compact bodies', 'plan first');
+  box.querySelectorAll('button[data-purgecat]').forEach(btn => {
+    btn.onclick = function() {
+      const cat = btn.dataset.purgecat;
+      const ids = pairs.filter(p => p._cat === cat).map(p => p.id).filter(Boolean);
+      if (!ids.length) return;
+      if (!confirm('Purge ' + ids.length + ' ' + cat + ' request' + (ids.length === 1 ? '' : 's') + ' from the trace?\n\nThis deletes them from the page AND rewrites the .jsonl trace file(s). There is no undo.')) return;
+      fetch('/api/purge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
+        .then(r => r.json())
+        .then(() => renderActMenu())
+        .catch(() => { btn.querySelector('.mi-r').textContent = 'failed, see the server log'; });
+    };
+  });
+  const cbtn = box.querySelector('button[data-compact]');
+  if (cbtn) cbtn.onclick = function() {
+    const hint = cbtn.querySelector('.mi-r');
+    const post = (body) => fetch('/api/compact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(r => r.json());
+    const failed = () => { hint.textContent = 'failed, see the server log'; };
+    if (cbtn.dataset.compact === 'plan') {
+      hint.textContent = 'planning\u2026';
+      post('{}').then(plan => {
+        if (!plan.stubbed && !plan.collapsed) { hint.textContent = 'nothing to fold'; return; }
+        cbtn.dataset.compact = 'apply';
+        hint.textContent = 'click again: fold ' + (plan.stubbed + plan.collapsed) + ', save ' + fmtBytes(plan.savedBytes);
+      }).catch(failed);
+    } else {
+      hint.textContent = 'applying\u2026';
+      post('{"apply":true}').then(res => {
+        cbtn.dataset.compact = 'plan';
+        hint.textContent = 'saved ' + fmtBytes(res.savedBytes) + (res.skipped ? ', ' + res.skipped + ' skipped (changed mid-flight)' : '');
+      }).catch(failed);
+    }
   };
-  actMenu.onclick = function(e) { e.stopPropagation(); };
-  document.addEventListener('click', closeActions);
-}
-function closeActions() {
-  actMenu.classList.remove('open');
-  actionsToggle.setAttribute('aria-expanded', 'false');
 }
 
-// ---- Header context: traced client + project + current session id ----
+// ---- Identity: what am I looking at ----
 
-const ctxEl = document.getElementById('ctx');
+const ctxEl = $id('ctx');
 
-// The session Claude is in right now: newest live pair wins; prior-run
+// The session the client is in right now: newest live pair wins; prior-run
 // pairs are the fallback so view-rebuilt snapshots still show an id.
 function currentSessionId() {
   let prior = '';
@@ -302,9 +300,8 @@ function currentSessionId() {
   return prior;
 }
 
-// The traced client (claude/codex/grok): newest labeled pair wins, the
-// run meta is the fallback. Old traces carry no label — show nothing
-// rather than guess.
+// The traced client: newest labeled pair wins, the run meta is the fallback.
+// Old traces carry no label: show nothing rather than guess.
 function currentClient() {
   for (let i = pairs.length - 1; i >= 0; i--) {
     if (pairs[i].client) return pairs[i].client;
@@ -312,26 +309,14 @@ function currentClient() {
   return META.client || '';
 }
 
-// Quiet monogram glyphs for the traced client — generic shapes drawn in
-// currentColor (a spark, a hexagon, a slash), not vendor logos, so they
-// read as identity hints without shouting brand.
-// Shared per-client glyphs (src/icons.ts) — the same marks the
-// dashboard rows use, so a client reads identically everywhere.
-
-// ---- Header trace totals: what this whole trace adds up to ----
-// requests · in/out tokens · est cost, live-updating; the hover carries
-// the full breakdown (model calls, cache, thinking, failures, span).
-// Call info + cost are memoized per pair (extractCallInfo parses SSE —
-// too heavy to redo for every arriving pair times every pair).
+// ---- Run totals, in the bar ----
+// Cost first: it is the number people come for. The hover carries the full
+// breakdown. Call info and cost are memoized per pair (extractCallInfo
+// parses SSE, too heavy to redo for every arriving pair times every pair).
 function renderStats() {
   let calls = 0, inTok = 0, outTok = 0, cr = 0, cw = 0, think = 0, cost = 0, errs = 0;
   let t0 = Infinity, t1 = 0;
-  // Distinct wire sessions on this page — the Sessions destination's
-  // own count. Memoized per pair: this runs on every live arrival.
-  const sids = new Set();
   for (const p of pairs) {
-    if (p._sid === undefined) p._sid = extractSessionId(p, CLIENT_WIRE) || null;
-    if (p._sid) sids.add(p._sid);
     const ts = p.request.timestamp || 0;
     if (ts) { if (ts < t0) t0 = ts; if (ts > t1) t1 = ts; }
     if (!p.response || p.response.status >= 400) errs++;
@@ -343,50 +328,40 @@ function renderStats() {
     const sc = stepCost(p);
     cost += sc ? sc.total : 0;
   }
-  // "in" is TOTAL input — uncached + cache read + cache written — the
-  // same number the exit report and the dashboard call in; the tip
-  // breaks it down. (Uncached alone read as "2.1k in, $5.62" nonsense.)
+  // "in" is TOTAL input: uncached + cache read + cache written, the same
+  // number the exit report and the runs page call in.
   const totalIn = inTok + cr + cw;
-  let t = pairs.length + ' req';
+  const bits = [];
+  if (cost > 0) bits.push(fmtCost(cost));
   if (calls) {
-    t += ' \u00b7 in ' + fmtCompact(totalIn) + ' \u00b7 out ' + fmtCompact(outTok);
-    if (cost > 0) t += ' \u00b7 ' + fmtCost(cost);
+    bits.push(fmtCompact(totalIn) + ' in');
+    bits.push(fmtCompact(outTok) + ' out');
   }
-  if (traceBytes > 0) t += ' \u00b7 ' + fmtBytes(traceBytes);
-  const tip = ['trace totals'];
-  tip.push(pairs.length + ' requests \u00b7 ' + calls + ' model calls' + (errs ? ' \u00b7 ' + errs + ' failed' : ''));
-  const diskBytes = META.traceDiskBytes || 0;
+  bits.push(pairs.length + ' request' + (pairs.length === 1 ? '' : 's'));
+  const tip = ['This run'];
+  tip.push('requests: ' + pairs.length + ', ' + calls + ' to a model' + (errs ? ', ' + errs + ' failed' : ''));
+  if (calls) {
+    tip.push('input: ' + totalIn.toLocaleString());
+    if (cr || cw) {
+      tip.push('uncached: ' + inTok.toLocaleString());
+      tip.push('cache read: ' + cr.toLocaleString());
+      tip.push('cache write: ' + cw.toLocaleString());
+    }
+    tip.push('output: ' + outTok.toLocaleString() + (think ? ' (' + think.toLocaleString() + ' thinking)' : ''));
+    if (cost > 0) tip.push('est. cost: ' + fmtCost(cost) + ' at list price');
+  }
+  if (t0 !== Infinity && t1 > t0) tip.push('span: ' + fmtDateTime(new Date(t0 * 1000)) + ' \u2013 ' + fmtTime(new Date(t1 * 1000)));
   if (traceBytes > 0) {
-    tip.push('trace: ' + fmtBytes(traceBytes) + ' of .jsonl' +
-      (diskBytes > 0 && diskBytes !== traceBytes ? ' \u00b7 ' + fmtBytes(diskBytes) + ' on disk (archived)' : IS_SNAPSHOT || IS_VIEW ? ' at export/serve time' : ', growing live') +
-      ' \u2014 cctrace compact folds redundant bodies');
+    const disk = META.traceDiskBytes || 0;
+    tip.push('trace file: ' + fmtBytes(traceBytes) + (disk > 0 && disk !== traceBytes ? ', ' + fmtBytes(disk) + ' on disk' : ''));
   }
-  if (calls) {
-    tip.push('input ' + totalIn.toLocaleString() + ' total \u2014 ' + inTok.toLocaleString() + ' uncached' +
-      (cr || cw ? ' \u00b7 cache read ' + cr.toLocaleString() + ' \u00b7 written ' + cw.toLocaleString() : '') +
-      ' \u00b7 output ' + outTok.toLocaleString() + (think ? ' \u00b7 thinking ' + think.toLocaleString() : ''));
-    if (cost > 0) tip.push('est. cost ' + fmtCost(cost) + ' \u2014 sticker pricing over every model call');
-  }
-  if (t0 !== Infinity && t1 > t0) {
-    tip.push('');
-    tip.push(fmtDateTime(new Date(t0 * 1000)) + ' \u2013 ' + fmtTime(new Date(t1 * 1000)));
-  }
-  statsEl.textContent = t;
+  statsEl.innerHTML = bits.map(t => '<span>' + escapeHtml(t) + '</span>').join('');
   statsEl.dataset.tip = tip.join('\n');
-  // The rail's destination counts: what each place holds, in its own
-  // unit — requests on the wire, model calls behind the conversation.
-  setDestCount('dest-n-req', pairs.length);
-  setDestCount('dest-n-sess', sids.size);
-}
-function setDestCount(id, n) {
-  const el = document.getElementById(id);
-  if (el) el.textContent = n > 0 ? fmtCompact(n) : '';
 }
 
-// The traced CLI's display NAME, from the wire table's label (src/clients).
-// The human's first real prompt on this run — the trace's identity when
-// no one has titled the session yet (the same value the registry
-// stamps, from the same function). Memoized; rescans until found.
+// The human's first real prompt on this run: the trace's identity when no
+// one has titled the session yet (the same value the registry stamps, from
+// the same function). Memoized; rescans until found.
 let runPromptText = '', runPromptScan = -1;
 function runPrompt() {
   if (runPromptText || runPromptScan === pairs.length) return runPromptText;
@@ -395,7 +370,7 @@ function runPrompt() {
     if (p._cat !== 'messages') continue;
     let s = '';
     try { s = firstPromptOfPair(p); } catch (_) {}
-    if (s) { runPromptText = s; return s; }
+    if (s) { runPromptText = promptLine(s); return runPromptText; }
   }
   return '';
 }
@@ -408,198 +383,121 @@ function runStartedAt() {
   return t0;
 }
 
-// ---- The run card: what am I looking at (item 2) ----
-// The identity grammar, three lines: the client's mark beside the
-// PROJECT name in the reading face with the client's label; then what
-// this run IS — the session's title if it has one, else the human's
-// first prompt; then the wire meta in faint mono, sid8 and the clock.
-// The old card read "claude / agent-a3c2a57e6c9dc078c… / dc9d37ec /
-// view": a lowercase word, a hash, another hash, and a mode.
+// `project / title`: a place and a subject. The title is the session's
+// generated name, else the human's own opening words, else the trace file.
 let ctxKey = null;
 function renderCtx() {
   const sid = currentSessionId();
   const client = currentClient();
   const label = clientLabel(client, CLIENT_WIRE);
   const name = META.sessionTitle || runPrompt();
-  const started = runStartedAt();
-  const key = client + '|' + sid + '|' + name + '|' + started;
+  const key = client + '|' + sid + '|' + name;
   if (key === ctxKey) return;
   ctxKey = key;
-  var t = '';
-  if (label) t += label;
-  if (META.project) { if (t) t += ' \u00b7 '; t += META.project; }
-  if (sid) { if (t) t += ' \u00b7 '; t += sid.slice(0, 8); }
-  if (META.sessionTitle) t = META.sessionTitle + (t ? ' \u00b7 ' + t : '');
-  document.title = t ? 'CCTrace \u00b7 ' + t : (IS_READING ? 'CCTrace' : 'CCTrace live');
-  // Line 1 — mark, project, client. The trace file's path is the click
-  // target it always was: what you paste into "cctrace view".
-  const rel = META.traceRelPath || META.traceFile || '';
-  const idTip = 'run\n' +
-    (META.project ? 'project: ' + (META.projectPath || META.project) + '\n' : '') +
-    (label ? 'client: ' + label + '\n' : '') +
-    (META.traceFile ? 'trace: ' + META.traceFile + '\n' : '') +
-    (rel ? '---\n> click copies ' + rel : '');
-  let html = '<span class="runid-top">' +
-    (client ? '<span class="runid-mark">' + (CLIENT_ICONS[client] || '') + '</span>' : '') +
-    '<span class="runid-name' + (rel ? ' ctx-copy' : '') + '" data-mask="title" title="' + escapeHtml(idTip) + '">' +
-    escapeHtml(META.project || 'unknown project') + '</span>' +
-    (label ? '<span class="runid-client">' + escapeHtml(label) + '</span>' : '') +
-    '</span>';
-  // Line 2 — what this run is. A generated title says so; otherwise the
-  // human's own opening words, which are the honest stand-in.
-  if (name) {
-    const nameTip = (META.sessionTitle ? 'session title\n' : 'first prompt\n') +
-      name.slice(0, 400) + (name.length > 400 ? '\u2026' : '') +
-      (META.sessionTitle ? '\n---\ngenerated by cctrace title' : '\n---\nno generated title yet \u2014 cctrace title names a session');
-    html += '<span class="runid-line" data-mask="title" title="' + escapeHtml(nameTip) + '">' + escapeHtml(name) + '</span>';
-  }
-  // Line 3 — the wire meta, faint and mono: the id you copy, the clock.
-  let meta = '';
-  if (sid) meta += '<button class="ctx-sess" data-mask="sid" title="session id&#10;' + escapeHtml(sid) + '&#10;---&#10;&gt; click copies it">' + escapeHtml(sid.slice(0, 8)) + '</button>';
-  if (started) {
-    if (meta) meta += '<span class="rc-sep">\u00b7</span>';
-    meta += '<span class="rc-when" title="' + escapeHtml('started\n' + fmtDateTime(new Date(started * 1000))) + '">' +
-      escapeHtml(fmtTime(new Date(started * 1000)).slice(0, 5)) + '</span>';
-  }
-  if (meta) html += '<span class="runid-meta">' + meta + '</span>';
-  ctxEl.innerHTML = html;
-  const btn = ctxEl.querySelector('.ctx-sess');
-  if (btn) btn.onclick = function() {
-    navigator.clipboard.writeText(sid).then(function() {
-      btn.classList.add('copied');
-      btn.textContent = 'copied';
-      setTimeout(function() { btn.classList.remove('copied'); btn.textContent = sid.slice(0, 8); }, 1200);
-    });
-  };
-  const proj = ctxEl.querySelector('.ctx-copy');
-  if (proj) proj.onclick = function() {
-    navigator.clipboard.writeText(META.traceRelPath || META.traceFile || '').then(function() {
-      // color flash only — swapping the text would shift the header
-      proj.classList.add('copied');
-      setTimeout(function() { proj.classList.remove('copied'); }, 1200);
-    });
-  };
+  const place = META.project || '';
+  const tab = [name ? name.slice(0, 80) : '', place, label, !name && sid ? sid.slice(0, 8) : ''].filter(Boolean);
+  document.title = tab.length ? tab.join(' \u00b7 ') + ' \u00b7 cctrace' : 'cctrace';
+  const subject = name || META.traceFile || (sid ? sid.slice(0, 8) : 'waiting for the first request');
+  ctxEl.innerHTML =
+    (client ? '<span class="runid-mark" title="' + escapeHtml(label) + '">' + (CLIENT_ICONS[client] || '') + '</span>' : '') +
+    (place ? '<span class="runid-name" data-mask="title">' + escapeHtml(place) + '</span><span class="runid-sep">/</span>' : '') +
+    '<span class="runid-title" data-mask="title">' + escapeHtml(subject.slice(0, 200)) + '</span>';
+  if (whoMenu.classList.contains('open')) renderWho();
 }
 
-// ---- Version badge: static META, so rendered once, beside the brand ----
-// Separate from the run-identity ctx (project · session): what cctrace
-// version produced the page has nothing to do with which run it shows.
-(function renderVer() {
-  if (!META.version) return;
-  // The version tip is a miniature release note: slogan first, then the
-  // freshest features \u2014 refresh the list when cutting a release so it
-  // reads like the CHANGELOG's top, not a museum plaque.
-  const about = 'cctrace v' + META.version + '\n' +
-    'X-ray vision for coding agents \u2014 every request, token, and dollar on the wire.\n' +
-    'Traces Claude Code, Codex, Grok, Kimi, and opencode at the TLS layer, then rebuilds sessions, turns, costs, and cache behavior.\n' +
-    '---\n' +
-    'fresh off the wire:\n' +
-    '\u00b7 the live status names the request in flight: its own model and effort, from the first call on\n' +
-    '\u00b7 requested effort sits next to every model label, folded steps included\n' +
-    '\u00b7 session stats live in the fixed heading, outside the scrolling conversation\n' +
-    '\u00b7 a headless claude -p run reads as a conversation, not as subagents\n' +
-    '---\n' +
-    '> github.com/thevibeworks/cctrace';
-  let html = '<span class="ver-badge" title="' + escapeHtml(about) + '">v' + escapeHtml(META.version) + '</span>';
-  if (META.latestVersion) {
-    html += '<a class="ver-upd" href="https://github.com/thevibeworks/cctrace/blob/main/CHANGELOG.md"' +
-      ' target="_blank" rel="noopener"' +
-      ' title="update available \u2014 v' + escapeHtml(META.latestVersion) + '\nnpm i -g @thevibeworks/cctrace@latest, or rerun cctrace and accept the prompt.\n> click for the changelog">' +
-      'v' + escapeHtml(META.latestVersion) + ' available</a>';
-  }
-  document.getElementById('ver').innerHTML = html;
-})();
+// The identity menu: the facts behind that line, each one click from the
+// clipboard, then where else you can go.
+function renderWho() {
+  const sid = currentSessionId();
+  const label = clientLabel(currentClient(), CLIENT_WIRE);
+  const started = runStartedAt();
+  const rel = META.traceRelPath || META.traceFile || '';
+  const row = (k, v, copy, mask) => !v ? '' :
+    '<' + (copy ? 'button' : 'div') + ' class="mi' + (copy ? '' : ' mi-text') + '"' + (copy ? ' data-copy="' + escapeHtml(copy) + '" title="' + escapeHtml(copy) + '\n---\n> click copies it"' : '') + '>' +
+    '<span class="mi-l">' + k + '</span><span class="mi-r mono"' + (mask ? ' data-mask="' + mask + '"' : '') + '>' + escapeHtml(v) + '</span></' + (copy ? 'button' : 'div') + '>';
+  $id('who-facts').innerHTML =
+    row('Project', META.projectPath || META.project || '', META.projectPath, 'title') +
+    row('Session', sid ? sid.slice(0, 8) : '', sid, 'sid') +
+    row('Trace', META.traceFile || rel, rel, 'title') +
+    row('Client', label) +
+    row('Started', started ? fmtDateTime(new Date(started * 1000)) : '') +
+    pageNote();
+  $id('who-facts').querySelectorAll('button[data-copy]').forEach(b => {
+    b.onclick = () => navigator.clipboard.writeText(b.dataset.copy).then(() => {
+      const r = b.querySelector('.mi-r'), was = r.textContent;
+      b.classList.add('copied'); r.textContent = 'copied';
+      setTimeout(() => { b.classList.remove('copied'); r.textContent = was; }, 1200);
+    });
+  });
+}
 
-// The truncation chip: this page is the newest slice of a BUDGETED
-// read, and the header says so — a silent drop is data loss to the
-// reader. On a /view/<run-id> route the chip is the escape hatch
-// (?full=1); elsewhere it states the fact and names the CLI's --full.
+// How this page was built from the trace, when that is not simply "all of
+// it". Bodies a later request re-sent are put away (nothing is missing), so
+// that reading lives in the menu; a page that holds only the newest slice of
+// the trace says so in the bar.
+function pageNote() {
+  if (META.liveBodies === 'folded') {
+    return '<div class="mi mi-text" title="Full request bodies stay on disk. Open a folded request and load the original to inspect it.&#10;--live-bodies full keeps every body in the live view."><span class="mi-l">Request bodies</span><span class="mi-r">on demand</span></div>';
+  }
+  const f = META.folded;
+  if (!f) return '';
+  const here = (typeof location !== 'undefined' && location.pathname) || '';
+  const n = f.superseded + f.budgeted;
+  const tip = 'Folded view\nEvery request of this session is on the page. ' + n + ' request bodies are put away: ' +
+    fmtBytes(f.foldedBytes) + ' that a later request re-sent anyway' + (f.budgeted ? ', plus the oldest bodies past the page budget' : '') +
+    '.\nReplies, timings, tokens and cost are untouched.' + (f.olderFiles ? '\n' + f.olderFiles + ' older trace file(s) were not scanned.' : '') +
+    '\n---\n> cctrace view --full embeds every byte';
+  const inner = '<span class="mi-l">Request bodies</span><span class="mi-r">' + n + ' folded' + (here.indexOf('/view/') === 0 ? ', load all' : '') + '</span>';
+  return here.indexOf('/view/') === 0
+    ? '<a class="mi" href="' + escapeHtml(here) + '?full=1" title="' + escapeHtml(tip) + '">' + inner + '</a>'
+    : '<div class="mi mi-text" title="' + escapeHtml(tip) + '">' + inner + '</div>';
+}
 (function renderTrunc() {
   const t = META.truncated;
-  const el = document.getElementById('trunc');
-  if (!el) return;
-  // location.pathname is absent on a file:// snapshot's stub-ish
-  // environments; both chips must state the fact everywhere.
-  const here = (typeof location !== 'undefined' && location.pathname) || '';
-  if (META.liveBodies === 'folded') {
-    el.innerHTML = '<span class="ok" title="Full request bodies stay on disk. Open a folded request and load the original to inspect it. Use --live-bodies full to retain every body in the live view.">bodies on demand</span>';
-    return;
-  }
-  if (META.folded) {
-    // The folded page holds EVERY pair — what it put away is request
-    // bodies a later request re-sent, plus whatever ran past the body
-    // budget. Nothing is missing from the recording, so this chip is
-    // not a warning; it is the reading of how the page was built.
-    const f = META.folded;
-    const bits = [];
-    if (f.superseded) bits.push(f.superseded + ' superseded');
-    if (f.budgeted) bits.push(f.budgeted + ' over budget');
-    const tip = 'folded view\n' +
-      'Every pair of this session is on the page. ' + (f.superseded + f.budgeted) +
-      ' request bodies are stubs \u2014 ' + fmtBytes(f.foldedBytes) + ' of conversation a later ' +
-      'request re-sent anyway' + (f.budgeted ? ', plus the oldest bodies past the page\u2019s budget' : '') + '.\n' +
-      'Replies, timings, tokens and cost are untouched; a stub links to the request that kept the history' +
-      (f.olderFiles ? '.\n' + f.olderFiles + ' older trace file' + (f.olderFiles > 1 ? 's were' : ' was') + ' not scanned' : '') + '.\n' +
-      '---\n' +
-      (here.indexOf('/view/') === 0 ? '> click embeds every byte unfolded \u2014 a very large page may hang the tab\n' : '') +
-      '> the cctrace view command takes --full in the terminal';
-    const label = 'folded \u00b7 ' + bits.join(' + ');
-    el.innerHTML = here.indexOf('/view/') === 0
-      ? '<a class="ok" href="' + escapeHtml(here) + '?full=1" data-tip="' + escapeHtml(tip) + '">' + label + '</a>'
-      : '<span class="ok" data-tip="' + escapeHtml(tip) + '">' + label + '</span>';
-    return;
-  }
-  if (!t) return;
+  const el = $id('trunc');
+  if (!t || !el || META.folded || META.liveBodies === 'folded') return;
   const total = t.keptBytes + t.droppedBytes;
   const label = 'newest ' + fmtBytes(t.keptBytes) + ' of ' + fmtBytes(total);
-  const path = here;
-  const onViewRoute = path.indexOf('/view/') === 0;
-  const tip = 'partial view\n' +
-    'This page holds the newest ' + fmtBytes(t.keptBytes) + ' of a ' + fmtBytes(total) + ' trace \u2014 ' +
-    t.droppedLines.toLocaleString() + ' older line' + (t.droppedLines === 1 ? '' : 's') + ' are not on it' +
-    (t.olderFiles ? ' (+' + t.olderFiles + ' older trace file' + (t.olderFiles > 1 ? 's' : '') + ' unscanned)' : '') + '.\n' +
-    '---\n' +
-    (onViewRoute ? '> click loads everything \u2014 a very large page may hang the tab\n' : '') +
-    '> the cctrace view command takes --full in the terminal';
+  const here = (typeof location !== 'undefined' && location.pathname) || '';
+  const onViewRoute = here.indexOf('/view/') === 0;
+  const tip = 'Partial view\n' + t.droppedLines.toLocaleString() + ' older line' + (t.droppedLines === 1 ? ' is' : 's are') + ' not on this page' +
+    (t.olderFiles ? ', and ' + t.olderFiles + ' older trace file' + (t.olderFiles > 1 ? 's were' : ' was') + ' not scanned' : '') + '.\n---\n' +
+    (onViewRoute ? '> click loads everything; a very large page may hang the tab\n' : '') + '> cctrace view --full';
   el.innerHTML = onViewRoute
-    ? '<a href="' + escapeHtml(path) + '?full=1" data-tip="' + escapeHtml(tip) + '">' + label + '</a>'
-    : '<span data-tip="' + escapeHtml(tip) + '">' + label + '</span>';
+    ? '<a class="warn" href="' + escapeHtml(here) + '?full=1" data-tip="' + escapeHtml(tip) + '">' + label + '</a>'
+    : '<span class="warn" data-tip="' + escapeHtml(tip) + '">' + label + '</span>';
 })();
 
-// ---- Instance switcher: other live cctrace runs on this machine ----
-// The server exposes the registry at /api/instances (pid-liveness
-// filtered). Only rendered when there is somewhere else to go.
-const instEl = document.getElementById('inst');
+(function renderVer() {
+  if (!META.version) return;
+  let html = '<span class="ver-badge mono">v' + escapeHtml(META.version) + '</span>';
+  if (META.latestVersion) {
+    html += ' <a class="ver-upd" href="https://github.com/thevibeworks/cctrace/blob/main/CHANGELOG.md" target="_blank" rel="noopener"' +
+      ' title="npm i -g @thevibeworks/cctrace@latest">v' + escapeHtml(META.latestVersion) + ' available</a>';
+  }
+  $id('ver').innerHTML = html;
+})();
+
+// ---- Other live runs on this machine ----
+// The server exposes the registry at /api/instances (liveness-filtered).
+const instEl = $id('inst');
 function renderInstances(list) {
   const others = (list || []).filter(i => i && !i.self && i.port);
   if (!others.length) { instEl.innerHTML = ''; return; }
-  const open = !!instEl.querySelector('.inst-menu.open');
   let rows = '';
   for (const i of others) {
     // location.hostname, not localhost: this page may itself be viewed
-    // through a forward. The port is still the sibling's own bound port —
-    // across container namespaces it may not be reachable as-is.
-    // Pids are informational and namespace-local — shown in the tooltip
-    // so you can find/kill the run in YOUR namespace, never for liveness.
-    rows += '<a class="inst-row" href="http://' + location.hostname + ':' + Number(i.port) + '/trace"' +
-      ' title="' + escapeHtml((i.projectPath || i.project || '') + (i.sessionId ? ' \u00b7 session ' + i.sessionId : '') +
-        (i.pid ? ' \u00b7 cctrace pid ' + i.pid : '') + (i.agentPid ? ' \u00b7 agent pid ' + i.agentPid : '')) + '">' +
-      '<span>' + escapeHtml((i.client ? i.client + ' \u00b7 ' : '') + (i.project || '?')) + '</span>' +
-      (i.sessionId ? '<span class="inst-sess">' + escapeHtml(String(i.sessionId).slice(0, 8)) + '</span>' : '') +
-      '<span class="inst-port">:' + Number(i.port) + '</span></a>';
+    // through a forward. Pids are informational and namespace-local.
+    const tip = (i.projectPath || i.project || '') + (i.sessionId ? '\nsession: ' + i.sessionId : '') +
+      (i.pid ? '\ncctrace pid: ' + i.pid : '') + (i.agentPid ? '\nagent pid: ' + i.agentPid : '');
+    rows += '<a class="mi" href="http://' + location.hostname + ':' + Number(i.port) + '/trace" title="' + escapeHtml(tip) + '">' +
+      '<span class="live-dot"></span>' +
+      '<span class="runid-mark">' + (CLIENT_ICONS[i.client || 'claude'] || '') + '</span>' +
+      '<span class="mi-l">' + escapeHtml(promptLine(i.title || i.firstPrompt) || i.project || 'unknown project') + '</span>' +
+      '<span class="mi-r">' + escapeHtml(i.project || '') + '</span></a>';
   }
-  instEl.innerHTML =
-    '<button class="inst-btn" aria-label="Switch instance" title="other live cctrace runs on this machine\n> click to list & switch">\u21c4 ' + others.length + ' more</button>' +
-    '<div class="inst-menu' + (open ? ' open' : '') + '">' + rows +
-    '<a class="inst-row inst-dash" href="/dashboard" title="every live + recent run sharing this data dir \u2014 served by any instance"><span>\u2302 dashboard</span><span class="inst-port">all runs</span></a></div>';
-  const btn = instEl.querySelector('.inst-btn');
-  const menu = instEl.querySelector('.inst-menu');
-  btn.onclick = (e) => { e.stopPropagation(); menu.classList.toggle('open'); };
+  instEl.innerHTML = '<hr><h2>' + others.length + ' other live run' + (others.length === 1 ? '' : 's') + '</h2>' + rows;
 }
-document.addEventListener('click', () => {
-  const menu = instEl.querySelector('.inst-menu.open');
-  if (menu) menu.classList.remove('open');
-});
 function pollInstances() {
   fetch('/api/instances')
     .then(r => r.json())

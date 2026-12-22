@@ -69,7 +69,7 @@ Two gotchas worth knowing before suggesting commands:
 | Mode | Sees | Setup | When |
 |---|---|---|---|
 | `mitm` (default for native claude) | ALL Anthropic traffic: messages, OAuth usage/credits, MCP registry, telemetry | auto-generates a CA under `~/.local/share/cctrace/mitm/`, trusted via `NODE_EXTRA_CA_CERTS` (claude itself) + a combined system+mitm bundle in `SSL_CERT_FILE`/`CURL_CA_BUNDLE`/`REQUESTS_CA_BUNDLE` (its subprocesses) | full picture — usage limits, credits, everything |
-| `base-url` | `/v1/messages` only (OAuth/usage bypass `ANTHROPIC_BASE_URL`) | none | quick conversation/token debugging |
+| `base-url` | `/v1/messages` only (OAuth/usage bypass `ANTHROPIC_BASE_URL`) | none | quick conversation/token debugging; NOT the first-party wire (Claude Code treats the base URL as a gateway: no message threads, other betas) |
 | `node` | legacy fetch injection | repo sources | npm-installed (non-native) claude only |
 
 `cctrace --print-ca` prints the CA cert path (for trusting it elsewhere).
@@ -150,9 +150,13 @@ destination and carries its numbers. Hash-routed views:
   path (absolute into the store, or project-relative for a legacy
   ./.cctrace trace) — ready for `cctrace view`.
 - **Sessions** (`#/session[/<sid8-or-key>[/<key>]]`): reconstructed
-  conversation (main chat, subagent runs linked to the Task call that
-  spawned them, utility probes as separate threads) beside the wire
-  requests. A TURN is the working-loop unit — user request, agent work
+  conversation (main chat, subagent runs linked to the Task/Agent call that
+  spawned them, Workflow subagents linked only when exactly one Workflow
+  call was open as they started, utility probes and full-history side
+  queries as separate threads) beside the wire requests. Claude Code
+  2.1.289+ sends most steps as message-thread continues carrying only the
+  new messages; the conversation stays one thread and each step's window
+  is rebuilt from the chain. A TURN is the working-loop unit — user request, agent work
   (indented: tool rows name the files touched, workspace-relative),
   final response (↳) — so "3 turns" can span hundreds of wire messages
   (clicking a turn's ❯ gutter folds its agent work under the prompt line);
@@ -297,12 +301,17 @@ cctrace merge [--prune] [--yes]           # one deduped session-<id>.jsonl per s
 cctrace compress [--older-than N] [--yes] # zstd archive (view reads .zst/.gz directly)
 cctrace purge [--drop CATS] [--yes]       # drop categories (default telemetry,tokens,external)
 cctrace spec [target] [--out F] [--md] [--diff F]  # observed-wire catalog: endpoints, header
-                                          # names, body field shapes, SSE events with sample
-                                          # counts and first/last-seen; values redacted except
-                                          # negotiation headers + model ids. No target = all
-                                          # traces in the dir. --diff vs a saved catalog =
-                                          # what changed on the wire (new headers/fields/events)
-cctrace compact [--zstd] [--yes]          # fold redundant bodies (-95%+): superseded request
+                                          # names, body field shapes, SSE events + block/delta
+                                          # types + payload shapes with sample counts and
+                                          # first/last-seen; values redacted except
+                                          # negotiation headers (each anthropic-beta flag) +
+                                          # model ids. No target = all traces in the dir.
+                                          # --diff vs a saved catalog = what changed on the
+                                          # wire (headers both ways, beta flags, models,
+                                          # request/response/SSE fields, events)
+cctrace compact [--zstd] [--yes]          # fold redundant bodies (-95%+ before Claude Code
+                                          # 2.1.289; on threaded traces few request bodies
+                                          # stub, continues are deltas): superseded request
                                           # bodies stub, noise collapses to meta; the session
                                           # view renders identically, no pair is deleted
 cctrace ps [--json]                       # live instances: URL, pids, client, project, session
@@ -418,7 +427,16 @@ Useful jq one-liners:
 jq -r 'select(.request.url | contains("/v1/messages")) | .request.body.model' t.jsonl
 jq 'select(.response.status >= 400)' t.jsonl                     # failures
 jq -r '.request.body.metadata.user_id // empty' t.jsonl | head   # session id JSON
+jq -r '.request.body.thread.type // empty' t.jsonl | sort | uniq -c   # create vs continue
 ```
+
+Since Claude Code 2.1.289 a `/v1/messages` body is usually NOT the
+window: a `thread: {type: "continue", previous_message_id}` request
+carries only the messages added since the response it names, and no
+tools. The window is the chain back to the thread's `create`, linked by
+response ids (`message_start.message.id` in `bodyRaw`). The Context view,
+Sessions and `cctrace doctor` rebuild it; reading `.request.body.messages`
+yourself gives you the delta.
 
 The Claude Code session id lives in `request.body.metadata.user_id` (a JSON
 string with a `session_id` field) — that's how cctrace stitches `--continue`
@@ -448,7 +466,10 @@ Every pair is redacted at capture (`src/redact.ts`): auth headers masked to
 first-10/last-4, OAuth tokens/credential fields masked in bodies and URLs.
 Identity ids (session/user/device UUIDs) stay UNMASKED by default — they're
 workflow identity, and sid-keyed features depend on them; `--redact-ids`
-(or CCTRACE_REDACT_IDS=1) masks them for traces that leave the machine.
+(or CCTRACE_REDACT_IDS=1) masks them for traces that leave the machine,
+along with everything Claude Code sends in
+`safeguards[].classifier_context` except its version, platform,
+permission mode and boolean flags (name, home, cwd, git state, paths).
 But **conversation content is captured
 verbatim** — file contents, secrets pasted into chat, everything Claude saw.
 Traces live outside the repo (the store under `~/.local/share/cctrace/`);

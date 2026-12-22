@@ -28,6 +28,19 @@ const CREDENTIAL_KEY = /^(access_token|refresh_token|id_token|client_secret|code
 // always redacted; there is no opt-out for those.
 const IDENTITY_KEY = /^(device_id|account_uuid|session_id|user_id|machine_id|installation_id|x-claude-code-session-id|x-client-request-id|anthropic-organization-id)$/i;
 
+// Identity that is not an id: Claude Code (seen since 2.1.295) describes
+// the operator to its safety classifier on most model calls under
+// safeguards[].classifier_context — name, home, working directory, git
+// checkout, trusted paths, settings roots, rules, the auto-mode environment
+// (which names home paths too), and more keys with each release (18-19 on
+// 2.1.337). A denylist of names keeps missing the next one, so under
+// --redact-ids this context is ALLOWLISTED: these keys and the boolean
+// flags keep their (scalar) values, and every other value is replaced
+// whole — string, object or array. Only there: a tool input that happens
+// to have a `home_dir` key is conversation, not this payload. Exported for
+// the docs/demo publish gate.
+export const CLASSIFIER_CONTEXT_KEEP = ["v", "platform", "permission_mode"];
+
 let REDACT_IDENTITY = false;
 /** Turn capture-time identity masking on (per run — the CLI's --redact-ids). */
 export function setIdentityRedaction(on: boolean): void {
@@ -86,12 +99,38 @@ function maskFormEncoded(s: string): string {
   );
 }
 
+/** Under --redact-ids: a request's safeguards[].classifier_context keeps its
+ *  allowlisted scalars and boolean flags; every other value becomes the mask.
+ *  Mutates `body`, which is maskObject's fresh copy. */
+function maskClassifierContexts(body: unknown): void {
+  const sg = body && typeof body === "object" ? (body as { safeguards?: unknown }).safeguards : null;
+  if (!Array.isArray(sg)) return;
+  for (const s of sg) {
+    const ctx = s && typeof s === "object" ? (s as { classifier_context?: unknown }).classifier_context : undefined;
+    if (ctx === undefined) continue;
+    if (!ctx || typeof ctx !== "object" || Array.isArray(ctx)) {
+      (s as { classifier_context: unknown }).classifier_context = MASK;
+      continue;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(ctx as Record<string, unknown>)) {
+      const scalar = typeof val === "string" || typeof val === "number" || typeof val === "boolean";
+      out[k] = typeof val === "boolean" || (scalar && CLASSIFIER_CONTEXT_KEEP.includes(k)) ? val : MASK;
+    }
+    (s as { classifier_context: unknown }).classifier_context = out;
+  }
+}
+
 /** Redact a parsed JSON body (object → key mask) or a raw string body
  *  (form-encoded → param mask). Leaves ordinary content intact. */
 export function redactBody(body: unknown): unknown {
   if (body == null) return body;
   if (typeof body === "string") return maskFormEncoded(body);
-  if (typeof body === "object") return maskObject(body);
+  if (typeof body === "object") {
+    const out = maskObject(body);
+    if (REDACT_IDENTITY) maskClassifierContexts(out);
+    return out;
+  }
   return body;
 }
 

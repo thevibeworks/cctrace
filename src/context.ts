@@ -1,5 +1,5 @@
 import { extractCallInfo } from "./summarize";
-import { harnessPrompt, harnessNoteKind, turnContentSig, loopTurns, buildToolResultIndex } from "./session";
+import { harnessPrompt, harnessNoteKind, turnContentSig, loopTurns, buildToolResultIndex, responseBlocks, threadPrevId } from "./session";
 import {
   wireDialect,
   openaiInput,
@@ -12,10 +12,16 @@ import {
 // The context layer (docs/design/context-view.md): what the model's context
 // window was assembled from, request by request. Inspired by dsh-context's
 // Context tab (reference/dsh-context) — with cctrace's structural advantage:
-// every captured request body IS the fully assembled context, so per-step
-// composition is EXACT (no event-log fold, no removed-node archive, no
-// "approximate reconstruction"), and every step carries the provider's own
-// prompt-token count (usage) to anchor the estimate against.
+// the wire carries the assembled context, so per-step composition is EXACT
+// (no event-log fold, no removed-node archive, no "approximate
+// reconstruction"), and every step carries the provider's own prompt-token
+// count (usage) to anchor the estimate against. Before Claude Code 2.1.289
+// each request body WAS its window; a message-thread continue carries only
+// its delta, and its window is materialized from the chain of requests and
+// responses it extends (ctxThreadBody) — exact as long as that chain is on
+// the page, and reported as unresolved when it is not. Its SUMS add up along
+// the same chain from each step's delta (ctxThreadComposition), which the
+// folds keep, so they survive bodies the page could not carry.
 //
 // Like session.ts, every exported function is inlined into the web UI via
 // Function.prototype.toString() — self-contained, cross-calls only to other
@@ -221,6 +227,8 @@ export function ctxOpenaiCut(input: any[], turns: number): number {
  */
 export function ctxEffectiveBody(pair: any, pairOf?: any): any {
   const own = (pair && pair.request && pair.request.body) || null;
+  // A message-thread continue carries only its delta; its window is the chain.
+  if (own && threadPrevId(pair)) return ctxThreadBody(pair, pairOf);
   if (!own || !own._cctrace_stub) return { body: own, derivedFrom: null };
   const memo = pair._ctxBody;
   if (memo !== undefined) return memo;
@@ -244,8 +252,190 @@ export function ctxEffectiveBody(pair: any, pairOf?: any): any {
   const out = { body, derivedFrom: keeper.id };
   // Only a hit is memoized: a miss can become a hit when the keeper lands
   // (a continuity merge, an explicitly loaded body) and must re-resolve.
-  pair._ctxBody = out;
+  // Non-enumerable: a memo must never ride a pair into a serialized page.
+  try { Object.defineProperty(pair, "_ctxBody", { value: out, writable: true, configurable: true }); } catch { /* frozen pair: no memo */ }
   return out;
+}
+
+/**
+ * The window of a message-thread `continue` request, MATERIALIZED from its
+ * chain. Since Claude Code 2.1.289 most first-party requests carry
+ * `thread: {type: "continue", previous_message_id}` and only the messages
+ * new since the response they extend; the provider holds the rest. So the
+ * window is the predecessor's window + its response (one assistant
+ * message) + this request's own messages, down the chain to the thread's
+ * root (a `create`, or a pre-thread full-history request — read through
+ * ctxEffectiveBody, so a folded root still derives from its keeper).
+ * System and tools come from the root (a continue carries only the billing
+ * block); a continue that re-sent `tools` (a mid-thread tool change)
+ * replaces them from there on.
+ *
+ * Built forward from the nearest step already materialized: one message
+ * array per step and NO block copies — every window shares the request
+ * bodies' message objects and the responses' assembled blocks, so a long
+ * chain of large windows holds its content once. Memoized per pair,
+ * non-enumerable. Returns { body, derivedFrom: null, threadFrom: root pair
+ * id }, or { body: null, derivedFrom: null, unresolved: true } when a link
+ * is not on this page: the predecessor is in a trace that is not loaded, a
+ * delta's bytes were folded, the root has nothing to derive from. A miss is
+ * not memoized (the missing link can still arrive).
+ */
+export function ctxThreadBody(pair: any, pairOf?: any): any {
+  if (pair && pair._ctxBody !== undefined) return pair._ctxBody;
+  const miss = { body: null, derivedFrom: null, unresolved: true };
+  if (!pair || !pairOf) return miss;
+  // Walk back to the nearest step whose window is known.
+  const chain: any[] = [];
+  const seen: any = {};
+  let cur = pair;
+  let base: any = null;
+  for (;;) {
+    const prevId = threadPrevId(cur);
+    if (!prevId) { base = ctxEffectiveBody(cur, pairOf); break; }
+    if (cur !== pair && cur._ctxBody !== undefined) { base = cur._ctxBody; break; }
+    const b = cur.request && cur.request.body;
+    if (!b || b._cctrace_stub || seen[cur.id]) return miss;
+    seen[cur.id] = 1;
+    chain.push(cur);
+    const prev = pairOf(prevId);
+    if (!prev || !prev.request || prev === cur) return miss;
+    cur = prev;
+  }
+  if (!base || !base.body) return miss;
+  const rootId = base.threadFrom || cur.id;
+  let win = base.body;
+  let prevPair = cur;
+  let out: any = miss;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const c = chain[i];
+    const cb = c.request.body;
+    const messages = (Array.isArray(win.messages) ? win.messages : []).concat(
+      [{ role: "assistant", content: responseBlocks(prevPair) }],
+      Array.isArray(cb.messages) ? cb.messages : [],
+    );
+    const body: any = { ...cb, system: win.system, tools: Array.isArray(cb.tools) ? cb.tools : win.tools, messages };
+    out = { body, derivedFrom: null, threadFrom: rootId };
+    try { Object.defineProperty(c, "_ctxBody", { value: out, writable: true, configurable: true }); } catch { /* frozen pair: no memo */ }
+    win = body;
+    prevPair = c;
+  }
+  return out;
+}
+
+/**
+ * Add normalized turns' block estimates into `sums` by category — the one
+ * categorization every composition shares (a whole window, a thread
+ * continue's delta, the reply it extends), so the pieces of a chain add up
+ * to exactly what its materialized window reads. Returns the images seen.
+ */
+export function ctxSumTurns(turns: any[], sums: any): number {
+  let images = 0;
+  for (const turn of turns || []) {
+    for (const b of turn.blocks || []) {
+      if (!b) continue;
+      if (b.type === "image") images++;
+      const tok = ctxBlockTokens(b);
+      if (turn.role === "assistant") sums.assistant += tok;
+      else if (b.type === "tool_result") sums.toolResult += tok;
+      else if (b.type === "text") sums[ctxTextCat(b.text)] += tok;
+      else sums.user += tok;
+    }
+  }
+  return images;
+}
+
+/**
+ * What ONE message-thread continue adds to its chain's window, measured on
+ * its own body: its delta messages' sums by category, their count and
+ * images, and the tool schemas when it re-sent them (a mid-thread tool
+ * change replaces the window's tools from there on; toolCount -1 = not
+ * re-sent). The system it carries is only the billing block — the window's
+ * comes from the root — so it adds none. The folds stamp this on a
+ * continue's stub as `delta` (src/fold.ts, src/live-bodies.ts): the body is
+ * the only place it exists, and with it a folded step's sums still add up.
+ * null for any other pair, and for a stub folded without one.
+ * Shape: { sums: {system: 0, tools, user, inject, assistant, toolResult},
+ *          msgs, images, toolCount }
+ */
+export function ctxThreadDelta(pair: any): any {
+  const b = pair && pair.request && pair.request.body;
+  if (!b || !threadPrevId(pair)) return null;
+  if (b._cctrace_stub) return b.delta || null;
+  const sums: any = { system: 0, tools: 0, user: 0, inject: 0, assistant: 0, toolResult: 0 };
+  let toolCount = -1;
+  if (Array.isArray(b.tools)) {
+    const env = ctxEnvelope({ tools: b.tools }, "anthropic");
+    for (const t of env.tools) sums.tools += t.tokens;
+    toolCount = env.tools.length;
+  }
+  const turns = ctxNormalizeTurns(b.messages);
+  const images = ctxSumTurns(turns, sums);
+  return { sums, msgs: turns.length, images, toolCount };
+}
+
+/**
+ * The composition of a message-thread continue, ADDED UP along its chain
+ * rather than read off a materialized window: the root's composition (its
+ * body, its keeper's copy, or the fold's stamp), then per step the reply
+ * the previous step got (one assistant message; responses are never
+ * folded) and the step's own delta (ctxThreadDelta: its body, or the stamp
+ * its stub kept). The same numbers contextComposition reads off
+ * ctxThreadBody's window, at O(delta) per step — and they survive the
+ * folds, so a chain whose request bodies went off the page still has exact
+ * sums at every step; only the window's ITEMS need the bodies. Walks back
+ * to the nearest step already composed, then forward, memoizing each
+ * (non-enumerable). null when a link is not on this page — a predecessor
+ * not loaded, a stub with no delta, a root with nothing to read; a miss is
+ * not memoized (the link can still arrive). The result names the chain's
+ * root in `threadFrom`.
+ */
+export function ctxThreadComposition(pair: any, pairOf?: any): any {
+  if (!pair || !pairOf) return null;
+  // Walk back with cheap checks only: a miss must not pay for the deltas.
+  const chain: any[] = [];
+  const seen: any = {};
+  let cur = pair;
+  let base: any = null;
+  for (;;) {
+    if (cur !== pair && cur._ctxc) { base = cur._ctxc; break; }
+    const prevId = threadPrevId(cur);
+    if (!prevId) { base = contextComposition(cur, pairOf); break; }
+    const b = cur.request && cur.request.body;
+    if (!b || (b._cctrace_stub && !b.delta) || seen[cur.id]) return null;
+    seen[cur.id] = 1;
+    chain.push(cur);
+    const prev = pairOf(prevId);
+    if (!prev || !prev.request || prev === cur) return null;
+    cur = prev;
+  }
+  if (!base) return null;
+  const rootId = base.threadFrom || cur.id;
+  let comp = base;
+  let prevPair = cur;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const c = chain[i];
+    const d = ctxThreadDelta(c);
+    if (!d) return null;
+    const sums: any = {};
+    for (const k in comp.sums) sums[k] = comp.sums[k];
+    const images = (comp.images || 0) + ctxSumTurns([{ role: "assistant", blocks: responseBlocks(prevPair) }], sums) + d.images;
+    if (d.toolCount >= 0) sums.tools = d.sums.tools;
+    sums.user += d.sums.user;
+    sums.inject += d.sums.inject;
+    sums.assistant += d.sums.assistant;
+    sums.toolResult += d.sums.toolResult;
+    comp = {
+      sums,
+      est: sums.system + sums.tools + sums.user + sums.inject + sums.assistant + sums.toolResult,
+      histLen: comp.histLen + 1 + d.msgs,
+      toolCount: d.toolCount >= 0 ? d.toolCount : comp.toolCount,
+      images,
+      threadFrom: rootId,
+    };
+    try { Object.defineProperty(c, "_ctxc", { value: comp, writable: true, configurable: true }); } catch { /* frozen pair: no memo */ }
+    prevPair = c;
+  }
+  return comp;
 }
 
 /**
@@ -254,10 +444,11 @@ export function ctxEffectiveBody(pair: any, pairOf?: any): any {
  * calls this once per request): sums only, no item lists (contextItems is
  * the detailed walk for the browser). Reads a folded body's composition
  * from the stub when the fold stamped it (exact — it was measured on the
- * real body), else derives it from the keeper (ctxEffectiveBody). Returns
+ * real body), else derives it from the keeper (ctxEffectiveBody). A
+ * message-thread continue adds its chain up (ctxThreadComposition). Returns
  * null only when neither is available, and for non-model-call pairs.
  * Shape: { sums: {system,tools,user,inject,assistant,toolResult}, est,
- *          histLen, toolCount, images }
+ *          histLen, toolCount, images, threadFrom? }
  */
 export function contextComposition(pair: any, pairOf?: any): any {
   const dialect = wireDialect(pair);
@@ -271,6 +462,7 @@ export function contextComposition(pair: any, pairOf?: any): any {
     pair._ctxc = raw.composition;
     return raw.composition;
   }
+  if (threadPrevId(pair)) return ctxThreadComposition(pair, pairOf);
   const body = ctxEffectiveBody(pair, pairOf).body;
   if (!body) return null;
   const env = ctxEnvelope(body, dialect);
@@ -279,18 +471,7 @@ export function contextComposition(pair: any, pairOf?: any): any {
     : ctxNormalizeTurns(body.messages);
   const sums: any = { system: estTokens(env.systemChars), tools: 0, user: 0, inject: 0, assistant: 0, toolResult: 0 };
   for (const t of env.tools) sums.tools += t.tokens;
-  let images = 0;
-  for (const turn of turns) {
-    for (const b of turn.blocks || []) {
-      if (!b) continue;
-      if (b.type === "image") images++;
-      const tok = ctxBlockTokens(b);
-      if (turn.role === "assistant") sums.assistant += tok;
-      else if (b.type === "tool_result") sums.toolResult += tok;
-      else if (b.type === "text") sums[ctxTextCat(b.text)] += tok;
-      else sums.user += tok;
-    }
-  }
+  const images = ctxSumTurns(turns, sums);
   const est = sums.system + sums.tools + sums.user + sums.inject + sums.assistant + sums.toolResult;
   const out = { sums, est, histLen: turns.length, toolCount: env.tools.length, images };
   pair._ctxc = out;
@@ -325,8 +506,9 @@ export function ctxSnippet(text: any, n: number): string {
  * The detailed per-item walk of one request — the Context browser's data.
  * One entry per system block / tool schema / content block, each with its
  * estimate and a label. EXACT by construction when the pair carries its own
- * body: the request body is the assembled context. A folded body walks the
- * keeper's copy of the same history (ctxEffectiveBody). Returns
+ * full body: that request body is the assembled context. A message-thread
+ * continue reads the window rebuilt from its chain, and a folded body walks
+ * the keeper's copy of the same history (both via ctxEffectiveBody). Returns
  * { cats: {catId: [item…]}, est } or null (nothing to derive from / not a
  * model call). Item: { label, tokens, ti (history turn index,
  * -1 = envelope), kind, err?, toolName?, b } — b is a REFERENCE to the
@@ -678,11 +860,17 @@ export function ctxFlameDefault(graph: any): string {
  *
  * `stub` says the request body was FOLDED, which is no longer the same
  * question as "is there a composition": `stamped` marks sums the fold
- * measured on the real body before dropping it, `derived` names the pair
- * whose retained body this step's composition and detail were read from.
+ * measured on the real body before dropping it (a whole window, or a
+ * continue's delta), `derived` names the pair whose retained body this
+ * step's composition and detail were read from.
+ *
+ * A message-thread continue names its chain's root in `threadFrom`;
+ * `unresolved` marks one whose window cannot be rebuilt on this page. Its
+ * sums still add up when every link kept its delta (folded bodies); a
+ * link that is not here at all leaves none — and never the delta's.
  *
  * Steps: { pairId, t, model, sums|null, est, actualIn|null, out, histLen,
- *          stub, stamped, derived|null, failed,
+ *          stub, stamped, derived|null, failed, threadFrom?, unresolved?,
  *          mark? ('compact'|'rewind'|'rewrite') }
  * Events: { kind: 'inject'|'compact'|'model'|'tools'|'system',
  *           t, pairId, label?, tokens?, from?, to?, fromTurns?, toTurns?,
@@ -710,7 +898,10 @@ export function contextTimeline(threadPairs: any[], compactions?: any[], pairOf?
     const actualIn = !failed && ((ci.input || 0) + (ci.cacheRead || 0) + (ci.cacheWrite || 0)) > 0
       ? (ci.input || 0) + (ci.cacheRead || 0) + (ci.cacheWrite || 0)
       : null;
-    const histLen = comp ? comp.histLen : (typeof body.historyLen === "number" ? body.historyLen : 0);
+    // A folded continue's historyLen is its delta's length, not a window's:
+    // with no composition its position is unknown (0), never a drop.
+    const histLen = comp ? comp.histLen
+      : (!threadPrevId(p) && typeof body.historyLen === "number" ? body.historyLen : 0);
     const step: any = {
       pairId: p.id,
       t: p.request.timestamp || 0,
@@ -722,10 +913,17 @@ export function contextTimeline(threadPairs: any[], compactions?: any[], pairOf?
       out: failed ? 0 : ci.output || 0,
       histLen,
       stub,
-      stamped: stub && !!body.composition,
+      stamped: stub && !!(body.composition || body.delta),
       derived: eff.derivedFrom,
       failed,
     };
+    // A message-thread continue: its sums add up along the chain rooted at
+    // threadFrom. `unresolved` = its window cannot be rebuilt on this page
+    // (a link is missing, or its bytes were folded): no items to draw,
+    // and no sums either unless every link kept them.
+    const threadFrom = eff.threadFrom || (comp && comp.threadFrom);
+    if (threadFrom) step.threadFrom = threadFrom;
+    if (eff.unresolved) step.unresolved = true;
     // ---- events between the previous step and this one ----
     if (prev) {
       if (step.model && prev.model && step.model !== prev.model) {

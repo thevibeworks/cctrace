@@ -9,6 +9,14 @@ import {
 } from "../src/spec";
 import type { TracePair } from "../src/types";
 
+// Streamed responses as the proxies store them: the SSE text in bodyRaw, no body.
+const SSE = [
+  `event: message_start\ndata: {"type":"message_start","message":{"id":"msg_x","model":"claude-fable-5","usage":{"input_tokens":3}}}`,
+  `event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+  `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the model's private reply"}}`,
+  `event: message_stop\ndata: {"type":"message_stop"}`,
+].join("\n\n") + "\n\n";
+
 function pair(over: Record<string, any> = {}): TracePair {
   const respOver = "response" in over ? over.response : {};
   return {
@@ -34,7 +42,8 @@ function pair(over: Record<string, any> = {}): TracePair {
       timestamp: 1785200002,
       status: 200,
       headers: { "content-type": "text/event-stream" },
-      body: "event: message_start\ndata: {}\n\nevent: content_block_delta\ndata: {}\n\nevent: message_stop\ndata: {}\n\n",
+      // a JSON response carries body and no bodyRaw
+      ...(respOver && "body" in respOver ? {} : { bodyRaw: SSE }),
       ...respOver,
     },
     duration: 2000,
@@ -85,6 +94,8 @@ describe("buildSpecCatalog", () => {
     expect(dumped).not.toContain("SUPERSECRET");
     expect(dumped).not.toContain("private prompt text");
     expect(dumped).not.toContain("session-secret");
+    expect(dumped).not.toContain("private reply");
+    expect(dumped).not.toContain("msg_x");
 
     // allowlisted values ARE surface facts
     expect(ep.requestHeaders["anthropic-version"]!.values).toEqual(["2023-06-01"]);
@@ -94,13 +105,33 @@ describe("buildSpecCatalog", () => {
     expect(ep.requestBody!.fields!["metadata"]!.seen).toBe(1);
     expect(ep.requestBody!.seen).toBe(2);
 
-    // SSE responses catalog event types instead of body shapes
+    // SSE responses (read from bodyRaw, where the proxies put them) catalog
+    // event types, block and delta types, and payload shapes instead of a body
     expect(ep.sseEvents!["message_start"]).toBe(2);
     expect(ep.sseEvents!["content_block_delta"]).toBe(2);
+    expect(ep.sseBlocks).toEqual({ text: 2 });
+    expect(ep.sseDeltas).toEqual({ text_delta: 2 });
+    const start = ep.sseData!.fields!["message_start"]!;
+    expect(start.fields!["message"]!.fields!["usage"]!.fields!["input_tokens"]!.types).toEqual(["number"]);
+    expect(start.fields!["message"]!.fields!["model"]!.values).toEqual(["claude-fable-5"]);
     expect(ep.responseBody).toBeUndefined();
 
     // provenance: observed clients
     expect(Object.keys(catalog.clients)).toEqual(["claude-cli/2.1.220 (external, cli)"]);
+  });
+
+  test("anthropic-beta records each flag; other allowlisted headers keep the whole value", () => {
+    const long = Array.from({ length: 30 }, (_, i) => `flag-${i}-2026-01-01`).join(",");
+    const a = pair({ id: "a" });
+    (a.request.headers as any)["anthropic-beta"] = long; // ~600 chars, the real shape
+    const b = pair({ id: "b" });
+    (b.request.headers as any)["anthropic-beta"] = "flag-0-2026-01-01, extra-2026-02-02";
+    const ep = buildSpecCatalog([a, b]).endpoints[0]!;
+    const flags = ep.requestHeaders["anthropic-beta"]!.values!;
+    expect(flags.length).toBe(31);
+    expect(flags).toContain("flag-29-2026-01-01");
+    expect(flags).toContain("extra-2026-02-02");
+    expect(ep.requestHeaders["content-type"]!.values).toEqual(["application/json"]);
   });
 
   test("tunnel meta pairs are skipped — nothing was observed", () => {
@@ -141,7 +172,7 @@ describe("diffSpecCatalogs", () => {
     const p2 = pair({ id: "p2" });
     (p2.request.headers as any)["x-claude-code-agent-id"] = "abc";
     (p2.request.body as any).output_config = { effort: "high" };
-    (p2.response as any).body += "event: brand_new_event\ndata: {}\n\n";
+    (p2.response as any).bodyRaw += "event: brand_new_event\ndata: {}\n\n";
     const oauth = pair({
       id: "p3",
       request: { url: "https://api.anthropic.com/api/oauth/profile", method: "GET", body: null },
@@ -162,6 +193,63 @@ describe("diffSpecCatalogs", () => {
     expect(text).toContain("+ endpoint GET api.anthropic.com/api/oauth/profile");
     expect(renderSpecDiff(diffSpecCatalogs(prev, prev))).toBe("no changes");
   });
+
+  test("response headers, allowlisted values, models, response and sse paths are reported", () => {
+    const old = pair({ id: "o" });
+    (old.request.headers as any)["anthropic-beta"] = "shared-2026-01-01,gone-2026-01-01";
+    (old.response as any).headers["x-old-limit"] = "1";
+    const usage = pair({
+      id: "u",
+      request: { url: "https://api.anthropic.com/api/oauth/usage", method: "GET", body: null },
+      response: { status: 200, headers: {}, body: { limits: [{ kind: "session" }] } },
+    });
+    const prev = buildSpecCatalog([old, usage]);
+
+    const cur = pair({ id: "c" });
+    (cur.request.headers as any)["anthropic-beta"] = "shared-2026-01-01,new-flag-2026-09-29";
+    (cur.request.body as any).model = "claude-fable-5-2";
+    (cur.response as any).headers["anthropic-routing-hint"] = "secret-route";
+    (cur.response as any).bodyRaw = SSE.replace(
+      `"usage":{"input_tokens":3}`,
+      `"usage":{"input_tokens":3},"diagnostics":{"x":1}`,
+    ).replace(`"type":"text_delta","text"`, `"type":"citations_delta","citation"`) +
+      `event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use"}}\n\n`;
+    const usage2 = pair({
+      id: "u2",
+      request: { url: "https://api.anthropic.com/api/oauth/usage", method: "GET", body: null },
+      response: { status: 200, headers: {}, body: { limits: [{ kind: "session", pace: 1 }] } },
+    });
+    const d = diffSpecCatalogs(prev, buildSpecCatalog([cur, usage2]));
+    const by = Object.fromEntries(d.changed.map((c) => [c.endpoint, c.notes]));
+    const msgs = by["POST api.anthropic.com/v1/messages"]!;
+    expect(msgs).toContain("+ request header anthropic-beta = new-flag-2026-09-29");
+    expect(msgs).toContain("- request header anthropic-beta = gone-2026-01-01");
+    expect(msgs).toContain("+ request value model = claude-fable-5-2");
+    expect(msgs).toContain("- request value model = claude-fable-5");
+    expect(msgs).toContain("+ response header anthropic-routing-hint");
+    expect(msgs).toContain("- response header x-old-limit");
+    expect(msgs).toContain("+ sse block server_tool_use");
+    expect(msgs).toContain("+ sse delta citations_delta");
+    expect(msgs).toContain("- sse delta text_delta");
+    expect(msgs).toContain("+ sse field message_start.message.diagnostics");
+    expect(by["GET api.anthropic.com/api/oauth/usage"]).toEqual(["+ response field limits[].pace"]);
+    expect(JSON.stringify(d)).not.toContain("secret-route");
+  });
+
+  test("keys under a node truncated at 64 are not compared: they are a sample", () => {
+    const flags = (from: number) => {
+      const features: Record<string, unknown> = {};
+      for (let i = from; i < from + 70; i++) features[`flag_${i}`] = { value: true };
+      return pair({
+        id: `e${from}`,
+        request: { url: "https://api.anthropic.com/api/eval/sdk", method: "POST", body: { attributes: {} } },
+        response: { status: 200, headers: {}, body: from > 0 ? { features, fresh: 1 } : { features } },
+      });
+    };
+    const d = diffSpecCatalogs(buildSpecCatalog([flags(0)]), buildSpecCatalog([flags(100)]));
+    // the flag maps share no key, yet only the real top-level change reports
+    expect(d.changed).toEqual([{ endpoint: "POST api.anthropic.com/api/eval/sdk", notes: ["+ response field fresh"] }]);
+  });
 });
 
 describe("renderSpecMarkdown", () => {
@@ -173,6 +261,8 @@ describe("renderSpecMarkdown", () => {
     expect(md).toContain("- metadata: object (1/2)");
     expect(md).toContain("model: string = claude-fable-5");
     expect(md).toContain("message_start");
+    expect(md).toContain("SSE content blocks:\n- text x2");
+    expect(md).toContain("SSE deltas:\n- text_delta x2");
     expect(md).not.toContain("SUPERSECRET");
     expect(md).not.toContain("session-secret");
   });

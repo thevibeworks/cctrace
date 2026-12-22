@@ -158,8 +158,10 @@ export interface TitleJob {
 
 /**
  * Plan: which sessions in `dirs` need a title. Reads each trace (tail
- * budget — the newest request re-sends the whole conversation, so the
- * spine survives), one job per session id (the file with the most loops
+ * budget — the newest full-history request, or the message-thread `create`
+ * the newest continues chain back to, re-sends the whole conversation, so
+ * the spine survives while that request is inside the budget; a chain whose
+ * root fell outside it reads as unresolved), one job per session id (the file with the most loops
  * wins), skipping keys titles.json already has unless `force`.
  */
 export async function planTitles(dirs: TraceDirArg, storeDir: string, wire: any, opts: { force?: boolean; onlyFile?: string } = {}): Promise<{ jobs: TitleJob[]; skipped: number }> {

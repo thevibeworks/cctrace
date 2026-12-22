@@ -4,7 +4,7 @@ import { gzipSync } from "zlib";
 import { readTraceText, isTraceFile } from "./history";
 import { zstd } from "./storage";
 import { extractSessionId } from "./summarize";
-import { threadSig, firstUserText } from "./session";
+import { threadSig, firstUserText, threadPrevId } from "./session";
 import { wireDialect, openaiInput, normalizeOpenaiTurns, openaiFirstUserText } from "./dialects/openai";
 import type { TracePair } from "./types";
 
@@ -19,9 +19,11 @@ import type { TracePair } from "./types";
 // attribution, error rates, and the audit trail; whole-pair purge stays
 // `cctrace purge`, a privacy tool, not a size optimization):
 //
-//   1. Supersede-stub (messages): each turn re-sends the whole conversation,
-//      so ~79% of ALL trace bytes are messages request bodies whose content
-//      is a strict prefix of a later request's. Per thread-EPOCH the request
+//   1. Supersede-stub (messages): before Claude Code 2.1.289 each turn
+//      re-sent the whole conversation, so ~79% of ALL trace bytes were
+//      messages request bodies whose content is a strict prefix of a later
+//      request's. Message-thread continues carry only their delta and are
+//      never stubbed, so a threaded trace has few bodies for this rule. Per thread-EPOCH the request
 //      carrying the longest history stays full; every superseded request
 //      body becomes a stub keeping exactly what reconstruction needs
 //      (model, metadata/session id, historyLen for per-turn attribution,
@@ -176,7 +178,14 @@ export function planDecisions(pairs: (TracePair | null)[], categorize: Categoriz
     if (!p?.request?.url) continue;
     if (categorize(p.request.url, p.client) !== "messages") continue;
     if (!isStubBody(p.request.body) && histLenOf(p) === 0) continue; // not a model-call body
-    const key = threadKeyOf(p, wire);
+    // A message-thread continue is a delta: no later request re-sends it,
+    // and its thread's later windows are materialized from it.
+    if (threadPrevId(p)) continue;
+    // A thread's root and a side query re-sending the same history never
+    // share an epoch: every continue reads the root's system and tools
+    // through its keeper, so only another thread request (a replay create)
+    // may keep it — the fold's rule (fold.ts, live-bodies.ts).
+    const key = threadKeyOf(p, wire) + (p.request.body?.thread ? "|thread" : "");
     let g = threads.get(key);
     if (!g) { g = []; threads.set(key, g); }
     g.push(i);
@@ -302,6 +311,9 @@ export function stubPair(p: TracePair, keptPairId: string, kind: StubKind = "sup
     droppedBytes: jsonLen(body),
   };
   if (body && body.metadata !== undefined) stub.metadata = body.metadata; // anthropic session id lives here
+  // The message-thread link: a folded continue still names the response it
+  // extends, so it keeps its place in its thread (session.ts threadPrevId).
+  if (body && body.thread !== undefined) stub.thread = body.thread;
   if (body && body.prompt_cache_key !== undefined) stub.prompt_cache_key = body.prompt_cache_key; // kimi session id
   // The requested reasoning effort is a reading, not bulk: keep the few
   // fields extractEffort reads (never output_config.format — a schema).

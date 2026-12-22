@@ -10,7 +10,7 @@ import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
 import { parseCliArgs, CliUsageError, captureTuning } from "./args";
 import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, traceLines } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
-import { createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
+import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
 import { extractSessionId } from "./summarize";
 import { termWrite, muteTerm, unmuteTerm } from "./termlog";
 import { writeView, resolveView, applySlice, followTrace, listTraceInfos, peekTrace, findTraceCarrier, truncationNotice, traceSizes, ViewError, VIEW_BYTES, type ViewOpts } from "./view";
@@ -436,6 +436,12 @@ async function runSpec(args: string[]) {
     } catch (err) {
       console.error(`[cctrace] spec: cannot read ${parsed.values.diff}: ${(err as Error).message}`);
       process.exit(1);
+    }
+    if (prev && prev.format !== CATALOG_FORMAT) {
+      console.error(
+        `[cctrace] spec: ${parsed.values.diff} is ${prev.format || "an unknown format"}, this is ${CATALOG_FORMAT}: ` +
+          `header values and streamed responses were recorded differently, so they diff with noise. Rebuild it with this version for a clean diff.`,
+      );
     }
     console.log(renderSpecDiff(diffSpecCatalogs(prev, catalog)));
     return;
@@ -1473,7 +1479,9 @@ ${C.yellow}SUBCOMMANDS:${C.reset} ${C.dim}(operate on saved traces; no proxy, no
                           Drop categories from saved traces (default drop:
                           telemetry,tokens,external — trims rows/noise, not disk).
   ${C.cyan}compact${C.reset} [--zstd]          Fold redundant bodies in saved traces (-95%+ on real
-                          sessions): superseded messages request bodies become
+                          sessions before Claude Code 2.1.289; its message-thread
+                          continues carry only deltas and are never stubbed):
+                          superseded messages request bodies become
                           stubs (the longest request per thread-epoch stays
                           full — the session view renders identically);
                           telemetry/external/bootstrap collapse to meta-only
@@ -1567,10 +1575,13 @@ ${C.yellow}OPTIONS:${C.reset}
                      direct with its normal non-proxy behavior. For the
                      rare tool that misbehaves behind a proxy (wrangler).
                      Costs only that host's ~100B tunnel audit line
-  --redact-ids       Also mask identity ids (session/user/device uuids) at
-                     capture time, for traces that will leave the machine
-                     (or set CCTRACE_REDACT_IDS=1). Credentials — tokens,
-                     keys, cookies — are ALWAYS redacted, flag or not
+  --redact-ids       Also mask identity ids (session/user/device uuids) and
+                     the safeguards classifier context (all but its version,
+                     platform, permission mode and flags: name, home, cwd,
+                     git state, paths) at capture time, for traces that will
+                     leave the machine (or set CCTRACE_REDACT_IDS=1).
+                     Credentials — tokens, keys, cookies — are ALWAYS
+                     redacted, flag or not
   --no-open          Don't auto-open browser
   --print-ca         Print the MITM CA cert path and exit
   --log NAME         Custom log file base name

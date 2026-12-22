@@ -108,12 +108,15 @@ Inherited from ui.md and docs/design/context-view.md, applied here:
   — fast mode when the response's `usage.speed` is `"fast"` (Opus 5.5 / Opus 5 /
   Opus 4.8: every rate doubles, cache multipliers on top), US-only
   inference when the request carries `inference_geo: "us"` (1.1x on every
-  class). A modified pair names its modifiers in the cost tooltip
-  ("estimated (fast mode): …"). The bump arithmetic prices against the
-  same rates, so a bump under fast mode is a fast-mode bump. Cache reads
-  are 0.1x input except Fable 5.1 / Mythos 5.1 (0.025x) and Opus 5.5
-  (0.05x); long context on
-  Claude 4.6+ is standard-rate, so no tier is ever applied.
+  class), and Haiku 5.5's long-prompt tier when the prompt (input + cache
+  read + cache write) is over 100K tokens ($0.50/$2.50, cache rates scaled
+  with input; an explicit table entry applied with or without the
+  catalog, because models.dev carries no tier). A modified pair names its
+  modifiers in the cost tooltip ("estimated (fast mode): …"). The bump
+  arithmetic prices against the same rates, so a bump under fast mode is
+  a fast-mode bump. Cache reads are 0.1x input except Fable 5.1 / Mythos
+  5.1 / Fable 5.2 / Mythos 5.2 (0.025x), Opus 5.5 and Sonnet 5.5 (0.05x).
+  Long context on every other Claude 4.6+ model is standard-rate.
 - Every CAUSE is a wire fact: a gap against a TTL, a status code, a
   same-step timeline event. No cause is inferred from prose or shape.
 - Unknown pricing renders NOTHING — no track, no block, no $0.

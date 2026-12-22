@@ -469,6 +469,9 @@ export function createServer(config: ServerConfig) {
         const short = sid.slice(0, 8);
         if (url.pathname.endsWith(".md")) {
           const body = renderTranscript(sel, WIRE, { project: config.meta?.project, client: config.meta?.client, sid });
+          // Materialized message-thread windows are memoized on the pairs;
+          // a held body the live fold drops later must not stay reachable.
+          for (const p of sel) delete (p as TracePair & { _ctxBody?: unknown })._ctxBody;
           return new Response(body, {
             headers: {
               "content-type": "text/markdown; charset=utf-8",

@@ -1,6 +1,7 @@
 import { traceLines, type TraceParseStats } from "./history";
 import { histLenOf, threadKeyOf, lastMsgSig, historyHas, isStubBody, stubPair, collapsePair, type Categorize, type StubKind } from "./compact";
-import { contextComposition } from "./context";
+import { contextComposition, ctxThreadDelta } from "./context";
+import { threadPrevId } from "./session";
 import type { TracePair } from "./types";
 
 // The render FOLD — how a whole session fits on one page.
@@ -13,8 +14,9 @@ import type { TracePair } from "./types";
 // requests, and the request list is the recording.
 //
 // The right cut is the one `compact` already found on disk: ~79% of a
-// trace's bytes are messages request bodies re-sending a conversation the
-// NEXT request re-sends again. One page does not need forty copies of one
+// pre-thread trace's bytes are messages request bodies re-sending a
+// conversation the NEXT request re-sends again (Claude Code 2.1.289+
+// continues send only their delta). One page does not need forty copies of one
 // conversation. So the fold cuts bodies, never pairs, by two rules:
 //
 //   1. Superseded: a request body a later request re-sent in full folds to
@@ -26,7 +28,14 @@ import type { TracePair } from "./types";
 //      their content lives nowhere else.
 //   2. Budgeted: what survives rule 1 is spent NEWEST-FIRST against a byte
 //      budget. Older bodies fold to meta as the budget runs out, so the
-//      page has a ceiling no session can breach.
+//      page has a ceiling no session can breach. Message-thread bodies
+//      (a `create` and the `continue` deltas chained to it) fold LAST:
+//      every later step's window is materialized from them, and nothing
+//      else on the page carries a delta. Side bodies go first. A folded
+//      create keeps its composition and a folded continue its delta's
+//      sums (ctxThreadDelta), so every step of a chain still has exact
+//      sums; the steps that hang off a folded body say their window's
+//      ITEMS are not on this page.
 //
 // Every pair reaches the page either way — the requests list, its timings,
 // statuses, tokens, costs and pen strokes are complete. Measured on a real
@@ -108,8 +117,9 @@ export function createFold(opts: FoldOpts): Folder {
   const held: Held[] = [];
   const seenIds = new Set<string>();
   /** Indexes of pairs still holding a full body, oldest first — the queue
-   * the budget eats from. */
+   * the budget eats from; message-thread bodies queue apart and go last. */
   const fullQueue: number[] = [];
+  const threadQueue: number[] = [];
   let fullBytes = 0;
   let seenBytes = 0;
   let superseded = 0;
@@ -132,10 +142,14 @@ export function createFold(opts: FoldOpts): Folder {
     // and exists exactly once. Everything else is noise whose bodies
     // collapse to byte counts, response included.
     if (h.isModelCall) {
+      // A message-thread continue keeps its DELTA's sums instead: its
+      // window is the chain's, and the page adds the chain up from them.
       const composition = contextComposition(h.pair);
+      const delta = ctxThreadDelta(h.pair);
       h.pair = stubPair(h.pair, h.keptPairId ?? "", kind);
       delete (h.pair as TracePair & { _ctxc?: unknown })._ctxc; // a memo, not page data
       if (composition) (h.pair.request.body as { composition?: unknown }).composition = composition;
+      if (delta) (h.pair.request.body as { delta?: unknown }).delta = delta;
     } else h.pair = collapsePair(h.pair);
     h.folded = true;
     // What the fold actually bought, measured on the folded pair rather
@@ -150,8 +164,8 @@ export function createFold(opts: FoldOpts): Folder {
 
   /** Spend the budget down by folding the oldest bodies still inline. */
   const settle = () => {
-    while (fullBytes > budget && fullQueue.length) {
-      const i = fullQueue.shift()!;
+    while (fullBytes > budget && (fullQueue.length || threadQueue.length)) {
+      const i = (fullQueue.length ? fullQueue : threadQueue).shift()!;
       const h = held[i]!;
       if (h.folded) continue;
       fullBytes -= h.bodyBytes;
@@ -182,24 +196,37 @@ export function createFold(opts: FoldOpts): Folder {
       seenIds.add(pair.id);
     }
 
+    // A continue with an empty delta is still a model call: its response id
+    // is a link in its thread's chain, and a collapse would drop it.
+    const continues = !!threadPrevId(pair);
     const isModelCall =
-      opts.categorize(pair.request.url, pair.client) === "messages" && histLenOf(pair) > 0;
+      opts.categorize(pair.request.url, pair.client) === "messages" && (histLenOf(pair) > 0 || continues);
     const bodyBytes = foldableBytes(pair, isModelCall);
     const i = held.length;
     const h: Held = { pair, weight: line.length + 1, bodyBytes, isModelCall, folded: false };
     held.push(h);
     if (bodyBytes > 0) {
-      fullQueue.push(i);
+      const inThread = isModelCall && !!(pair.request.body as { thread?: unknown } | null)?.thread;
+      (inThread ? threadQueue : fullQueue).push(i);
       fullBytes += bodyBytes;
     }
 
     // ---- rule 1: supersede ----
-    if (isModelCall && !isStubBody(pair.request.body)) {
+    // A continue is a delta: no later request re-sends it, so it supersedes
+    // nothing and nothing supersedes it.
+    if (isModelCall && !continues && !isStubBody(pair.request.body)) {
       const len = histLenOf(pair);
       if (len > 0) {
         const key = threadKeyOf(pair, opts.wire);
         const ep = epochs.get(key);
-        if (!ep) {
+        // A message thread's root is superseded only by another thread
+        // request (a replay create), whose body the budget also keeps
+        // longest; a side query re-sending the same history folds first.
+        const sideOfThread = !!ep && !!(held[ep.at]!.pair.request.body as { thread?: unknown } | null)?.thread &&
+          !(pair.request.body as { thread?: unknown }).thread;
+        if (sideOfThread) {
+          // leave the thread's epoch alone
+        } else if (!ep) {
           epochs.set(key, { at: i, len, sig: lastMsgSig(pair), stubs: [] });
         } else if (len >= ep.len) {
           // This request re-sent the candidate's history. Fold the

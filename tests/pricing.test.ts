@@ -72,6 +72,39 @@ describe("modelPricing", () => {
     expect(modelPricing("claude-opus-5")).toMatchObject({ input: 5, output: 25 });
     expect(modelPricing("claude-haiku-5")).toMatchObject({ input: 1, output: 5 });
   });
+
+  // The 2026 rate card, per model id, offline (empty catalog). It agrees with
+  // the Claude Code changelog (2.1.321 Fable 5.2, 2.1.296 Sonnet 5.5 reads,
+  // 2.1.293 Haiku 5.5) and with ccx's table.
+  const offline = (id: string) => {
+    const p = modelPricing(id, {});
+    return p && [p.input, p.output, p.cacheRead, p.cacheWrite5m, p.cacheWrite1h].map((v: number) => +v.toFixed(4));
+  };
+  test("fable 5.2 / mythos 5.2: $8/$40, $0.20 cache read", () => {
+    expect(offline("claude-fable-5-2")).toEqual([8, 40, 0.2, 10, 16]);
+    expect(offline("claude-mythos-5-2")).toEqual([8, 40, 0.2, 10, 16]);
+    expect(offline("claude-fable-5-2-20261201")).toEqual([8, 40, 0.2, 10, 16]);
+    expect(offline("claude-fable-5-2[1m]")).toEqual([8, 40, 0.2, 10, 16]);
+    // its own tier, not a family-wide cut
+    expect(offline("claude-fable-5-1")).toEqual([10, 50, 0.25, 12.5, 20]);
+    expect(offline("claude-fable-5")).toEqual([10, 50, 1, 12.5, 20]);
+    expect(offline("claude-fable-5-20")).toEqual([10, 50, 1, 12.5, 20]);
+    expect(modelWindow("claude-fable-5-2", {})).toBe(1000000);
+  });
+  test("opus 5.5: $4/$20, $0.20 cache read", () => {
+    expect(offline("claude-opus-5-5")).toEqual([4, 20, 0.2, 5, 8]);
+  });
+  test("sonnet 5.5: $2/$10, $0.10 cache read; sonnet 5 keeps $0.20", () => {
+    expect(offline("claude-sonnet-5-5")).toEqual([2, 10, 0.1, 2.5, 4]);
+    expect(offline("claude-sonnet-5")).toEqual([2, 10, 0.2, 2.5, 4]);
+    expect(modelWindow("claude-sonnet-5-5", {})).toBe(1000000);
+  });
+  test("haiku 5.5: $0.10/$0.50, $0.01 cache read, 1M window", () => {
+    expect(offline("claude-haiku-5-5")).toEqual([0.1, 0.5, 0.01, 0.125, 0.2]);
+    expect(offline("claude-haiku-5-5-20261001")).toEqual([0.1, 0.5, 0.01, 0.125, 0.2]);
+    expect(modelWindow("claude-haiku-5-5", {})).toBe(1000000);
+    expect(modelWindow("claude-haiku-4-5", {})).toBe(200000);
+  });
 });
 
 describe("pairRates: the wire's pricing modifiers", () => {
@@ -100,6 +133,45 @@ describe("pairRates: the wire's pricing modifiers", () => {
     const both = pairRates({ model: "claude-opus-4-8", fast: true, geoUs: true });
     expect(both.output).toBeCloseTo(55);
     expect(both.mods).toEqual(["fast mode", "us inference"]);
+  });
+
+  describe("haiku 5.5 long-prompt tier (prompt = input + cache read + cache write)", () => {
+    const at = (prompt: number, catalog?: any) => {
+      const prev = (globalThis as any).__PRICING__;
+      (globalThis as any).__PRICING__ = catalog;
+      try {
+        // split the prompt over all three classes: the threshold counts them all
+        const input = Math.floor(prompt / 4);
+        const cacheWrite = Math.floor(prompt / 4);
+        return pairRates({ model: "claude-haiku-5-5", input, cacheWrite, cacheRead: prompt - input - cacheWrite });
+      } finally {
+        (globalThis as any).__PRICING__ = prev;
+      }
+    };
+    const rates = (p: any) => [p.input, p.output, p.cacheRead, p.cacheWrite5m, p.cacheWrite1h].map((v: number) => +v.toFixed(4));
+    test("100,000 exactly is the base rate; 100,001 is the tier", () => {
+      expect(rates(at(100000))).toEqual([0.1, 0.5, 0.01, 0.125, 0.2]);
+      expect(at(100000).mods).toBeUndefined();
+      expect(rates(at(100001))).toEqual([0.5, 2.5, 0.05, 0.625, 1]);
+      expect(at(100001).mods).toEqual(["prompt over 100K"]);
+    });
+    test("the tier applies even when the catalog priced the model (it carries no tier field)", () => {
+      const catalog = { "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 } };
+      expect(rates(at(50000, catalog))).toEqual([0.1, 0.5, 0.01, 0.125, 0.2]);
+      expect(rates(at(145733, catalog))).toEqual([0.5, 2.5, 0.05, 0.625, 1]);
+    });
+    test("only haiku 5.5 has the tier", () => {
+      const big = { input: 50000, cacheRead: 150000, cacheWrite: 0 };
+      expect(pairRates({ model: "claude-haiku-4-5", ...big })).toEqual(modelPricing("claude-haiku-4-5"));
+      expect(pairRates({ model: "claude-sonnet-5-5", ...big })).toEqual(modelPricing("claude-sonnet-5-5"));
+    });
+    test("stacks with the wire modifiers and prices the bill", () => {
+      const c = pairCost({ model: "claude-haiku-5-5", input: 120000, output: 1000, cacheRead: 0, cacheWrite: 0, geoUs: true });
+      expect(c.input).toBeCloseTo((120000 * 0.5 * 1.1) / 1e6);
+      expect(c.output).toBeCloseTo((1000 * 2.5 * 1.1) / 1e6);
+      expect(c.mods).toEqual(["prompt over 100K", "us inference"]);
+      expect(costTitle(c)).toStartWith("estimated (prompt over 100K, us inference): ");
+    });
   });
 });
 

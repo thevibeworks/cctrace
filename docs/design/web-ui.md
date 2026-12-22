@@ -395,7 +395,15 @@ hash-routed:
   (`firstUserText` skips the injected `<system-reminder>` context block —
   Claude Code prepends the same claudeMd/hook reminder to EVERY thread's
   first message, so hashing raw content collapses main + all subagents into
-  one thread; that was a real bug). OpenAI Responses (codex/grok,
+  one thread; that was a real bug). A message-thread continue (Claude Code
+  2.1.289+: `thread.previous_message_id`, only the new messages) takes the
+  thread of the request whose response it extends, found by response
+  message id; one whose predecessor is not on the page stays in its
+  session's conversation, unplaced, never a new thread. A full-history
+  request beside an open message thread is a side query (request-class
+  headers first: `x-claude-code-request-class: auxiliary`,
+  `x-claude-1p-request-class`; structure second) and becomes a utility
+  thread. OpenAI Responses (codex/grok,
   `src/dialects/openai.ts`): by the wire conv header named in the client's
   wire table (codex `thread-id`, grok `x-grok-conv-id` — grok's parallel
   conversations split cleanly), sig fallback for header-less calls;
@@ -434,11 +442,17 @@ hash-routed:
   prompt); a marker-merged continuation appends without the 10-turn-drop
   heuristic since the repack is known, not inferred. Subagent linking has no known OpenAI wire marker yet — those
   threads list as separate chats. Subagent threads link to the Task/Agent tool_use that spawned them
-  by prompt (the dispatch prompt lands verbatim as the first user text) and
+  by prompt (the dispatch prompt lands verbatim as the first user text,
+  read from the rebuilt window when the first request is a continue) and
   are classified `agent` even unlinked via wire markers (agent-id header,
   `cc_is_subagent=true` billing block, Agent-SDK system prompt) so they
-  never compete with the main chat. Turns rebuild from each thread's longest
-  request + its response; per-turn usage/duration attributes to the wire
+  never compete with the main chat. The Workflow tool takes a script, not
+  a prompt, and the wire names no parent: a `workflow-subagent` thread
+  links only when exactly one Workflow call is open across its first
+  request (from its tool_use until the harness's task-notification naming
+  it); otherwise it stays unlinked, labeled from `x-claude-code-agent-type`.
+  Never inferred from prompt text. Turns rebuild from each thread's longest
+  window (materialized for a continue) + its response; per-turn usage/duration attributes to the wire
   request that produced it — index-first (index = the request's history
   length), content-verified against the pair's assembled response
   (turnContentSig, capped compare), content-scan on mismatch (Claude Code
@@ -629,9 +643,10 @@ hash-routed:
   context window over time — the full spec is docs/design/context-view.md
   (the idea owes dsh-context for the composition and dsh's Trajectory tab
   for the record stream, Chrome DevTools' Performance panel for the shell,
-  and semantica for provenance; cctrace's edge is that every captured
-  request body IS the assembled context, so every step is exact and
-  anchored to that pair's provider-reported prompt tokens).
+  and semantica for provenance; cctrace's edge is that the wire carries
+  the assembled context -- a request body, or for a message-thread
+  continue the chain it extends -- so every step is exact and anchored to
+  that pair's provider-reported prompt tokens).
   Same key grammar and thread resolution as Sessions (`resolveThreadSel`),
   selection shared both ways (tab switches keep the thread; the session
   heading's chips carry "context →", the context head "sessions →"). The

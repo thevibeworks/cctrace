@@ -86,20 +86,29 @@ cctrace compact [--zstd] [--yes]          # fold redundant bodies: superseded me
                                           # bodies -> stubs (longest per thread-epoch kept
                                           # full; session view renders identically), noise
                                           # cats -> meta-only except first/last/largest/
-                                          # slowest/errors; never deletes pairs
+                                          # slowest/errors; never deletes pairs. Few request
+                                          # bodies to stub on Claude Code 2.1.289+ traces:
+                                          # thread continues carry deltas, never stubbed
 cctrace spec [target] [--out F] [--md]    # observed-wire catalog from saved traces: endpoints,
              [--diff CATALOG.json]        # methods, header NAMES, body field SHAPES (types +
-                                          # presence counts), SSE event types — observations
+                                          # presence counts), SSE event types, content block
+                                          # and delta types, streamed payload shapes —
+                                          # observations
                                           # with provenance (samples, first/last seen, client
                                           # UAs), never inferred truth (no OpenAPI guessing;
                                           # a projection can derive from the catalog later).
                                           # Values redacted by design except negotiation
-                                          # headers (content-type, anthropic-version/-beta)
-                                          # and model ids — regression-tested. No target =
+                                          # headers (content-type, anthropic-version, each
+                                          # anthropic-beta flag) and model ids — regression-
+                                          # tested. No target =
                                           # every trace in the dir. --diff prints what changed
-                                          # vs a saved catalog ("+ request header x-claude-
-                                          # code-agent-id") — the wire changelog behind
-                                          # thevibeworks/claude-code-http-spec
+                                          # vs a saved catalog: endpoints, request/response
+                                          # header names and allowlisted values, request/
+                                          # response/SSE field paths, model ids, statuses
+                                          # ("+ request header anthropic-beta = afk-mode-
+                                          # 2026-01-31") — the wire changelog behind
+                                          # thevibeworks/claude-code-http-spec. Catalog
+                                          # format 2; a format-1 catalog diffs with noise
 cctrace ps [--json]                       # live instances (URL, pids, client, project, session)
 cctrace history [--limit N | --all]       # global run log: every traced run (live + past),
           [--json]                        # newest first, across all projects sharing the
@@ -131,7 +140,7 @@ cctrace title set <session-id|key> "<title>" [--dir DIR]
 cctrace doctor [target] [--json] [--show KEY] [--peak] [--step ID] [--thread K] [--dir DIR]
                                           # the DATA side of context health: the main
                                           # thread's latest request window (exact — the
-                                          # body IS the context) read as its six
+                                          # body, or a thread continue's chain) read as its six
                                           # categories + the attention split (task /
                                           # overhead / work); the system prompt by
                                           # markdown section; tool schemas with the ones

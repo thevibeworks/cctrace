@@ -124,8 +124,13 @@ offline snapshots -- same UI, three ways in.
     request.
 
   Because cctrace sits on the wire, every step is exact -- the captured
-  request body IS the assembled context -- and every figure is anchored to
-  the provider-reported prompt tokens of that same request. Estimates wear
+  request body is the assembled context, or, for a message-thread continue
+  (Claude Code 2.1.289+), the chain of requests and responses it extends
+  -- and every figure is anchored to the provider-reported prompt tokens
+  of that same request. When a long thread's request bodies are folded off
+  the page, every step keeps its sums and only the window's items need the
+  bodies back. A continue whose chain is not on the page at all says
+  "Window not on this page" instead of drawing its delta. Estimates wear
   ≈ and never replace actuals.
 
   **Cost and quota** ride the same selection. The overview grows a third
@@ -177,13 +182,15 @@ offline snapshots -- same UI, three ways in.
 - **Estimated cost** -- every messages request shows an estimated USD cost
   (live models.dev pricing with an embedded offline fallback, cache
   read/write TTLs priced separately; Fable 5.1 / Mythos 5.1 read the
-  cache at 0.025x, Opus 5.5 is $4/$20 with 0.05x reads, Sonnet 5 is
-  $2/$10, long context on Claude 4.6+ is
-  standard-rate), with per-turn and per-thread totals in the Sessions
-  view. Two modifiers are read off the wire and named in the cost
-  tooltip: fast mode when the response's `usage.speed` is "fast" (Opus 5.5
-  / 5 / 4.8, every rate doubled) and US-only inference (`inference_geo:
-  "us"`, 1.1x). Estimates, not bills.
+  cache at 0.025x, Fable 5.2 / Mythos 5.2 are $8/$40 with 0.025x reads,
+  Opus 5.5 is $4/$20 with 0.05x reads, Sonnet 5 is $2/$10 and Sonnet 5.5
+  reads at 0.05x, Haiku 5.5 is $0.10/$0.50, long context on Claude 4.6+ is
+  standard-rate except Haiku 5.5 over 100K prompt tokens), with per-turn
+  and per-thread totals in the Sessions view. Three modifiers are named in
+  the cost tooltip: fast mode when the response's `usage.speed` is "fast"
+  (Opus 5.5 / 5 / 4.8, every rate doubled), US-only inference
+  (`inference_geo: "us"`, 1.1x) and Haiku 5.5's long-prompt tier
+  ($0.50/$2.50 once the prompt is over 100K tokens). Estimates, not bills.
 - **Multi-instance aware** -- run cctrace in three repos at once and nothing
   gets lost: ports allocate predictably (8722, 8723, ...), `cctrace ps`
   lists every live instance with its URL and session, and the rail's foot

@@ -41,6 +41,9 @@ import {
   turnContentSig,
   buildToolResultIndex,
   responseBlocks,
+  responseMessageId,
+  threadPrevId,
+  pairIndex,
   buildSession,
   threadEpochs,
   turnSnippet,
@@ -79,6 +82,10 @@ import {
   ctxKeeperPair,
   ctxOpenaiCut,
   ctxEffectiveBody,
+  ctxThreadBody,
+  ctxSumTurns,
+  ctxThreadDelta,
+  ctxThreadComposition,
   contextComposition,
   contextItems,
   ctxGroupOf,
@@ -2745,12 +2752,19 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     // per-turn loops; pairs.find() there is O(turns x pairs), which on a
     // long trace is the difference between a rail that renders and one that
     // stalls. Rebuilt only when the capture grows (pairs is append-only).
+    // Response message ids resolve too: a message-thread continue names the
+    // response it extends, and the context layer walks that chain (pairIndex
+    // is the same map for non-page readers).
     let pairIdx = { n: -1, map: null };
     function pairOf(id) {
       if (!id) return null;
       if (pairIdx.n !== pairs.length) {
         const m = {};
-        for (const p of pairs) m[p.id] = p;
+        for (const p of pairs) {
+          m[p.id] = p;
+          const rid = responseMessageId(p);
+          if (rid) m[rid] = p;
+        }
         pairIdx = { n: pairs.length, map: m };
       }
       return pairIdx.map[id] || null;
@@ -2827,6 +2841,10 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     ${ctxKeeperPair.toString()}
     ${ctxOpenaiCut.toString()}
     ${ctxEffectiveBody.toString()}
+    ${ctxThreadBody.toString()}
+    ${ctxSumTurns.toString()}
+    ${ctxThreadDelta.toString()}
+    ${ctxThreadComposition.toString()}
     ${contextComposition.toString()}
     ${contextItems.toString()}
     ${ctxGroupOf.toString()}
@@ -2885,6 +2903,9 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     ${turnContentSig.toString()}
     ${buildToolResultIndex.toString()}
     ${responseBlocks.toString()}
+    ${responseMessageId.toString()}
+    ${threadPrevId.toString()}
+    ${pairIndex.toString()}
     ${threadEpochs.toString()}
     ${turnSnippet.toString()}
     ${buildSession.toString()}
@@ -5415,7 +5436,8 @@ export function getLiveHtml(meta: PageMeta = {}): string {
           const errs = (u.wireErrors || 0) + (u.toolErrors || 0) + (u.truncated || 0);
           if (errs) s += ' \\u00b7 ' + errs + ' err';
           agentThreadStats[t.agentOf.toolUseId] = s;
-          agentThreadMeta[t.agentOf.toolUseId] = { t: t, stats: s };
+          // A list: one Workflow call can spawn many threads.
+          (agentThreadMeta[t.agentOf.toolUseId] = agentThreadMeta[t.agentOf.toolUseId] || []).push({ t: t, stats: s });
         }
       }
       renderThreadsPane(threads, sel);
@@ -5995,9 +6017,7 @@ export function getLiveHtml(meta: PageMeta = {}): string {
         const rows = [];
         for (const b of turn.blocks || []) {
           if (!b || b.type !== 'tool_use' || !SPAWN_TOOLS[b.name] || !b.id) continue;
-          const m = agentThreadMeta[b.id];
-          if (!m) continue;
-          rows.push('<a class="tbranch" href="' + threadHash(m.t.key) + '"' +
+          for (const m of agentThreadMeta[b.id] || []) rows.push('<a class="tbranch" href="' + threadHash(m.t.key) + '"' +
             ' data-tip="' + escapeHtml(threadTitle(m.t) + '\\n---\\n> click to open this subagent thread') + '">' +
             '<span class="rgut rgut-br"></span>' +
             '<span class="tbranch-label">' + escapeHtml(m.t.label || 'subagent') + '</span>' +
@@ -6488,7 +6508,7 @@ export function getLiveHtml(meta: PageMeta = {}): string {
         if (utils.length) {
           let inner = '';
           for (const t of utils) inner += card(t);
-          out += fold('utility \\u00b7 ' + utils.length, 'probes, title generation', inner, 'box', utils.some(t => t.key === sel.key));
+          out += fold('utility \\u00b7 ' + utils.length, 'probes, title generation, side queries', inner, 'box', utils.some(t => t.key === sel.key));
         }
         return out;
       };
@@ -6697,7 +6717,9 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     // under Read/Bash output. What stays visually distinct (purple title,
     // still folded) are the notable events: subagent spawns (with a jump
     // link to the reconstructed thread), skill invocations, and MCP calls.
-    const SPAWN_TOOLS = { Task: 1, Agent: 1, TaskCreate: 1 };
+    // Workflow spawns without a prompt: its subagents attach by the call's
+    // open window (session.ts), several to one call, as branch rows.
+    const SPAWN_TOOLS = { Task: 1, Agent: 1, TaskCreate: 1, Workflow: 1 };
 
     // tool_use id -> subagent thread key / one-line stats, rebuilt on each
     // session render (the stats line puts the spawned thread's outcome on
@@ -7233,9 +7255,10 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     // Four sections over the SELECTED thread (selection shared with the
     // sessions view): current composition, per-step history chart, context
     // events, and a per-step browser. cctrace's edge over an event-log
-    // fold: every captured request body IS the assembled context, so each
-    // step is exact, and each carries the provider-reported prompt tokens
-    // to anchor the estimates against.
+    // fold: the wire carries the assembled context (a request body, or for
+    // a message-thread continue the chain it extends, ctxThreadBody), so
+    // each step is exact, and each carries the provider-reported prompt
+    // tokens to anchor the estimates against.
 
     // Timeline + step-address cache: recompute only when the selected
     // thread gained pairs (per-pair composition/usage memoize on the pair).
@@ -7315,8 +7338,11 @@ export function getLiveHtml(meta: PageMeta = {}): string {
     // takes bytes, not the reading: either the sums were stamped as the
     // body went (exact), or they were read off the request that kept the
     // same history (derived). Empty for a step that carries its own body.
+    // A message-thread continue whose chain lost bytes to the fold still
+    // adds up: every link kept the sums of what it carried.
     function ctxFoldNote(s) {
-      if (!s || !s.stub) return '';
+      if (!s) return '';
+      if (!s.stub) return s.unresolved && s.sums ? ' \\u00b7 thread bodies folded; these sums were added up from what each step carried' : '';
       if (s.stamped) return ' \\u00b7 body folded; these sums were measured before it went';
       if (s.derived) return ' \\u00b7 body folded; composition from the request that kept the history';
       return '';
@@ -8126,6 +8152,7 @@ export function getLiveHtml(meta: PageMeta = {}): string {
       // A folded body with nothing to read it from is the only case that
       // still has no estimate to reconcile.
       if (s.stub && !s.sums) return 'Request body folded; reported usage retained.';
+      if (s.unresolved && !s.sums) return 'Window not on this page: the message thread it continues is incomplete here; reported usage retained.';
       const fold = ctxFoldNote(s);
       if (s.actualIn == null) {
         return (s.failed ? 'request <b>failed</b> \\u2014 the bar shows what was sent, never answered'
@@ -8413,10 +8440,23 @@ export function getLiveHtml(meta: PageMeta = {}): string {
         const p = pairOf(s.pairId);
         const kept = p && p.request.body && p.request.body.keptPairId;
         return '<div class="cx-unavailable"><span>' + UI_ICONS.fileText + ' Request body folded</span>' +
-          '<p>No retained request carries this history, so composition cannot be derived. Reported tokens, timing, and cost are kept.</p>' +
+          (s.sums ? '<p>Its sums were measured before the bytes went; drawing the window item by item needs them back. Reported tokens, timing, and cost are kept.</p>'
+            : '<p>No retained request carries this history, so composition cannot be derived. Reported tokens, timing, and cost are kept.</p>') +
           (ctxCanLoad() ? '<a href="#" data-cxload="' + escapeHtml(s.pairId) + '">Load the recorded body ' + UI_ICONS.arrowRight + '</a>' : '') +
           '<a href="#/p/' + encodeURIComponent(s.pairId) + '">Inspect request ' + UI_ICONS.arrowRight + '</a>' +
           (kept ? '<a href="#/p/' + encodeURIComponent(kept) + '">Retained history ' + UI_ICONS.arrowRight + '</a>' : '') + '</div>';
+      }
+      // A message-thread continue carries only what is new since the
+      // response it names; its window is that chain. When a link of the
+      // chain is not on this page, say so — never draw the delta as the
+      // window. Folded links still kept their sums (the margin has them).
+      if ((!g || !g.est) && s.unresolved) {
+        return '<div class="cx-unavailable"><span>' + UI_ICONS.fileText + ' Window not on this page</span>' +
+          '<p>This request continues a message thread: it carries only the messages added since the response it names. ' +
+          (s.sums ? 'Request bodies of that chain were folded off this page, so the window cannot be drawn item by item; its sums were added up from what each step carried.'
+            : 'Part of that chain is not on this page, so the window cannot be rebuilt.') +
+          ' Reported tokens, timing, and cost are kept.</p>' +
+          '<a href="#/p/' + encodeURIComponent(s.pairId) + '">Inspect request ' + UI_ICONS.arrowRight + '</a></div>';
       }
       if (!g || !g.est) return '<div class="cx-note">request not loaded</div>';
       ctxFlameTotal = g.est;
@@ -9272,6 +9312,7 @@ export function getLiveHtml(meta: PageMeta = {}): string {
           '</span>';
         hint = !focus.sums ? ''
           : focus.derived ? 'Composition estimated from the request that kept this history'
+          : focus.threadFrom ? 'Composition estimated from the message thread this request continues'
           : 'Composition estimated from the captured request';
         deck = '<div id="cx-graph">' + renderCtxGraph(focus, addr) + '</div>';
       }

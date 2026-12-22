@@ -9,6 +9,8 @@
 - Requests: a table with a header, grouped under the ask each step served. Background requests (telemetry, bootstrap, oauth, MCP registry, count tokens, external) start hidden behind a counted control; the text filter still searches them.
 - Context: one band of controls, and the inspector opens on a pick instead of by itself.
 - Runs: a row's title is what the run was about, columns line up under a header, live runs come first. A `cctrace view` server is named by the prompt of the trace it serves.
+- A trace opened by path names the project it was recorded in, not the folder the viewer was started from.
+- Reasoning a provider sent encrypted no longer takes a line in every step. A step that holds nothing else still says so.
 - Harness text no longer reads as the human's ask: a skill's body behind its tool result, codex's per-step clock and session status, grok's machine preamble, reminders sent ahead of the first prompt. One 264-step codex run showed 264 turns and has 9.
 - Claude Code's newer title request ("You are naming a coding session") is a side request again, not a second main conversation, and a run's first prompt no longer carries that request's instructions.
 - A request whose reply matches no turn counts toward the ask it was sent under, so an ask's cost and time include it.

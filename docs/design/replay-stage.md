@@ -51,6 +51,13 @@ as lanes over time, what the agent is doing at the cursor, and the beat —
 what it did at this step — all driven by the one cursor replay already
 has, live or from a saved trace.
 
+
+> Read this as a log: each revision says what was true when it was written.
+> Since the web rewrite (`ui.md`, `web-ui.md`) the rail is the outline,
+> `turn NN · step N` is the address `3.4`, there are no role bars, and new
+> content no longer fades in. The strip at rest is three lines. The cursor,
+> the stage, the veil and the brush work as described here.
+
 ## Why
 
 Replay answers "what did the agent know when it did X" by rebuilding the

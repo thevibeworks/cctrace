@@ -40,5 +40,5 @@ export function barHtml(slots: { who: string; menu: string; tabs: string; tools:
  * a title request's), no line breaks. Inlined into both pages. */
 export function promptLine(text: unknown): string {
   return String(text || "").replace(/<\/session>[\s\S]*$/, "").replace(/<\/?[a-z][a-z_-]*( [^<>]*)?>/g, " ")
-    .replace(/\s+/g, " ").trim().slice(0, 300);
+    .replace(/^\s*#{1,6}\s+/, "").replace(/\s+/g, " ").trim().slice(0, 300);
 }

@@ -656,6 +656,29 @@ describe("long texts read in place", () => {
 
 // Peek on hover, expand on click. An inline auto-expand shifts the layout
 // out from under the cursor; a fixed popover anchored to the row does not.
+describe("reasoning the provider sealed", () => {
+  const convoOf = (content: any[]) => {
+    const page = bootSnapshotPage(renderSnapshot([msgPair("p1", {
+      reqBody: { messages: [{ role: "user", content: "run it" }] },
+      resBody: { content, stop_reason: "end_turn" },
+    })]));
+    page.goto("#/session");
+    expect(page.errors).toEqual([]);
+    return page.els["convo"].innerHTML as string;
+  };
+  const sealed = { type: "redacted_thinking", data: "x" };
+
+  test("takes no line beside words or work, and is said when there is nothing else", () => {
+    expect(convoOf([sealed, { type: "text", text: "All done." }])).not.toContain("redacted thinking");
+    expect(convoOf([{ type: "thinking", thinking: "(encrypted reasoning)" }, { type: "text", text: "All done." }])).not.toContain("encrypted reasoning");
+    expect(convoOf([sealed])).toContain("redacted thinking");
+  });
+
+  test("readable thinking keeps its line", () => {
+    expect(convoOf([{ type: "thinking", thinking: "weigh the options" }, { type: "text", text: "All done." }])).toContain("weigh the options");
+  });
+});
+
 describe("the peek on a collapsed tool row", () => {
   test("conversation tool folds are peekable and drop the duplicate hint tip", () => {
     const p = msgPair("p1", {

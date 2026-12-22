@@ -485,11 +485,10 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
   for (const w of result.warnings) log(`warning: ${w}`, C.yellow);
 
   const traceName = (result.sources[0] || target).replace(/\.jsonl(\.zst|\.gz)?$/, "");
-  // The header shows <project>/<trace-file>: the project is the traced
-  // repo — the cwd (whose store dir this is), a legacy ./.cctrace's parent,
-  // or the marker of an explicit --dir. projectPath must be that repo root
+  // The header names the traced repo: the marker of the store dir the trace
+  // sits in, else the cwd, a legacy ./.cctrace's parent, or an explicit --dir. projectPath must be that repo root
   // too — the UI relativizes tool-call file paths against it (wsRoot).
-  const projectRoot = viewProjectRoot(dirs);
+  const projectRoot = tracedProjectRoot(result.sourcePaths, dirs);
   const viewProject = basename(projectRoot);
   const viewTrace = basename(result.sources[0] || target);
   const viewTracePath = result.sourcePaths[0] || join(logDir, viewTrace);
@@ -1021,7 +1020,7 @@ async function runExport(args: string[]) {
     const wire = wireTables();
     const sid = mainSessionId(result.pairs, wire);
     const client = (result.pairs.find((p) => p.client) || {}).client;
-    const md = renderTranscript(result.pairs, wire, { project: basename(viewProjectRoot(dirs)), client, sid });
+    const md = renderTranscript(result.pairs, wire, { project: basename(tracedProjectRoot(result.sourcePaths, dirs)), client, sid });
     await emit(md.endsWith("\n") ? md : md + "\n");
   }
   if (outPath) log(`Exported ${result.pairs.length} pairs from ${result.sources.join(", ")} → ${outPath}`, C.green);
@@ -1430,6 +1429,13 @@ function viewProjectRoot(dirs: TraceDirs): string {
   const d = dirs.writeDir;
   if (resolve(d) === projectTraceDir(DATA_DIR, process.cwd())) return process.cwd();
   return projectPathOf(d) ?? (basename(d) === LEGACY_DIRNAME ? dirname(d) : d);
+}
+
+/** The project a loaded trace was recorded in. A trace opened by path can
+ * belong to any project, so its own store dir's marker comes before the cwd. */
+function tracedProjectRoot(sourcePaths: string[], dirs: TraceDirs): string {
+  const own = sourcePaths[0] ? projectPathOf(dirname(sourcePaths[0])) : null;
+  return own ?? viewProjectRoot(dirs);
 }
 
 /** Progress line for a big archive step — silent for small files. */

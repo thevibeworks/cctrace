@@ -4,6 +4,7 @@ import { renderSnapshot, verifySnapshot, type PageMeta } from "./ui";
 import { readTracePairs, traceLines, listTraceEntries, TAIL_BYTES, type TraceParseStats, type TraceDirArg, type ReadTraceResult } from "./history";
 import { createFold, type FoldResult } from "./fold";
 import { categorizeUrl } from "./categorize";
+import { projectPathOf } from "./store";
 import { titleFor, mainSessionId } from "./title";
 import { CCTRACE_VERSION } from "./version";
 import { sliceWindow, pairEndMs } from "./replay";
@@ -527,7 +528,8 @@ export async function writeView(target: string, logDir: TraceDirArg, meta: PageM
   // legacy ./.cctrace; the trace's project-relative path for the title's
   // click-to-copy — absolute when it lives outside the project (the store).
   const viewDir = resolve(primaryDir(logDir));
-  const projectRoot = opts.projectPath ?? (basename(viewDir) === ".cctrace" ? dirname(viewDir) : viewDir);
+  const own = result.sourcePaths[0] ? projectPathOf(dirname(result.sourcePaths[0])) : null;
+  const projectRoot = own ?? opts.projectPath ?? (basename(viewDir) === ".cctrace" ? dirname(viewDir) : viewDir);
   const rel = relative(projectRoot, join(viewDir, traceFile));
   const { traceBytes, traceDiskBytes } = traceSizes(result);
   const html = renderSnapshot(result.pairs, {

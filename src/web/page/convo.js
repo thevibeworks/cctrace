@@ -277,8 +277,11 @@ function renderSessionTurn(t, turn, vi, a, opts) {
   // Group the plain calls that sit next to each other; the last line of the
   // step carries its numbers.
   const units = [];
-  for (const b of turn.blocks || []) {
-    if (!b) continue;
+  // Reasoning the provider sealed has no words to read. It is said only when
+  // the step has nothing else; the request beside the text still shows it.
+  const sealed = b => b.type === 'redacted_thinking' || (b.type === 'thinking' && b.thinking === '(encrypted reasoning)');
+  const blocks = (turn.blocks || []).filter(Boolean), open = blocks.filter(b => !sealed(b));
+  for (const b of open.length ? open : blocks) {
     const call = b.type === 'tool_use' || b.type === 'server_tool_use';
     const last = units[units.length - 1];
     if (call && !isNotable(b) && last && last.kind === 'work') { last.list.push(b); continue; }

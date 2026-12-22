@@ -32,8 +32,8 @@ linked per-step decomposition (dsh's "browser"; ours is the context graph
 — see below). The sibling borrow is dsh's **Trajectory** tab, which reads
 an agent's path as a shape. That shipped as its own tab in 0.44 and was
 wrong: it is a READING of a thread, not a second thread. It is now the
-stream deck of this page (§The record stream), and the shape also rides
-the sessions rail as a gutter (§The trajectory gutter).
+stream deck of this page (§The record stream). For a while the shape also
+rode the session outline as a gutter (§The trajectory gutter).
 The third upstream is **Chrome DevTools' Performance panel** — for the
 shell, not the pixels: an overview strip that never scrolls, a brushed
 range that scopes everything below it, wheel-zoom around the cursor, and
@@ -439,8 +439,8 @@ The whole balance, repainted on every scrub (`ctxRepaintMargin` swaps
   selection whichever side the click came from. From the stream or the
   events deck, clicking a ledger line brings the window deck with it:
   it is a control on the graph, and the margin is beside every deck.
-- **this step** — clock, output, cache share, and both ways out (`turn NN
-  · step N →` into the sessions rail, `wire →` to the captured pair).
+- **this step** — clock, output, cache share, and both ways out (`Read 3.4`
+  into the conversation, `Open request` to the captured pair).
 - **heaviest tool schemas** — the standing cost, top 5 of N.
 - **where the money went** — the thread's bill by component and by
   model, and the legend for the overview's cost track; the bumps line
@@ -543,7 +543,7 @@ carries a dead tab:
 | content | what it is — the block(s) rendered with the requests detail's own renderers (a tool call fused with its result, the system blocks, a text/thinking block; a group's heaviest items as folds; a container's children ranked). The picked leaf's or record's own fold OPENS — the reader picked it to read it; a group's fifteen folds stay closed | always |
 | schema | the tool's declaration in the request that carried this call: description, input schema, and its standing cost — `≈N tokens in every request that carries it · #k of M tools by weight` (`ctxEnvelope` ranking). Not declared there = a server-side tool or a deferred schema, said so | a tool record / a `tool_use` item, carrying request loaded |
 | origin | the step it entered the window with (a pinnable chip), and the CARRY: `carried by N requests` and `≈tokens × N re-sent`. For an icicle item the count is exact — it is in the pinned step's window (content-verified), so it rode every request from its origin through the pin. For a stream record it runs forward to the next compaction/rewind boundary and says so: the window was rewritten there, and whether the record survived is that step's own reading. A reply and its calls are a step's OUTPUT: they enter with the next request, and the facet names the step that produced them too | a record with a turn, a leaf with a resolved origin |
-| wire | the carrying request in brief — the request row's figures without leaving the page: address and clock, model, status and stop reason (a failure in red with its error), duration and ttft, prompt by cache read / write / input with the cache share, output (and thinking), the step's ≈cost (the split on hover), and both ways out (`turn NN · step N →` into the rail, `wire →` to the pair) | a pick with a loaded carrying pair |
+| wire | the carrying request in brief — the request row's figures without leaving the page: address and clock, model, status and stop reason (a failure in red with its error), duration and ttft, prompt by cache read / write / input with the cache share, output (and thinking), the step's ≈cost (the split on hover), and both ways out (`Read 3.4` into the conversation, `Open request` to the pair) | a pick with a loaded carrying pair |
 
 The facet is a preference: it holds across picks (walking tool records
 with `schema` up stays on schema) and falls back to content when the new
@@ -729,27 +729,14 @@ arrive under it), the granularity, the pin, the filters and the fold
 state. Works identically in snapshots and `cctrace view` pages (pure
 client-side).
 
-## The trajectory gutter (the same shape, on the sessions rail)
+## The trajectory gutter (removed)
 
-The sessions rail is already a reading of the agent's path: its turn is
-the working-loop unit and its rows already carry compaction breaks,
-superseded exchanges and failed runs. What it lacked was MAGNITUDE, so it
-gets a gutter (`.tctx` in ui.ts, built in `epochTurnList`):
+The session outline carried a 30px track per step: how full the window was,
+split into cached and fresh. It went with the web rewrite. The outline says
+WHICH step, in words, and the same shape stands in this page's overview at
+a size that can be read. An outline row's hover still names the figures.
 
-- one 30px track per wire step, filled to how full the window was;
-- the fill SPLIT: the prefix read from cache (green) vs what was billed
-  fresh (amber). Stacked down the rail that column is the trajectory —
-  context climbs, a ✂ row drops it, the step after a boundary is
-  all-amber (cold), then green again;
-- non-wire rows (the human's prompts, superseded/failed runs) get an
-  invisible spacer, so the column holds and the rail's rhythm doesn't
-  break;
-- denominator: the model's window when models.dev knows it, else this
-  thread's own peak (same anchored-prompt > window guard as the view
-  above). The hover NAMES which — "context 212k · 61% of a 1m window" vs
-  "… of this thread's peak". Never a bar against an unstated scale.
-
-Every figure is provider-reported; nothing in the gutter is estimated.
+## Where the time goes
 
 dsh's Trajectory also reads the agent's path as TIME — three lanes (Input /
 Model / Tools). cctrace has that too, off its own attributed pairs

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.54.0
 
 - The web UI is rewritten. One 44px bar (`project / title`, Session / Context / Requests / Runs, totals, find, replay, one menu) replaces the left rail, and the runs page wears the same bar. Measured at 1440x900 on the demo trace: the first prompt starts at y=170 (was 425), the first answer at y=299 (was 655), the first request row at y=96 (was 141), and the conversation pane is 248px wider.
 - The page opens on the conversation when the trace has one. The request list has its own address, `#/requests`. Every old link keeps working.

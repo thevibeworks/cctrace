@@ -36,7 +36,8 @@ Key commands:
 - `cctrace clean|merge|compress|purge|compact` — log-dir housekeeping; dry-run
   by default, `--yes` applies, never deletes data not fully held elsewhere
   (purge default drop: telemetry,tokens,external; compact folds superseded
-  request bodies to stubs, -95%+ with an identical session view)
+  request bodies to stubs, -95%+ with an identical session view; few request
+  bodies stub on Claude Code 2.1.289+ traces, whose thread continues are deltas)
 - `cctrace ps` — live cctrace instances: URL, pids, client, project, session
 - `cctrace doctor [target] --json` — diagnose context composition, repeated
   reads, duplicate content, and unused tool schemas; no target inside a

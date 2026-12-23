@@ -6,12 +6,17 @@
 //
 // Prices are USD per million tokens, embedded so snapshots work offline.
 // Sources: platform.claude.com/docs/en/about-claude/pricing (2026-09-28),
-// cross-checked against models.dev (the live catalog, src/pricing-catalog.ts).
+// cross-checked against models.dev (the live catalog, src/pricing-catalog.ts);
+// Fable 5.2, Sonnet 5.5 cache reads and Haiku 5.5 from the Claude Code
+// changelog (2.1.321, 2.1.296, 2.1.293).
 // Cache rates follow Anthropic's multipliers: read = 0.1x input — 0.025x on
-// Claude Fable 5.1 / Mythos 5.1, 0.05x on Opus 5.5 — write = 1.25x (5m TTL)
-// or 2x (1h TTL).
+// Claude Fable 5.1 / Mythos 5.1 / Fable 5.2 / Mythos 5.2, 0.05x on Opus 5.5
+// and Sonnet 5.5 — write = 1.25x (5m TTL) or 2x (1h TTL).
 // Long context is standard-rate on Claude 4.6+ (a 900k request bills like a
-// 9k one), so no tier applies. Two modifiers ARE read off the wire (pairRates):
+// 9k one), with ONE exception: Haiku 5.5 prompts over 100K tokens (input +
+// cache read + cache write) bill at $0.50/$2.50, every cache rate scaling
+// with input. models.dev carries no tier field, so pairRates applies it from
+// its own table, catalog or not. Two modifiers are read off the wire too:
 // fast mode — the response's usage.speed says "fast" — doubles every rate on
 // Opus 5.5 / Opus 5 / Opus 4.8; US-only inference (request inference_geo: "us") is 1.1x
 // on every token class. Every figure shown in the UI is an estimate, not a
@@ -67,18 +72,22 @@ export function modelPricing(model: unknown, catalog?: any): any {
     .replace(/^(\d(?:-\d)?)-(opus|sonnet|haiku)/, "$2-$1"); // claude-3-opus -> opus-3
   let io: number[] | null = null;
   // Cache reads are 0.1x input everywhere except Fable 5.1 / Mythos 5.1
-  // (0.025x — $0.25 on $10 input; Fable 5 / Mythos 5 stay at $1) and
-  // Opus 5.5 (0.05x — $0.20 on $4 input).
+  // (0.025x — $0.25 on $10 input; Fable 5 / Mythos 5 stay at $1), Fable 5.2
+  // / Mythos 5.2 (0.025x — $0.20 on $8), Opus 5.5 (0.05x — $0.20 on $4) and
+  // Sonnet 5.5 (0.05x — $0.10 on $2).
   let readX = 0.1;
-  if (/fable|mythos/.test(m)) {
+  if (/(fable|mythos)-5-2(?!\d)/.test(m)) { io = [8, 40]; readX = 0.025; } // 5.2: cheaper than 5.1, not a family-wide cut
+  else if (/fable|mythos/.test(m)) {
     io = [10, 50];
     if (/(fable|mythos)-5-1(?!\d)/.test(m)) readX = 0.025;
   }
   else if (/^opus-(3|4|4-0|4-1)$/.test(m)) io = [15, 75]; // opus 3 / 4.0 / 4.1
   else if (/^opus-5-5(?!\d)/.test(m)) { io = [4, 20]; readX = 0.05; } // opus 5.5: cheaper than 5, not a family-wide cut
   else if (/opus/.test(m)) io = [5, 25]; // opus 4.5 through 5
+  else if (/^sonnet-5-5(?!\d)/.test(m)) { io = [2, 10]; readX = 0.05; } // sonnet 5.5: same sticker as 5, half the cache read
   else if (/^sonnet-5(?!\d)/.test(m)) io = [2, 10]; // sonnet 5: the launch price is the standard price
   else if (/sonnet/.test(m)) io = [3, 15];
+  else if (/^haiku-5-5(?!\d)/.test(m)) io = [0.1, 0.5]; // haiku 5.5; its >100K tier lives in pairRates
   else if (/haiku-3-5/.test(m)) io = [0.8, 4];
   else if (/haiku-3/.test(m)) io = [0.25, 1.25];
   else if (/haiku/.test(m)) io = [1, 5];
@@ -104,18 +113,28 @@ export function modelPricing(model: unknown, catalog?: any): any {
  *     and the cache multipliers stack on top, so every rate doubles;
  *   - US-only inference: the request's `inference_geo` is "us" — 1.1x on
  *     every token class (Claude 4.6+; earlier models reject the parameter,
- *     so a captured pair carrying it is a 4.6+ pair).
+ *     so a captured pair carrying it is a 4.6+ pair);
+ *   - Haiku 5.5's long-prompt tier: a prompt over 100K tokens (input + cache
+ *     read + cache write) replaces the base rates with $0.50/$2.50, cache
+ *     read $0.05, write $0.625 (5m) / $1 (1h). This is the table's own entry,
+ *     applied whether or not the catalog priced the model: models.dev has
+ *     no tier field, so a catalog rate would under-price these calls 5x.
  * `mods` names the modifiers applied, for the cost tooltip. Null when the
  * model has no price.
  */
 export function pairRates(m: any): any {
-  const p = modelPricing(m && m.model);
+  let p = modelPricing(m && m.model);
   if (!p) return null;
   let f = 1;
   const mods: string[] = [];
+  const prompt = (m.input || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0);
+  if (/haiku-5-5(?!\d)/.test(String(m.model).toLowerCase()) && prompt > 100000) {
+    p = { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.625, cacheWrite1h: 1 };
+    mods.push("prompt over 100K");
+  }
   if (m && m.fast) { f *= 2; mods.push("fast mode"); }
   if (m && m.geoUs) { f *= 1.1; mods.push("us inference"); }
-  if (f === 1) return p;
+  if (!mods.length) return p;
   return {
     input: p.input * f,
     output: p.output * f,
@@ -153,8 +172,8 @@ export function modelWindow(model: unknown, catalog?: any): number {
   }
   // Embedded fallback, the docs' rule (2026-09): Claude 4.6 and later ship
   // the full 1M window at standard rates — Opus 4.6/4.7/4.8/5/5.5, Sonnet
-  // 4.6/5, Fable and Mythos. Earlier tiers are 200k (Opus 4.5 and before,
-  // Sonnet 4.5 and before, every Haiku); the caller's context-1m header
+  // 4.6/5/5.5, Fable, Mythos and Haiku 5.5. Earlier tiers are 200k (Opus 4.5
+  // and before, Sonnet 4.5 and before, Haiku 4.5 and before); the caller's context-1m header
   // override covers Sonnet 4.5's beta. An unversioned family name is not
   // guessed at — 0 renders no %, never a wrong one.
   m = m
@@ -167,9 +186,9 @@ export function modelWindow(model: unknown, catalog?: any): number {
   if (/^(fable|mythos)/.test(m)) return 1000000;
   const v = m.match(/^(opus|sonnet|haiku)-(\d+)(?:-(\d+))?/);
   if (!v) return 0;
-  if (v[1] === "haiku") return 200000;
   const major = +v[2];
   const minor = v[3] != null ? +v[3] : 0;
+  if (v[1] === "haiku") return major > 5 || (major === 5 && minor >= 5) ? 1000000 : 200000; // haiku 5.5 ships 1M
   return major >= 5 || (major === 4 && minor >= 6) ? 1000000 : 200000;
 }
 

@@ -16,6 +16,11 @@ describe("categorizeUrl — real Claude Code endpoints", () => {
     ["https://api.anthropic.com/api/claude_code_penguin_mode", "bootstrap"],
     ["https://api.anthropic.com/api/event_logging/v2/batch", "telemetry"],
     ["https://api.anthropic.com/api/eval/sdk-abc", "telemetry"],
+    // Claude Code 2.1.3xx: the review quota is usage, the consent check is account state
+    ["https://api.anthropic.com/v1/ultrareview/quota", "usage"],
+    ["https://api.anthropic.com/v1/privacy-consents/check", "oauth"],
+    // purpose not confirmed on the wire: stays Other rather than guessed
+    ["https://api.anthropic.com/api/directory/server-urls", "other"],
     ["https://api.anthropic.com/v1/some_unknown_endpoint", "other"],
   ];
 

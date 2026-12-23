@@ -93,8 +93,8 @@ export function categorizeUrl(url: string, client?: string, wire?: any): string 
   // broad for foreign hosts (any URL containing "logging" or "cost" would
   // match), so everything else off-domain is honestly External.
   if (host && !host.endsWith("anthropic.com") && !host.endsWith("claude.ai") && !host.endsWith("claude.com")) return "external";
-  if (["usage", "credit", "prepaid", "overage", "spend", "cost"].some((s) => path.includes(s))) return "usage";
-  if (path.includes("oauth") || path.includes("account/settings") || path.includes("/roles") || path.includes("/profile")) return "oauth";
+  if (["usage", "credit", "prepaid", "overage", "spend", "cost", "quota"].some((s) => path.includes(s))) return "usage";
+  if (path.includes("oauth") || path.includes("account/settings") || path.includes("/roles") || path.includes("/profile") || path.includes("privacy-consents")) return "oauth";
   if (path.includes("mcp")) return "mcp";
   if (path.includes("claude_cli") || path.includes("claude_code") || path.includes("bootstrap") || path.includes("/v1/code/")) return "bootstrap";
   if (path.includes("event_logging") || path.includes("/eval") || path.includes("statsig") || path.includes("logging")) return "telemetry";

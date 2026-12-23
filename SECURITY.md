@@ -38,7 +38,12 @@ external bodies at 64KB).
   install. Keep `~/.local/share/cctrace/mitm/` private; `--print-ca` shows what
   you would be trusting elsewhere.
 - Capture-time masking of account/session/device ids is opt-in: `--redact-ids`
-  (or `CCTRACE_REDACT_IDS=1`). Credentials are always redacted.
+  (or `CCTRACE_REDACT_IDS=1`). It also masks what Claude Code sends under
+  `safeguards[].classifier_context` by allowlist: the version, platform,
+  permission mode and boolean flags stay; every other value (user identity,
+  home and working dirs, git state, trusted paths, settings roots, rules,
+  the auto-mode environment, and keys added later) is replaced whole.
+  Credentials are always redacted.
 
 ## Reporting a vulnerability
 

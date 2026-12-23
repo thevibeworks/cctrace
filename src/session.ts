@@ -1,5 +1,8 @@
 import { parseSse, assembleAssistant, extractCallInfo, shortModel, extractSessionId, fmtCompact } from "./summarize";
 import { pairCost } from "./pricing";
+// A cycle by design (context.ts reads session.ts's helpers): only function
+// declarations cross it, and the page inlines both files flat anyway.
+import { ctxEffectiveBody } from "./context";
 import {
   wireDialect,
   openaiInput,
@@ -13,12 +16,16 @@ import {
 
 // Reconstruct Claude Code conversations from captured /v1/messages wire pairs.
 //
-// Each API request carries the full conversation-so-far, so a session's last
-// request per thread (the "spine") contains the whole history; the streamed
-// response appended to it is the final assistant turn. Requests group into
-// threads by the signature of their FIRST message: the main chat, subagent
-// (Task) runs, and utility calls (quota probes, title generation) all have
-// distinct first turns.
+// Each API request's window is the full conversation-so-far, so a session's
+// last request per thread (the "spine") contains the whole history; the
+// streamed response appended to it is the final assistant turn. Before
+// Claude Code 2.1.289 the request body WAS that window. Since then most
+// requests are message-thread continues that carry only the new messages
+// and name the response they extend; their window is materialized from the
+// chain (context.ts ctxEffectiveBody). Requests group into threads by the
+// signature of their FIRST message (or their agent id, or the thread chain
+// they continue): the main chat, subagent (Task) runs, and utility calls
+// (quota probes, title generation) all have distinct first turns.
 //
 // Like categorize.ts/summarize.ts, every exported function is inlined into
 // the web UI via toString() — keep them self-contained (cross-calls only to
@@ -136,6 +143,68 @@ export function responseBlocks(pair: any): any[] {
 }
 
 /**
+ * The provider's id for a pair's response message ("msg_..."): the JSON
+ * body's `id`, or the streamed `message_start.message.id`. Message threads
+ * (Claude Code >= 2.1.289, beta message-threads-2026-08-12) chain requests
+ * through it: a `continue` request names the response it extends in
+ * `thread.previous_message_id`. Only the first SSE events are read (the id
+ * rides the first one). Memoized on the pair, non-enumerable so it never
+ * reaches a serialized page. "" when the pair has no such response.
+ */
+export function responseMessageId(pair: any): string {
+  if (!pair || !pair.response) return "";
+  if (typeof pair._rid === "string") return pair._rid;
+  const r = pair.response;
+  let id = "";
+  if (r.body && typeof r.body === "object" && typeof r.body.id === "string") id = r.body.id;
+  else if (typeof r.bodyRaw === "string") {
+    const lines = r.bodyRaw.slice(0, 16384).split("\n");
+    for (let i = 0, seen = 0; i < lines.length && seen < 4; i++) {
+      const t = lines[i].trim();
+      if (t.lastIndexOf("data:", 0) !== 0) continue;
+      seen++;
+      let ev: any = null;
+      try { ev = JSON.parse(t.slice(5)); } catch { continue; }
+      if (ev && ev.type === "message_start") {
+        id = (ev.message && typeof ev.message.id === "string" && ev.message.id) || "";
+        break;
+      }
+    }
+  }
+  try { Object.defineProperty(pair, "_rid", { value: id, writable: true, configurable: true }); } catch { /* frozen pair: no memo */ }
+  return id;
+}
+
+/**
+ * The response id a message-thread `continue` request extends
+ * (`body.thread.previous_message_id`), or "" for every other request —
+ * a `create`, a pre-thread full-history request, a non-model pair. Folded
+ * stubs keep `thread`, so a folded continue still names its predecessor.
+ */
+export function threadPrevId(pair: any): string {
+  const b = pair && pair.request && pair.request.body;
+  const th = b && b.thread;
+  return th && th.type === "continue" && typeof th.previous_message_id === "string" ? th.previous_message_id : "";
+}
+
+/**
+ * A resolver over one pair set: pair id -> pair, and response message id ->
+ * pair (responseMessageId), so `pairOf(thread.previous_message_id)` finds
+ * the request a continue extends. The shape every `pairOf` argument in
+ * context.ts takes; the page builds the same map incrementally.
+ */
+export function pairIndex(pairs: any[]): any {
+  const m: Record<string, any> = {};
+  for (const p of pairs || []) {
+    if (!p || !p.id) continue;
+    m[p.id] = p;
+    const rid = responseMessageId(p);
+    if (rid) m[rid] = p;
+  }
+  return (id: any) => (id && m[id]) || null;
+}
+
+/**
  * Group model-call pairs into conversation threads and reconstruct each
  * thread's turns from its spine request + streamed response. Handles both
  * wire dialects: Anthropic /v1/messages and OpenAI Responses (codex, grok) —
@@ -150,30 +219,86 @@ export function responseBlocks(pair: any): any[] {
 export function buildSession(pairs: any[], wire?: any): any {
   const threads: any[] = [];
   const byKey: Record<string, any> = {};
+  // Message threads (Claude Code >= 2.1.289, beta message-threads-2026-08-12):
+  // a `continue` request carries only the messages new since the response
+  // it extends (thread.previous_message_id); the provider holds the rest.
+  // So a continue joins its predecessor's thread, its history length is
+  // chain arithmetic (the predecessor's + its reply + its own messages),
+  // and its window is read through ctxEffectiveBody, which materializes the
+  // chain. pairOf resolves pair ids AND response ids over THIS pair set: a
+  // predecessor that is not here leaves the continue unresolved (-1).
+  const pairOf = pairIndex(pairs);
+  const chainLen: Record<string, number> = {};
+  const threadLen = (p: any): number => {
+    const known = chainLen[p.id];
+    if (known !== undefined) return known;
+    const walk: any[] = [];
+    const seen: Record<string, number> = {};
+    let cur = p;
+    let base = -1;
+    for (;;) {
+      const at = chainLen[cur.id];
+      if (at !== undefined) { base = at; break; }
+      const prevId = threadPrevId(cur);
+      if (!prevId) { base = histLen(cur, "anthropic"); break; }
+      if (seen[cur.id]) break;
+      seen[cur.id] = 1;
+      walk.push(cur);
+      const prev = pairOf(prevId);
+      if (!prev || !prev.request) break;
+      cur = prev;
+    }
+    for (let i = walk.length - 1; i >= 0; i--) {
+      const b = walk[i].request.body || {};
+      // A folded continue's stub kept its delta length as historyLen.
+      const delta = b._cctrace_stub ? (typeof b.historyLen === "number" ? b.historyLen : 0)
+        : Array.isArray(b.messages) ? b.messages.length : 0;
+      base = base < 0 ? -1 : base + 1 + delta;
+      chainLen[walk[i].id] = base;
+    }
+    const len = chainLen[p.id];
+    return len !== undefined ? len : -1;
+  };
   // History length in normalized turns — the attribution index. Anthropic
   // messages map 1:1; OpenAI input[] folds (reasoning/tool items join turns).
   // Stubs (`cctrace compact` folded the superseded request body) remember
-  // theirs in historyLen, so attribution survives compaction.
-  const histLen = (p: any, dialect: string) => {
+  // theirs in historyLen, so attribution survives compaction. -1 = a
+  // continue whose chain is not on this page.
+  const histLen = (p: any, dialect: string): number => {
+    if (threadPrevId(p)) return threadLen(p);
     const b = p.request.body || {};
     if (b._cctrace_stub) return typeof b.historyLen === "number" ? b.historyLen : 0;
     return dialect === "openai" ? normalizeOpenaiTurns(openaiInput(b)).length : (b.messages || []).length;
   };
+  // The window a request carried: its own body, or a continue's
+  // materialized chain (null when the chain is not on this page).
+  const windowOf = (p: any): any => (threadPrevId(p) ? ctxEffectiveBody(p, pairOf).body : p.request.body || {});
+  const hdr = (p: any, name: string): string => String(((p && p.request && p.request.headers) || {})[name] || "");
 
+  // Pass 1: every request's key. A message-thread continue inherits its
+  // predecessor's (pass 2) — merged traces are not guaranteed wire order.
+  const items: any[] = [];
+  const keyOf: Record<string, string> = {};
   for (const p of pairs || []) {
     if (!p || !p.request) continue;
     const dialect = wireDialect(p);
     const req = p.request.body || {};
     const stub = !!req._cctrace_stub && (req.kind === "superseded" || req.kind === "budgeted") && req.historyLen > 0;
     let key = "";
+    let cont = false;
     if (dialect === "anthropic") {
-      if (!stub && (!Array.isArray(req.messages) || !req.messages.length)) continue;
       // cc >= ~2.1.2xx stamps every sidechain request with a stable per-run
-      // agent id — exact, collision-proof grouping. Older versions fall back
-      // to the first-user-text signature (a stub carries its firstUserText,
-      // pre-extracted, so it keys identically to the request it replaced).
-      const agentId = (p.request.headers || {})["x-claude-code-agent-id"] || "";
+      // agent id — exact, collision-proof grouping, thread or not. Older
+      // versions fall back to the first-user-text signature (a stub carries
+      // its firstUserText, pre-extracted, so it keys identically to the
+      // request it replaced). A continue's first message is a delta — never
+      // a signature.
+      const agentId = hdr(p, "x-claude-code-agent-id");
+      const linked = !!threadPrevId(p);
+      cont = !agentId && linked;
+      if (!linked && !stub && (!Array.isArray(req.messages) || !req.messages.length)) continue;
       key = agentId ? "agent:" + agentId
+        : cont ? ""
         : stub ? threadSig({ content: req.firstUserText || "" })
         : threadSig(req.messages[0]);
     } else if (dialect === "openai") {
@@ -194,10 +319,88 @@ export function buildSession(pairs: any[], wire?: any): any {
     // sessions whose first message is identical (e.g. after /clear) must
     // never merge into one thread. "" = no session id — an honest bucket.
     const sid = extractSessionId(p, wire) || "";
-    key = sid + "|" + key;
+    if (!cont) keyOf[p.id] = sid + "|" + key;
+    items.push({ p, dialect, sid, cont });
+  }
+
+  // Pass 2: a continue takes the key of the request it extends — walked
+  // back until a keyed request. A chain whose root is not on this page is
+  // UNRESOLVED: it never opens a thread of its own while its session has a
+  // conversation to hold it (pass 3).
+  const pending: Record<string, any> = {};
+  for (let at = 0; at < items.length; at++) {
+    const it = items[at];
+    if (!it.cont || keyOf[it.p.id]) continue;
+    const walk: any[] = [];
+    const seen: Record<string, number> = {};
+    let cur = it.p;
+    let key = "";
+    let missing = "";
+    for (;;) {
+      const known = keyOf[cur.id];
+      if (known) { key = known; break; }
+      const prevId = threadPrevId(cur);
+      if (!prevId || seen[cur.id]) { missing = cur.id; break; }
+      seen[cur.id] = 1;
+      walk.push(cur);
+      const prev = pairOf(prevId);
+      if (!prev || !prev.request) { missing = prevId; break; }
+      cur = prev;
+    }
+    if (!key) {
+      key = "?" + it.sid + "|" + hdr(it.p, "x-claude-code-request-class") + "|" + missing;
+      if (!pending[key]) pending[key] = { sid: it.sid, cls: hdr(it.p, "x-claude-code-request-class"), at, missing };
+    }
+    for (const w of walk) keyOf[w.id] = key;
+  }
+  // Pass 3: an unresolved chain joins its session's conversation of the
+  // same request class — the nearest one before it, else the nearest after
+  // (a trace that opens mid-thread, then replays). Only when the session
+  // has none does it stand alone, as ONE thread named for the missing link.
+  for (const pk in pending) {
+    const g = pending[pk];
+    let target = "";
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const k = keyOf[it.p.id];
+      if (!k || k.charAt(0) === "?" || it.sid !== g.sid || !it.p.request.body || !it.p.request.body.thread) continue;
+      if (hdr(it.p, "x-claude-code-agent-id") || hdr(it.p, "x-claude-code-request-class") !== g.cls) continue;
+      if (i < g.at || !target) target = k;
+      if (i > g.at) break;
+    }
+    if (!target) target = g.sid + "|thread:" + g.missing;
+    for (const it of items) if (keyOf[it.p.id] === pk) keyOf[it.p.id] = target;
+  }
+  // Pass 4: side queries. While a conversation is a message thread, its
+  // non-thread full-history requests are not its steps — the summary
+  // extractor re-sends the history with its own ask. The request-class
+  // headers say so first (auxiliary / summary-extraction); with no hint
+  // headers, the structure does (a non-thread request into an open thread).
+  // They split into their own utility thread. Pre-thread traces never open
+  // a thread, so their grouping is untouched.
+  const chainOpen: Record<string, number> = {};
+  const threadSessions: Record<string, number> = {};
+  for (const it of items) {
+    const k = keyOf[it.p.id];
+    if (it.dialect !== "anthropic" || !k) continue;
+    const body = it.p.request.body || {};
+    if (body.thread) { chainOpen[k] = 1; threadSessions[it.sid] = 1; continue; }
+    if (!chainOpen[k]) continue;
+    const cls = hdr(it.p, "x-claude-code-request-class");
+    const cls1p = hdr(it.p, "x-claude-1p-request-class");
+    const noHints = !cls && !cls1p;
+    if (cls !== "auxiliary" && cls1p !== "summary-extraction" && !noHints) continue;
+    it.aux = cls1p === "summary-extraction" ? "summary extraction" : "side query";
+    keyOf[it.p.id] = k + "|" + it.aux;
+  }
+
+  for (const it of items) {
+    const p = it.p;
+    const key = keyOf[p.id] || "";
     let t = byKey[key];
     if (!t) {
-      t = { key, kind: "chat", label: "", model: "", dialect, sessionId: sid, reqs: [] };
+      t = { key, kind: "chat", label: "", model: "", dialect: it.dialect, sessionId: it.sid, reqs: [] };
+      if (it.aux) t.aux = it.aux;
       byKey[key] = t;
       threads.push(t);
     }
@@ -205,6 +408,7 @@ export function buildSession(pairs: any[], wire?: any): any {
     // t.model is finalized per-thread below (primary = most output tokens);
     // this is just a seed so threads whose every request errors still name
     // the model they asked for.
+    const req = p.request.body || {};
     if (req.model && !t.model) t.model = req.model;
   }
 
@@ -275,7 +479,7 @@ export function buildSession(pairs: any[], wire?: any): any {
     return sysText.indexOf("cc_is_subagent=true") !== -1 || /You are (a Claude agent|an agent for Claude Code)/.test(sysText);
   };
   for (const t of threads) {
-    if ((t as any)._merged) continue;
+    if ((t as any)._merged || t.aux) continue;
     const pre = contOf(t);
     // openai threads reunify on the summary marker only (see contOf); the
     // structural path below stays anthropic-only until more shapes exist.
@@ -285,7 +489,7 @@ export function buildSession(pairs: any[], wire?: any): any {
     let parent = null;
     let best = -1;
     for (const p of threads) {
-      if (p === t || (p as any)._merged || p.sessionId !== t.sessionId || p.dialect !== t.dialect) continue;
+      if (p === t || (p as any)._merged || p.aux || p.sessionId !== t.sessionId || p.dialect !== t.dialect) continue;
       if ((p.reqs[0].request.timestamp || 0) >= t0 || contOf(p)) continue;
       let maxH = 0;
       for (const r of p.reqs) maxH = Math.max(maxH, histLen(r, p.dialect));
@@ -325,17 +529,27 @@ export function buildSession(pairs: any[], wire?: any): any {
     // Spine: the request carrying the longest history (ties -> latest).
     // Stubbed requests can't rebuild turns, so they never anchor the spine
     // (compact keeps each epoch's longest request full for exactly this).
+    // A message-thread continue competes with its CHAIN length and reads
+    // its materialized window — never its delta; one whose chain is not on
+    // this page cannot anchor.
+    const lens: number[] = t.reqs.map((r: any) => histLen(r, t.dialect));
+    const cands: number[] = [];
+    for (let i = 0; i < t.reqs.length; i++) {
+      if ((t.reqs[i].request.body || {})._cctrace_stub) continue;
+      if (lens[i]! >= 0) cands.push(i);
+    }
+    cands.sort((a, b) => lens[b]! - lens[a]! || b - a);
     let spine = t.reqs[0];
     let spineLen = -1;
-    for (const p of t.reqs) {
-      if ((p.request.body || {})._cctrace_stub) continue;
-      const len = histLen(p, t.dialect);
-      if (len >= spineLen) {
-        spine = p;
-        spineLen = len;
-      }
+    let sreq: any = threadPrevId(spine) ? {} : spine.request.body || {};
+    for (const i of cands) {
+      const w = windowOf(t.reqs[i]);
+      if (!w) continue;
+      spine = t.reqs[i];
+      spineLen = lens[i]!;
+      sreq = w;
+      break;
     }
-    const sreq = spine.request.body || {};
     if (t.dialect === "openai") {
       const sinput = openaiInput(sreq);
       t.system = openaiSystemText(sinput) || null;
@@ -363,11 +577,13 @@ export function buildSession(pairs: any[], wire?: any): any {
     // anchor = no merge (a /rewind branch keeps its superseded class).
     const spineIdx = t.reqs.indexOf(spine);
     let lastReq = null;
+    let lb: any = null;
     for (let i = t.reqs.length - 1; i > spineIdx; i--) {
-      if (!(t.reqs[i].request.body || {})._cctrace_stub) { lastReq = t.reqs[i]; break; }
+      if ((t.reqs[i].request.body || {})._cctrace_stub) continue;
+      lb = windowOf(t.reqs[i]);
+      if (lb) { lastReq = t.reqs[i]; break; }
     }
     if (lastReq) {
-      const lb = lastReq.request.body || {};
       const lastHist = t.dialect === "openai"
         ? normalizeOpenaiTurns(openaiInput(lb))
         : normalizeTurns(lb.messages || []);
@@ -449,6 +665,7 @@ export function buildSession(pairs: any[], wire?: any): any {
           const r = t.reqs[i];
           if ((r.request.body || {})._cctrace_stub) continue;
           const len = histLen(r, t.dialect);
+          if (len < 0) continue;
           if (len <= lastHist.length && (anchor >= 0 || len < spineLen - 9 || contTail)) { firstPost = r; break; }
         }
         t.compactions.push({
@@ -480,6 +697,7 @@ export function buildSession(pairs: any[], wire?: any): any {
     let lastCompactIdx = -1;
     for (let i = 0; i < t.reqs.length; i++) {
       const len = histLen(t.reqs[i], t.dialect);
+      if (len < 0) continue;
       if (maxLen - len >= 10) lastCompactIdx = i;
       if (len > maxLen) maxLen = len;
     }
@@ -488,16 +706,19 @@ export function buildSession(pairs: any[], wire?: any): any {
     t.rewound = [];
     t.unattributed = [];
     t.failed = [];
+    let knownAt = 0;
     for (let reqIdx = 0; reqIdx < t.reqs.length; reqIdx++) {
       const p = t.reqs[reqIdx];
       const idx = histLen(p, t.dialect);
+      if (idx >= 0) knownAt = idx;
       // Transport/HTTP failures produced no reply and therefore no turn.
       // Collect them WITH their timeline position (idx = where the reply
       // would have landed) so the outline can show them as collapsed error
       // runs in order — a 429 retry storm used to claim the successful
       // retry's turn at strength 1 and dump 80+ orphan rows at the tail.
+      // An unresolved continue's position is unknown: the last known one.
       if (!p.response || p.response.status >= 400) {
-        t.failed.push({ pairId: p.id, at: idx, status: p.response ? p.response.status : 0 });
+        t.failed.push({ pairId: p.id, at: idx >= 0 ? idx : knownAt, status: p.response ? p.response.status : 0 });
         continue;
       }
       const landing = t.turns[idx];
@@ -536,13 +757,17 @@ export function buildSession(pairs: any[], wire?: any): any {
         if ((claimed[found] || 0) < 2 || !t.turns[found].pairId) attach(found, 2);
         continue;
       }
+      // A side-query thread (pass 4) is one-shot calls, not one
+      // conversation: a reply that is not the spine's never belonged to
+      // it, so it is neither superseded nor unplaced.
+      if (t.aux) continue;
       // The reply exists on the wire but nowhere in the spine's history: the
       // exchange was erased. Prefix-divergence decides the class — if the
       // pair's final history turn differs from the spine's packing at that
       // index, /rewind rewrote history (keep + mark, never lose); otherwise
       // we just can't place it.
       let cls = "unattributed";
-      const body = p.request.body || {};
+      const body = t.dialect === "openai" ? p.request.body || {} : windowOf(p) || {};
       const hist = t.dialect === "openai"
         ? normalizeOpenaiTurns(openaiInput(body))
         : (Array.isArray(body.messages) ? normalizeTurns(body.messages) : []);
@@ -638,12 +863,24 @@ export function buildSession(pairs: any[], wire?: any): any {
       const sys = sreq.system;
       if (typeof sys === "string") sysText = sys;
       else if (Array.isArray(sys)) sysText = sys.map((b: any) => (b && b.text) || "").join("\n");
-      if (sreq.max_tokens === 1) {
+      // Claude Code names its own side calls (x-claude-code-request-class):
+      // in a message-thread session, a thread made only of "auxiliary"
+      // requests is harness work, and so is a side query split off a
+      // thread (pass 4 above). Pre-thread sessions keep their grouping.
+      const auxOnly = !!threadSessions[t.sessionId] && !hdr(spine, "x-claude-code-agent-id") &&
+        t.reqs.every((r: any) => hdr(r, "x-claude-code-request-class") === "auxiliary");
+      if (t.aux) {
+        t.kind = "utility";
+        t.label = t.aux;
+      } else if (sreq.max_tokens === 1) {
         t.kind = "utility";
         t.label = "quota probe";
-      } else if (!t.tools.length && t.turns.length <= 2 && /concise[^.]*title/i.test(sysText)) {
+      } else if (!t.tools.length && t.turns.length <= 2 && /concise[^.]*title|naming a coding session/i.test(sysText)) {
         t.kind = "utility";
         t.label = "title generation";
+      } else if (auxOnly) {
+        t.kind = "utility";
+        t.label = hdr(spine, "x-claude-1p-request-class") === "summary-extraction" ? "summary extraction" : "side query";
       } else if (
         // Sidechain markers: the agent-id header (cc >= ~2.1.2xx) or the
         // billing block's cc_is_subagent flag. A sidechain must never compete
@@ -717,6 +954,57 @@ export function buildSession(pairs: any[], wire?: any): any {
     }
   }
 
+  // Workflow subagents. The Workflow tool takes a script, not a prompt, so
+  // there is no dispatch text to match — and none is inferred. A
+  // workflow-subagent thread (x-claude-code-agent-type / request class
+  // "workflow") attaches to a Workflow call only when exactly ONE such call
+  // in its session is open across the thread's first request: emitted
+  // before it, and not yet reported finished. Workflow launches in the
+  // background (its tool_result arrives at once and closes nothing); the
+  // harness reports the end as a <task-notification> naming the call's
+  // tool_use id. Zero or several open = unlinked, labeled from the header.
+  const isWorkflowAgent = (t: any) => t.kind === "agent" && !t.agentOf && t.reqs.length > 0 &&
+    (hdr(t.reqs[0], "x-claude-code-agent-type") === "workflow-subagent" || hdr(t.reqs[0], "x-claude-code-request-class") === "workflow");
+  if (threads.some(isWorkflowAgent)) {
+    const calls: any[] = [];
+    for (const t of threads) {
+      if (t.kind === "utility") continue;
+      for (const turn of t.turns) {
+        if (turn.role !== "assistant") continue;
+        for (const b of turn.blocks || []) {
+          if (!b || b.type !== "tool_use" || b.name !== "Workflow" || !b.id) continue;
+          // An unattributed call has no emit time: open from the start (it
+          // can only make a bracket ambiguous, never claim one).
+          const from = turn.pairId ? pairOf(turn.pairId) : null;
+          calls.push({ t, id: b.id, at: from ? from.request.timestamp || 0 : -Infinity, end: Infinity });
+        }
+      }
+    }
+    const carries = (m: any, s: string) => {
+      const c = m && m.content;
+      if (typeof c === "string") return c.indexOf(s) !== -1;
+      if (!Array.isArray(c)) return false;
+      for (const b of c) if (b && typeof b.text === "string" && b.text.indexOf(s) !== -1) return true;
+      return false;
+    };
+    for (const c of calls) {
+      const tag = "<tool-use-id>" + c.id + "</tool-use-id>";
+      for (const r of c.t.reqs) {
+        const ts = r.request.timestamp || 0;
+        const msgs = (r.request.body || {}).messages;
+        if (ts <= c.at || ts >= c.end || !Array.isArray(msgs)) continue;
+        for (const m of msgs) if (carries(m, tag) && carries(m, "<task-notification>")) { c.end = ts; break; }
+      }
+    }
+    for (const t of threads) {
+      if (!isWorkflowAgent(t)) continue;
+      const t0 = t.reqs[0].request.timestamp || 0;
+      const open = calls.filter((c: any) => c.t !== t && c.t.sessionId === t.sessionId && c.at <= t0 && t0 < c.end);
+      if (open.length !== 1) continue;
+      t.agentOf = { thread: open[0].t.key, toolUseId: open[0].id, agentType: hdr(t.reqs[0], "x-claude-code-agent-type") || "workflow", description: "" };
+    }
+  }
+
   // Resolve the legacy sidechain hints no dispatch claimed. A real sidechain
   // is a BRANCH of a conversation, so it never outweighs the conversation it
   // branched from: a hint that stays smaller than the trace's chat threads is
@@ -743,8 +1031,12 @@ export function buildSession(pairs: any[], wire?: any): any {
       // several via /model); it renders as its own chip in the UI.
       const n = t.turns.filter((x: any) => !x.toolResultsOnly).length;
       t.label = n + " turn" + (n === 1 ? "" : "s");
+      // An agent no dispatch described still names its type on the wire.
+      const type = t.kind === "agent" && t.reqs.length ? hdr(t.reqs[0], "x-claude-code-agent-type") : "";
+      if (type) t.label = "[" + type + "] " + t.label;
     }
     delete t.reqs;
+    delete t.aux;
   }
 
   return { threads };
@@ -768,7 +1060,7 @@ export function turnSnippet(blocks: any[]): string {
     // between) the human's prompts: AGENTS.md digest, environment context,
     // mode banners. Same wrapper list as openaiFirstUserText plus the
     // developer-side banners that arrive mid-session as harness turns.
-    if (/^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<collaboration_mode>|<plugins_instructions>|<multi_agent_mode>)/.test(s)) continue;
+    if (/^(# AGENTS\.md instructions|<environment_context>|<user_instructions>|<permissions instructions>|<collaboration_mode>|<plugins_instructions>|<multi_agent_mode>|<current_time_reminder>|<command_sessions>|<tools>|<user_info>)/.test(s)) continue;
     // Skill invocations expand to a harness block ("Base directory for
     // this skill: ..."); the human-meaningful preview is the command.
     if (s.lastIndexOf("Base directory for this skill", 0) === 0) continue;
@@ -786,6 +1078,9 @@ export function turnSnippet(blocks: any[]): string {
         continue;
       }
     }
+    // grok wraps what was typed; the words are the prompt, not the tag.
+    const q = /^<user_query>\s*([\s\S]*?)\s*<\/user_query>$/.exec(s);
+    if (q) return q[1]!;
     return s;
   }
   return cmd;
@@ -826,7 +1121,8 @@ export function firstPromptOfPair(pair: any): string {
     if (!s || s === "quota" || harnessPrompt(s)) continue;
     // Title-gen probes quote the whole conversation inside <session> tags —
     // what follows the tag IS the user's opening prompt, the identity we want.
-    s = s.replace(/^<session>\s*/, "").replace(/\s+/g, " ").trim();
+    // The instructions after the closing tag are the harness's, not theirs.
+    s = s.replace(/^<session>\s*/, "").replace(/<\/session>[\s\S]*$/, "").replace(/\s+/g, " ").trim();
     if (!s) continue;
     if (s.lastIndexOf(CONT, 0) === 0) {
       if (!fallback) fallback = s;
@@ -996,6 +1292,10 @@ export function harnessTurnKind(blocks: any[]): string {
   if (turnSnippet(blocks)) return "";
   const txts = (blocks || []).filter((b) => b && b.type === "text" && typeof b.text === "string");
   if (txts.length && txts.every((b) => b.text.indexOf("<system-reminder>") !== -1)) return "reminder";
+  // Text with no words of the human's in it at all: a skill's body posted
+  // behind its tool result, a client's clock and tool lines between steps.
+  if (txts.some((b) => b.text.lastIndexOf("Base directory for this skill", 0) === 0)) return "skill";
+  if (txts.some((b) => /^\s*(# AGENTS\.md instructions|<[a-z_ ]+>)/.test(b.text))) return "context";
   return "";
 }
 
@@ -1020,13 +1320,13 @@ export function harnessNoteKind(text: any): string {
   if (t.lastIndexOf("The user hasn't heard from you in a while", 0) === 0) return "idle nudge";
   if (t.lastIndexOf("<total_tokens>", 0) === 0) return "tokens left";
   if (t.lastIndexOf("Proactive output style is active", 0) === 0) return "output style";
-  if (t.lastIndexOf("Today's date is", 0) === 0) return "date";
+  if (t.lastIndexOf("Today's date is", 0) === 0 || t.lastIndexOf("<current_time_reminder>", 0) === 0) return "date";
   if (t.lastIndexOf("[SYSTEM NOTIFICATION", 0) === 0) return "notification";
   if (t.lastIndexOf("Note: ", 0) === 0 && t.indexOf("changed on disk since you last read it") !== -1) return "file changed";
   // A hook's output names itself: "SessionStart hook additional context: ..."
   const hook = /^([A-Za-z]+) hook additional context\s*:/.exec(t);
   if (hook) return hook[1] + " hook";
-  if (t.lastIndexOf("Codebase and user instructions are shown below", 0) === 0) return "project instructions";
+  if (t.lastIndexOf("Codebase and user instructions are shown below", 0) === 0 || t.lastIndexOf("# AGENTS.md instructions", 0) === 0) return "project instructions";
   if (t.lastIndexOf("As you answer the user's questions", 0) === 0) return "session context";
   if (t.lastIndexOf("Contents of ", 0) === 0) return "file contents";
   if (t.lastIndexOf("The following deferred tools", 0) === 0) return "deferred tools";
@@ -1034,7 +1334,7 @@ export function harnessNoteKind(text: any): string {
   if (t.lastIndexOf("Available agent types", 0) === 0) return "agent types";
   if (t.lastIndexOf("Attribution for git commits", 0) === 0) return "attribution";
   if (t.lastIndexOf("You are powered by the model named", 0) === 0) return "model note";
-  if (t.lastIndexOf("# Environment", 0) === 0) return "environment";
+  if (t.lastIndexOf("# Environment", 0) === 0 || /^<(environment_context|user_info)>/.test(t)) return "environment";
   return "note";
 }
 
@@ -1142,13 +1442,14 @@ export function memoryOp(name: any, input: any): any {
 
 /**
  * The subagent-dispatch tool names: a tool_use with one of these SPAWNS a
- * thread (buildSession's agent linker keys on the same three; so does the
+ * thread (buildSession's agent linker keys on the same names; so does the
  * page's fold). Name-level only — whether a given call is a dispatch or
  * task tracking is a SHAPE question (a dispatch carries subagent_type /
- * prompt, a tracked task carries subject), which stays with the caller.
+ * prompt, a tracked task carries subject, a Workflow carries a script and
+ * links by its open window, never by text), which stays with the caller.
  */
 export function isSpawnTool(name: any): boolean {
-  return name === "Task" || name === "Agent" || name === "TaskCreate";
+  return name === "Task" || name === "Agent" || name === "TaskCreate" || name === "Workflow";
 }
 
 /**
@@ -1177,6 +1478,13 @@ export function loopTurns(vis: any[]): any[] {
     if (turn.role === "user") {
       const kind = harnessTurnKind(turn.blocks);
       if (!kind || kind === "notification") {
+        // What the harness sent ahead of the first ask is not a turn of its
+        // own: the ask that follows it is turn 1.
+        if (cur && cur.head === null && !cur.stepCount) {
+          cur.head = i;
+          cur.headInjected = kind;
+          continue;
+        }
         cur = { head: i, headInjected: kind, members: [], final: null, injected: {}, steps: {}, stepCount: 0 };
         loops.push(cur);
         continue;

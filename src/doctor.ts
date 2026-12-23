@@ -6,14 +6,18 @@
 // reads the JSON, drills into items with --show, and writes the
 // recommendations. cctrace never calls a model.
 //
-// Every figure here is an ESTIMATE from the request body (≈4 chars/token,
+// Every figure here is an ESTIMATE from the request window (≈4 chars/token,
 // the same rule the Context view uses), anchored against the provider's
 // own prompt-token count for the diagnosed step (`window.actual`,
-// `window.calibration`). The window is exact by construction: the request
-// body IS the assembled context.
+// `window.calibration`). The window is exact by construction: before Claude
+// Code 2.1.289 the request body IS the assembled context; a message-thread
+// continue carries only its delta, and its window is materialized from the
+// chain it extends (context.ts ctxEffectiveBody) — the same read the page
+// does. A step whose chain is not in the trace has no composition and is
+// never the diagnosed window.
 import { createHash } from "crypto";
-import { buildSession, mainThread, harnessNotes, harnessNoteKind, harnessPrompt } from "./session";
-import { contextItems, contextTimeline, estTokens, ctxSnippet } from "./context";
+import { buildSession, mainThread, harnessNotes, harnessNoteKind, harnessPrompt, pairIndex, threadPrevId } from "./session";
+import { contextItems, contextTimeline, estTokens, ctxSnippet, ctxEffectiveBody } from "./context";
 import { modelWindow } from "./pricing";
 import { costEvents } from "./cost";
 
@@ -232,9 +236,8 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
     ? threads.find((t) => String(t.key || "").indexOf(opts.thread!) !== -1 || String(t.label || "").indexOf(opts.thread!) !== -1)
     : mainThread(threads);
   if (!main) return null;
-  const byId: Record<string, any> = {};
-  for (const p of pairs) if (p && p.id) byId[p.id] = p;
-  const pairOf = (id: string) => byId[id];
+  // Pair ids AND response message ids: a continue's window is its chain.
+  const pairOf = pairIndex(pairs);
   const threadPairs: any[] = (main.pairIds || []).map(pairOf).filter(Boolean);
   const tl = contextTimeline(threadPairs, main.compactions, pairOf);
   const stepsWithComp = tl.steps.filter((s: any) => s.sums);
@@ -288,7 +291,7 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
   const sums = step.sums;
 
   // ---- system prompt ----
-  const rawSys = (pair.request && pair.request.body && pair.request.body.system) || null;
+  const rawSys = (ctxEffectiveBody(pair, pairOf).body || {}).system || null;
   const sysBlocks = items.cats.system.map((it: any, i: number) => {
     const text = String(it.b.text || "");
     const secs = systemSections(text);
@@ -309,14 +312,15 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
   });
   // Versions across the thread: how many distinct texts each block index
   // carried over every full-body request — a changing system prompt is a
-  // cache miss every time it changes.
+  // cache miss every time it changes. A message-thread continue sends no
+  // system prompt of its own (only the billing block): it reuses its root's.
   const versions: Set<string>[] = sysBlocks.map(() => new Set<string>());
   let sysChanges = 0;
   {
     let prevSig = "";
     for (const p of threadPairs) {
       const b = p.request && p.request.body;
-      if (!b || b._cctrace_stub) continue;
+      if (!b || b._cctrace_stub || threadPrevId(p)) continue;
       const sys = typeof b.system === "string" ? [{ text: b.system }] : Array.isArray(b.system) ? b.system : [];
       const sig: string[] = [];
       for (let i = 0; i < sys.length; i++) {

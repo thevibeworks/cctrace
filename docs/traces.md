@@ -89,7 +89,7 @@ cctrace compress --all --yes               # every project in the store
 # Drop noise categories (telemetry, count_tokens, external) from saved traces
 cctrace purge --yes                        # rows, not disk -- compress is for space
 
-# Fold redundant bodies in saved traces (-95%+ on real sessions)
+# Fold redundant bodies in saved traces (-95%+ on pre-2.1.289 sessions; see below)
 cctrace compact --yes                      # superseded request bodies -> stubs; the
                                            # session view renders identically
 cctrace compact --zstd --yes               # and archive the result
@@ -109,11 +109,18 @@ OAuth/usage/telemetry (no session id) is never deleted out from under you.
 And every deletion re-checks that the file didn't change since the plan, so
 housekeeping while a live capture is appending is safe.
 
-`compact` is the one deliberate exception, and it says so: each API turn
-re-sends the whole conversation, so most trace bytes are redundant request
+`compact` is the one deliberate exception, and it says so: when each API turn
+re-sends the whole conversation, most trace bytes are redundant request
 bodies. It keeps the longest request per conversation epoch in full and folds
 the superseded ones to small stubs (plus meta-only collapsing for repetitive
 telemetry/external noise, keeping first/last/largest/slowest and every error).
 No request/response pair is ever deleted, responses are never touched, and
 the reconstructed session view renders identically -- what you lose is the
 exact wire bytes of the superseded request bodies. Dry-run by default.
+
+The request-body win is a pre-2.1.289 one. Since Claude Code 2.1.289 most
+first-party requests are message-thread continues that carry only the new
+messages; nothing re-sends them, so compact never stubs them and the
+supersede rule finds little (a dry run stubbed 3 request bodies on a
+threaded trace, against 378 on an October trace). The noise collapse still
+applies.

@@ -12,10 +12,18 @@
 // headers (content-type, anthropic-version, anthropic-beta, ...) and the
 // body's `model` field. Auth material, prompts, ids, and everything else
 // reduce to names, types, and counts. spec.test.ts asserts this.
+//
+// Streamed responses live in `response.bodyRaw` (mitm and base-url store a
+// non-JSON body there, `body` stays absent): the SSE text is read from
+// either, and its payloads are catalogued like a body — event types, the
+// content block and delta types, and each event's data shape.
+// Format 2: anthropic-beta records each flag, not the whole header string,
+// and streamed responses are catalogued at all. A format-1 catalog diffs
+// with noise on both; rebuild it with this version first.
 
 import type { TracePair } from "./types";
 
-export const CATALOG_FORMAT = "cctrace-wire-catalog/1";
+export const CATALOG_FORMAT = "cctrace-wire-catalog/2";
 
 /** Header names whose observed VALUES are part of the API surface (content
  * negotiation / feature flags). Everything else keeps the name only. */
@@ -27,6 +35,12 @@ const HEADER_VALUE_ALLOWLIST = new Set([
   "anthropic-version",
   "anthropic-beta",
 ]);
+
+/** Allowlisted headers whose value is a comma-separated flag list: each
+ * flag is a value (a whole anthropic-beta header runs to ~600 chars and
+ * changes whenever one flag does, so it said nothing as one value). */
+const HEADER_FLAG_LISTS = new Set(["anthropic-beta"]);
+const MAX_FLAGS = 64; // per flag-list header; 24-26 distinct betas per trace set (Claude Code, Oct and Dec 2026)
 
 /** Body fields whose observed string values are enum-like surface facts. */
 const BODY_VALUE_ALLOWLIST = new Set(["model"]);
@@ -71,6 +85,14 @@ export interface SpecEndpoint {
   responseBody?: SpecShape;
   /** SSE event type -> occurrence count, when responses stream. */
   sseEvents?: Record<string, number>;
+  /** content_block_start's content_block.type -> count (text, tool_use, ...). */
+  sseBlocks?: Record<string, number>;
+  /** content_block_delta's delta.type -> count (text_delta, ...). */
+  sseDeltas?: Record<string, number>;
+  /** Streamed payload shapes: one field per event type, its data's shape
+   * under it (message_start.message.usage...). The response body of a
+   * streamed endpoint. */
+  sseData?: SpecShape;
 }
 
 export interface SpecCatalog {
@@ -162,7 +184,14 @@ function mergeHeaders(into: Record<string, SpecHeader>, headers: Record<string, 
     h.seen++;
     if (HEADER_VALUE_ALLOWLIST.has(name)) {
       const v = String(headers[rawName] ?? "");
-      if (v && v.length < 200) {
+      if (HEADER_FLAG_LISTS.has(name)) {
+        for (const raw of v.split(",")) {
+          const flag = raw.trim();
+          if (!flag || flag.length >= 80) continue;
+          h.values = h.values ?? [];
+          if (!h.values.includes(flag) && h.values.length < MAX_FLAGS) h.values.push(flag);
+        }
+      } else if (v && v.length < 200) {
         h.values = h.values ?? [];
         if (!h.values.includes(v) && h.values.length < MAX_VALUES) h.values.push(v);
       }
@@ -178,6 +207,44 @@ export function sseEventCounts(body: unknown): Record<string, number> | undefine
     out[m[1]!] = (out[m[1]!] ?? 0) + 1;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/** The SSE text of a response: `body` when a test or legacy writer put it
+ * there, else `bodyRaw`, where the proxies store every non-JSON body. */
+function sseText(resp: { body?: unknown; bodyRaw?: unknown }): string | undefined {
+  if (typeof resp.body === "string") return resp.body;
+  if (resp.body !== undefined && resp.body !== null) return undefined; // a parsed JSON body
+  return typeof resp.bodyRaw === "string" ? resp.bodyRaw : undefined;
+}
+
+/** Fold one SSE body's data payloads into an endpoint: block-start and
+ * delta type counts, and each event's data shape under its event name. */
+function mergeSseData(ep: SpecEndpoint, body: string) {
+  let event = "";
+  for (const line of body.split("\n")) {
+    if (line.startsWith("event:")) {
+      event = line.slice(6).trim();
+      continue;
+    }
+    if (!line.startsWith("data:") || !event) continue;
+    let data: any;
+    try {
+      data = JSON.parse(line.slice(5));
+    } catch {
+      continue;
+    }
+    if (event === "content_block_start") {
+      const t = data && data.content_block && data.content_block.type;
+      if (typeof t === "string") (ep.sseBlocks ??= {})[t] = (ep.sseBlocks[t] ?? 0) + 1;
+    } else if (event === "content_block_delta") {
+      const t = data && data.delta && data.delta.type;
+      if (typeof t === "string") (ep.sseDeltas ??= {})[t] = (ep.sseDeltas[t] ?? 0) + 1;
+    }
+    const root = (ep.sseData ??= { types: ["object"], seen: 0, fields: {} });
+    root.seen++;
+    root.fields![event] = mergeShape(root.fields![event], data, 1);
+    event = "";
+  }
 }
 
 function isoOf(ts: number | undefined): string | undefined {
@@ -261,10 +328,12 @@ export function createSpecAccumulator(opts: BuildSpecOptions = {}): SpecAccumula
       if (resp) {
         ep.statuses[String(resp.status ?? "none")] = (ep.statuses[String(resp.status ?? "none")] ?? 0) + 1;
         mergeHeaders(ep.responseHeaders, resp.headers as Record<string, unknown>);
-        const sse = sseEventCounts(resp.body);
+        const text = sseText(resp);
+        const sse = sseEventCounts(text);
         if (sse) {
           ep.sseEvents = ep.sseEvents ?? {};
           for (const [ev, n] of Object.entries(sse)) ep.sseEvents[ev] = (ep.sseEvents[ev] ?? 0) + n;
+          mergeSseData(ep, text!);
         } else if (resp.body !== undefined && resp.body !== null && typeof resp.body === "object") {
           ep.responseBody = mergeShape(ep.responseBody, resp.body, 0);
         }
@@ -313,17 +382,35 @@ function epKey(e: SpecEndpoint): string {
   return `${e.method} ${e.host}${e.path}`;
 }
 
-/** Every "name: type" path of a shape tree, e.g. "messages[].role". */
-function shapePaths(s: SpecShape | undefined, prefix: string, out: Set<string>) {
+/** Every "name: type" path of a shape tree, e.g. "messages[].role".
+ * `cut` collects the paths of nodes that hit MAX_KEYS. */
+function shapePaths(s: SpecShape | undefined, prefix: string, out: Set<string>, cut?: Set<string>) {
   if (!s) return;
+  if (s.truncated && cut) cut.add(prefix);
   if (s.fields) {
     for (const [k, child] of Object.entries(s.fields)) {
       const p = prefix ? `${prefix}.${k}` : k;
       out.add(p);
-      shapePaths(child, p, out);
+      shapePaths(child, p, out, cut);
     }
   }
-  if (s.items) shapePaths(s.items, prefix + "[]", out);
+  if (s.items) shapePaths(s.items, prefix + "[]", out, cut);
+}
+
+/** Every allowlisted value of a shape tree as "path = value", e.g.
+ * "model = claude-fable-5-2". */
+function shapeValues(s: SpecShape | undefined, prefix: string, out: Set<string>) {
+  if (!s) return;
+  for (const v of s.values ?? []) out.add(`${prefix} = ${v}`);
+  for (const [k, child] of Object.entries(s.fields ?? {})) shapeValues(child, prefix ? `${prefix}.${k}` : k, out);
+  if (s.items) shapeValues(s.items, prefix + "[]", out);
+}
+
+/** Every allowlisted header value as "name = value". */
+function headerValues(hs: Record<string, SpecHeader>): Set<string> {
+  const out = new Set<string>();
+  for (const [name, h] of Object.entries(hs)) for (const v of h.values ?? []) out.add(`${name} = ${v}`);
+  return out;
 }
 
 export function diffSpecCatalogs(prev: SpecCatalog, next: SpecCatalog): SpecDiff {
@@ -340,17 +427,47 @@ export function diffSpecCatalogs(prev: SpecCatalog, next: SpecCatalog): SpecDiff
     const notes: string[] = [];
     const addedIn = (a: Record<string, unknown>, b: Record<string, unknown>) =>
       Object.keys(b).filter((x) => !(x in a));
-    for (const h of addedIn(p.requestHeaders, n.requestHeaders)) notes.push(`+ request header ${h}`);
-    for (const h of addedIn(n.requestHeaders, p.requestHeaders)) notes.push(`- request header ${h}`);
+    // set difference both ways, one note per member: "+ <label> x" / "- <label> x"
+    const both = (label: string, a: Set<string>, b: Set<string>) => {
+      for (const x of b) if (!a.has(x)) notes.push(`+ ${label} ${x}`);
+      for (const x of a) if (!b.has(x)) notes.push(`- ${label} ${x}`);
+    };
+    const keys = (r: Record<string, unknown> | undefined) => new Set(Object.keys(r ?? {}));
+    // Paths of one shape in both catalogs. Below a node either side
+    // truncated at MAX_KEYS (a feature-flag map keyed by flag name), the
+    // recorded keys are whichever arrived first, so comparing them reports
+    // the sampling, not the wire: those paths are left out of both sides.
+    const pathPair = (a: SpecShape | undefined, b: SpecShape | undefined, nested = false): [Set<string>, Set<string>] => {
+      const cut = new Set<string>();
+      const pa = new Set<string>();
+      const pb = new Set<string>();
+      shapePaths(a, "", pa, cut);
+      shapePaths(b, "", pb, cut);
+      const keep = (x: string) =>
+        // sseData's top level is the event names, already reported as sse events
+        (!nested || x.includes(".")) &&
+        ![...cut].some((c) => (c ? x.startsWith(c + ".") || x.startsWith(c + "[]") : true));
+      return [new Set([...pa].filter(keep)), new Set([...pb].filter(keep))];
+    };
+    const values = (s: SpecShape | undefined) => {
+      const out = new Set<string>();
+      shapeValues(s, "", out);
+      return out;
+    };
+    both("request header", keys(p.requestHeaders), keys(n.requestHeaders));
+    both("request header", headerValues(p.requestHeaders), headerValues(n.requestHeaders));
     for (const s of addedIn(p.statuses, n.statuses)) notes.push(`+ status ${s}`);
-    for (const ev of addedIn(p.sseEvents ?? {}, n.sseEvents ?? {})) notes.push(`+ sse event ${ev}`);
-    for (const ev of addedIn(n.sseEvents ?? {}, p.sseEvents ?? {})) notes.push(`- sse event ${ev}`);
-    const pPaths = new Set<string>();
-    const nPaths = new Set<string>();
-    shapePaths(p.requestBody, "", pPaths);
-    shapePaths(n.requestBody, "", nPaths);
-    for (const path of nPaths) if (!pPaths.has(path)) notes.push(`+ request field ${path}`);
-    for (const path of pPaths) if (!nPaths.has(path)) notes.push(`- request field ${path}`);
+    both("response header", keys(p.responseHeaders), keys(n.responseHeaders));
+    both("response header", headerValues(p.responseHeaders), headerValues(n.responseHeaders));
+    both("request field", ...pathPair(p.requestBody, n.requestBody));
+    both("request value", values(p.requestBody), values(n.requestBody));
+    both("response field", ...pathPair(p.responseBody, n.responseBody));
+    both("response value", values(p.responseBody), values(n.responseBody));
+    both("sse event", keys(p.sseEvents), keys(n.sseEvents));
+    both("sse block", keys(p.sseBlocks), keys(n.sseBlocks));
+    both("sse delta", keys(p.sseDeltas), keys(n.sseDeltas));
+    both("sse field", ...pathPair(p.sseData, n.sseData, true));
+    both("sse value", values(p.sseData), values(n.sseData));
     if (notes.length) diff.changed.push({ endpoint: k, notes });
   }
   return diff;
@@ -433,13 +550,15 @@ export function renderSpecMarkdown(c: SpecCatalog): string {
       }
       out.push(...body.slice(0, 200));
     }
-    if (ep.sseEvents) {
+    const counts = (title: string, c: Record<string, number> | undefined) => {
+      if (!c) return;
       out.push("");
-      out.push("SSE events:");
-      for (const [ev, n] of Object.entries(ep.sseEvents).sort((a, b) => b[1] - a[1])) {
-        out.push(`- ${ev} x${n}`);
-      }
-    }
+      out.push(`${title}:`);
+      for (const [name, n] of Object.entries(c).sort((a, b) => b[1] - a[1])) out.push(`- ${name} x${n}`);
+    };
+    counts("SSE events", ep.sseEvents);
+    counts("SSE content blocks", ep.sseBlocks);
+    counts("SSE deltas", ep.sseDeltas);
   }
   out.push("");
   return out.join("\n");

@@ -9,6 +9,13 @@ with `--mode`.
 | **`base-url`** | `/v1/messages` only | Zero -- just sets `ANTHROPIC_BASE_URL` |
 | **`node`** (auto for npm/JS installs) | First-party via `fetch()` hook | Legacy; only works on non-native (JS) Claude |
 
+A `base-url` capture is not the wire an untraced session sends. Pointing
+`ANTHROPIC_BASE_URL` at cctrace makes Claude Code treat it as a gateway:
+the 2.1.337 binary enables message threads for the first-party provider
+only, and the changelog has it send other betas and tool-search settings
+behind a custom base URL (2.1.304, 2.1.307). Use `mitm`, the default, when
+the question is what Claude Code actually sends.
+
 ## Scope: include-list, tunnel by default
 
 Capture scope is an include-list, decided per connection before any TLS

@@ -34,6 +34,79 @@ describe("identity ids — opt-in masking", () => {
     expect(out).not.toContain("ACCESS_LEAK");
     expect(out).toContain(SID);
   });
+
+  // Synthetic, in the observed shape of a 2.1.3xx model call: identity that
+  // is a name or a path, not an id, under safeguards[].classifier_context.
+  const safeguardsPair = (): TracePair =>
+    ({
+      id: "s1",
+      request: {
+        timestamp: 1,
+        method: "POST",
+        url: "https://api.anthropic.com/v1/messages",
+        headers: {},
+        body: {
+          model: "claude-fable-5-2",
+          messages: [
+            { role: "user", content: "hello" },
+            // A tool call whose input happens to use the same key names is
+            // conversation, not the classifier payload: never masked.
+            { role: "assistant", content: [{ type: "tool_use", id: "tu_1", name: "Configure", input: { home_dir: "/srv/app", git_state: "clean" } }] },
+          ],
+          safeguards: [
+            {
+              type: "dangerous_tool_use",
+              classifier_context: {
+                v: 1,
+                platform: "linux",
+                permission_mode: "default",
+                user_identity: "Pat Example (pat-handle)",
+                home_dir: "/home/pat-example",
+                live_cwd: "/home/pat-example/src/secret-project",
+                git_state: { cwd: "/home/pat-example/src/secret-project", root: "/home/pat-example/src/secret-project", branch: "pat/private-branch", default_branch: "main", status: "clean", visibility: "private" },
+                trusted_directories: { primary: "/home/pat-example/src/secret-project", additional: ["/home/pat-example/notes"], network: [], block_reads_outside_working_directories: false },
+                rule_roots: { userSettings: "/home/pat-example/.claude/settings.json" },
+                rules: { allow: ["Bash(ls /home/pat-example/src:*)"] },
+                // A key no denylist named: the environment the auto mode sees.
+                auto_mode: { environment: ["Working in /home/pat-example/src/secret-project on pat-laptop"] },
+                refused_calls: [{ tool: "Bash", input: "cat /home/pat-example/.netrc" }],
+                restricted: false,
+                classify_all_shell: true,
+              },
+            },
+          ],
+        },
+      },
+      response: { timestamp: 2, status: 200, headers: {}, bodyRaw: "event: message_stop\ndata: {}\n\n" },
+      duration: 1,
+      loggedAt: "x",
+    }) as unknown as TracePair;
+
+  test("--redact-ids keeps only the classifier context's allowlist: every other value goes whole", () => {
+    setIdentityRedaction(true);
+    const out = redactPair(safeguardsPair());
+    const json = JSON.stringify(out);
+    for (const leak of ["pat-example", "Pat Example", "pat-handle", "pat-laptop", "secret-project", "private-branch", "settings.json", ".netrc"]) {
+      expect(json).not.toContain(leak);
+    }
+    const ctx = (out.request.body as any).safeguards[0].classifier_context;
+    expect(ctx).toEqual({
+      v: 1, platform: "linux", permission_mode: "default",
+      user_identity: "[REDACTED]", home_dir: "[REDACTED]", live_cwd: "[REDACTED]", git_state: "[REDACTED]",
+      trusted_directories: "[REDACTED]", rule_roots: "[REDACTED]", rules: "[REDACTED]", auto_mode: "[REDACTED]",
+      refused_calls: "[REDACTED]", restricted: false, classify_all_shell: true,
+    });
+    // Only under safeguards: the conversation keeps its own keys.
+    const msgs = (out.request.body as any).messages;
+    expect(msgs[0].content).toBe("hello");
+    expect(msgs[1].content[0].input).toEqual({ home_dir: "/srv/app", git_state: "clean" });
+  });
+
+  test("without --redact-ids the safeguards context is captured as sent", () => {
+    const json = JSON.stringify(redactPair(safeguardsPair()));
+    expect(json).toContain("/home/pat-example");
+    expect(json).toContain("pat/private-branch");
+  });
 });
 
 describe("redactHeaders", () => {

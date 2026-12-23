@@ -69,7 +69,7 @@ Two gotchas worth knowing before suggesting commands:
 | Mode | Sees | Setup | When |
 |---|---|---|---|
 | `mitm` (default for native claude) | ALL Anthropic traffic: messages, OAuth usage/credits, MCP registry, telemetry | auto-generates a CA under `~/.local/share/cctrace/mitm/`, trusted via `NODE_EXTRA_CA_CERTS` (claude itself) + a combined system+mitm bundle in `SSL_CERT_FILE`/`CURL_CA_BUNDLE`/`REQUESTS_CA_BUNDLE` (its subprocesses) | full picture — usage limits, credits, everything |
-| `base-url` | `/v1/messages` only (OAuth/usage bypass `ANTHROPIC_BASE_URL`) | none | quick conversation/token debugging |
+| `base-url` | `/v1/messages` only (OAuth/usage bypass `ANTHROPIC_BASE_URL`) | none | quick conversation/token debugging; NOT the first-party wire (Claude Code treats the base URL as a gateway: no message threads, other betas) |
 | `node` | legacy fetch injection | repo sources | npm-installed (non-native) claude only |
 
 `cctrace --print-ca` prints the CA cert path (for trusting it elsewhere).
@@ -85,167 +85,75 @@ with `HTTPS_PROXY="" https_proxy=""` prefixed.
 ## The web UI
 
 Prints as `Live UI: http://localhost:<port>/trace` (8722 by default — TRAC on a phone keypad; concurrent
-instances land on 9318, 9319, ...). `GET /s/<sid8>` (0.40+) is the short
+instances land on 8723, 8724, ...). `GET /s/<sid8>` (0.40+) is the short
 session jump — a redirect to `/trace#/session/<sid8>` that lands on that
 session's conversation scrolled to the newest turn (`/s` alone: the newest
 session) — the link a statusline can afford to print.
 
-The frame is a destination RAIL on the left — the mark, the run card
-(client · trace · session id · live/snapshot), the destinations with their
-counts, and the page chrome (instance switcher, version, mask/theme) in
-its foot — and the work column on the right, whose header names the
-destination and carries its numbers. Hash-routed views:
+One bar on top: `project / title` (click it for the full project path,
+session id and trace path, and to switch to another live run), the tabs
+Session / Context / Requests / Runs, the run's totals, and a `...` menu.
+A step has an address, `3.4` = ask 3, step 4, printed the same way in every
+view. The step picked in one view is the step the others open on.
 
-- **Requests** (`#`, `#/p/<id>`): one row per request, opening with the
-  PEN — the row's own stroke on a shared 30s scale, faint head = time to
-  first token, solid tail = the streaming after it, inked by category —
-  and a hatched band between rows more than two minutes apart naming the
-  wait ("1h 28m with nothing on the wire"). Content chips in
-  reading order — model · effort (high/xhigh/adaptive/token budget, all
-  clients' wire shapes) · think · in/out tokens · ≡ cache verdict (green
-  hit with ↓read ↑write + hit %, amber cold write or miss; tooltip shows
-  the absolute hold-until time, and the newest request says "expired" when
-  the page renders past its deadline — resuming then re-writes the prefix)
-  · estimated USD cost · errors — then right-aligned wire columns: ↑req
-  ↓resp body sizes, first-token delay (ttft), duration, time.
-  Click a row for the detail panel. Order top-to-bottom: chips (prompt size,
-  first-token delay vs wall-clock, tok/s, cost breakdown) + a click-to-copy
-  request id, then a DevTools-style Headers section (general + parsed
-  request/response headers, raw toggle, copy), then body folds with
-  pretty/raw and SSE events/raw toggles, then the full conversation last (it
-  is the long part). Every fold has a `copy` button; text blocks have a hover
-  copy. `j`/`k` walk rows, `/` filters, `Esc` closes.
-  The toolbar's **Select** button enters select-to-purge: click rows (or
-  "all shown" with a filter/category active), then **purge** deletes the
-  selected pairs from the page AND rewrites the backing `.jsonl` — the web
-  face of `cctrace purge`, by hand-picked request (confirmed, no undo;
-  hidden on snapshots). Server side it's `POST /api/purge {ids:[...]}`.
-  The **⌘ actions** menu (live/view pages) downloads a snapshot
-  (`/api/snapshot.html`), the wire spec (`/api/spec.json|.md`), and
-  per-session dumps: `GET /api/session.jsonl?sid=<full-sid>` (the
-  session's wire pairs, same set `cctrace merge` writes) and
-  `GET /api/session.md?sid=<full-sid>` (a readable markdown transcript)
-  — handy for agents: fetch the .md to read a traced conversation
-  without parsing SSE. `GET /dashboard` (any live instance — also the ▦
-  header icon) is the central picture: every live + recently finished run
-  in ONE list, groupable by project/client/day (live rows first in their
-  group, a `live only` chip beside the search), with per-run stats
-  (size · pairs · tokens · est cost) stamped at exit. Past rows open
-  `GET /view/<run-id>` — a snapshot the serving instance renders on
-  demand from that run's trace (JSON: `/api/instances` live, `/api/runs`
-  finished).
-  The dashboard also OPERATES: each live row has a **stop** button
-  (two-step confirm) and the **Storage** destination shows what the traces
-  cost on disk (bytes by state per project, files on demand) with an
-  **archive now** button, or `archive` on one project. Server side:
-  `POST /api/instances/stop {id[,force]}` relays to that run's own port
-  (a capture run ends like Ctrl-C — the client exits, cctrace prints its
-  receipt and seals the trace; a viewer just closes), and
-  `POST /api/store/archive` spawns `cctrace compress --all --yes` as a
-  child, streaming its output into `GET /api/store` (which also reports
-  the plan: plain traces, bytes, legacy .gz, interrupted seals).
-  `POST /api/store/archive {"cancel":true}` stops it.
-  The work header shows the trace's running totals (requests · in/out
-  tokens · est cost, breakdown on hover), and clicking the rail's trace title copies its
-  path (absolute into the store, or project-relative for a legacy
-  ./.cctrace trace) — ready for `cctrace view`.
-- **Sessions** (`#/session[/<sid8-or-key>[/<key>]]`): reconstructed
-  conversation (main chat, subagent runs linked to the Task call that
-  spawned them, utility probes as separate threads) beside the wire
-  requests. A TURN is the working-loop unit — user request, agent work
-  (indented: tool rows name the files touched, workspace-relative),
-  final response (↳) — so "3 turns" can span hundreds of wire messages
-  (clicking a turn's ❯ gutter folds its agent work under the prompt line);
-  CLI-injected user-role prompts (recap, "Tool loaded.", SYSTEM
-  NOTIFICATION wakeups) are marked "cli", never shown as the human.
-  Per-turn tokens/duration/cost link back to each wire request,
-  and error metrics per thread/session (failed requests, truncated streams,
-  failed tool calls with an error rate). When a trace holds several wire
-  session ids (/clear mid-run, resumed sessions), threads group into
-  collapsible per-session sections, newest first (`[`/`]` switch sessions);
-  single-session traces render flat. Each thread card shows its
-  model as a right-aligned chip ("fable-5 +4" after mid-thread /model
-  switches, split in the tooltip); the selected
-  thread's request list marks rewound/compact-folded/failed requests.
-  Tails like `tail -f`
-  while live. All tool calls fold to one line; subagent/skill/MCP calls stay
-  visually marked, and a subagent fold links to its reconstructed thread.
-  Nav: `g`/`G` top/bottom, `j`/`k` turns, `p`/`u` user prompts, `s` system
-  prompt (same jumps on the on-page rail).
-- **Context** (`#/context[/<sid8-or-key>[/<key>]][/=<deck>]`): the agent's
-  context window over time — the "what is eating the window" view, in a
-  DevTools-shaped shell. On top, an interactive OVERVIEW that never
-  scrolls away: one stacked column per wire request (or per turn, toggle),
-  ✂ plus an amber axis break at compaction/rewind, and a second track for
-  where that step's wall-clock went (model / tools / waiting). Hover
-  scrubs, click PINS one step, drag BRUSHES a range (handles resize it,
-  dragging the window pans it), wheel zooms around the cursor, `Esc`
-  peels back (range → zoom → view), `1`/`2`/`3` pick the deck, `←`/`→`
-  walk the pin.
-  A left MARGIN carries the balance for the pinned step: its prompt
-  tokens, a six-color bar against the model's context window, how far the
-  chars/4 estimate reads under or over the billed prompt, and six ledger
-  lines (system prompt, tool schemas, user messages, injected context,
-  assistant replies, tool results) — click any line to zoom the graph to
-  it. Below those, the step's links out (`turn NN · step N →`, `wire →`),
-  the heaviest tool schemas, where the thread's time went, and — on
-  multi-session traces — the other threads, peak assembled context on one
-  scale, click to switch.
-  Then one DECK at a time reads that selection (`/=window` is the
-  default and stays out of the URL; `/=stream`, `/=events` deep-link):
-  - **window** — the pinned step as an icicle (width is tokens, rows are
-    levels) decomposing the request into category → group → item, tool
-    results by tool, schemas by MCP server, injections by producer; click
-    a node to zoom, a leaf to open its exact bytes in the pane below,
-    "by size" or "in order", and every pane row names the turn that first
-    carried it into the window.
-  - **stream** — the thread as one linear stream of records: system
-    prompt, the human's turns, harness-injected CONTEXT inline at the
-    moment it entered, the model's thinking, each tool call fused with
-    its result, the reply — kind-badged, in spine order, turn/step
-    addressed like the Sessions outline. List | inspector. A detail level
-    filters, never summarizes, and says how many rows it hid: MAP
-    (system + the human + tool calls), READ (drops budget banners and
-    bare thinking), FULL (everything). A kind filter isolates one record
-    type (context-only IS the context trajectory) plus search. Scoped to
-    the brushed range. (This was the Trajectory tab through 0.44;
-    `#/trajectory` still redirects here.)
-  - **events** — injections with producer labels, compactions with the
-    reclaimed token delta, model switches, tool-schema changes — each
-    linked to its wire request, scoped to the brushed range.
+Hash routes, for links you hand to a human:
 
-  Estimates carry ≈ and sit next to the provider-reported
-  prompt tokens. Selection is shared with the Sessions view, and a step
-  links back to its turn there.
-- **Trajectory bar** (Sessions view, always on top): five lanes over
-  wall-clock — turns (one clickable block per working loop, numbered, the
-  turn's tally on hover) · model requests · tools · subagents · harness
-  marks — drawn for the whole session even before any replay,
-  idle folded to `⧸⧸` breaks. It syncs with the conversation: a faint
-  marker tracks where you have scrolled, and a click jumps the
-  conversation to that moment (⏵ starts replay); the ▾ chevron folds
-  the lanes to the clock row.
-- **Replay** (inside Sessions view): "⏵ replay" or `←`/`→` steps through the
-  session as it happened; `[`/`]` jump between working loops; `Space` plays
-  at 1/2/8/60x (idle gaps compressed). The scrubber is a TRAJECTORY: five
-  lanes over wall-clock (turn blocks · model requests · tools · subagents
-  stacked · harness cuts/failures) under a clock axis, everything right of
-  the playhead dimmed and every thread but the selected one ghosted; wheel
-  zooms around the cursor and the strip labels spans as you zoom in; click
-  a span to jump there; the axis is the selected session's own time with
-  idle gaps over 5 min folded to a hatched `⧸⧸` break. The left
-  pane carries the BEAT (this step's tool calls fused with results,
-  spawns, the reply, the window delta, and the prompt that started the
-  loop) and the call tally so far. On a LIVE run replay tails:
-  `⏭` / `End` park the cursor at the live edge and it follows every pair
-  that lands, with the conversation scrolled to the moment. `F` hides the
-  chrome for presenting; Esc peels present -> replay -> view. Pausing writes a
-  shareable deep link: `#/session/<key>/@<pair-id>` opens paused at that
-  exact moment — use these links to point a human at "the turn where it went
-  wrong". Shift+drag on the scrubber selects a SLICE (a range): both panes
-  narrow to that window, the deep link becomes `@a..b`, and the transport
-  bar's "export" downloads a snapshot holding exactly the window's pairs —
-  the small shareable artifact for bug reports.
+| Link | Opens |
+|---|---|
+| `/trace` | Session if the trace has a conversation, else Requests |
+| `/trace#/session/<sid8>` | that session (`/s/<sid8>` is the short form) |
+| `/trace#/session/<sid8>/~3.4` | that ask and step, selected |
+| `/trace#/session/<sid8>/@<pair-id>` | replay paused at that moment |
+| `/trace#/session/<sid8>/@<a>..<b>` | replay narrowed to a slice |
+| `/trace#/p/<pair-id>` | one request: headers, bodies, conversation |
+| `/trace#/requests` | the request table |
+| `/trace#/context/<sid8>[/=stream or /=events]` | the context window |
+
+- **Session**: the conversation. Asks have a ground; the agent's work is one
+  line per step and opens to the calls and results; the final answer is in
+  full with a receipt (steps, errors, time, cost). The number in the margin
+  opens the request behind a step. The outline lists asks, steps, subagents
+  under the step that spawned them, compactions, rewinds, superseded
+  exchanges, failed requests and model changes. Text the CLI sends with role
+  "user" (recaps, reminders, skill bodies, status lines) is never shown as the
+  human; the kind that repeats every step is hidden behind a count. Subagents
+  link to the Task/Agent call that spawned them (Workflow subagents only when
+  exactly one Workflow call was open); title generation, probes and side
+  queries are "side requests". Claude Code 2.1.289+ sends most steps as
+  message-thread continues; each step's window is rebuilt from the chain.
+- **Requests**: a table grouped by ask: what the model did, model and effort,
+  tokens in/out, cached share, cost, first token, time. Background categories
+  (telemetry, bootstrap, oauth, MCP registry, count tokens, external) start
+  hidden behind a counted `show`; the text filter searches them anyway. When
+  something seems missing here, look at that count first. `select` + `purge`
+  deletes requests from the page AND the `.jsonl` (no undo; server side
+  `POST /api/purge {ids:[...]}`).
+- **Context**: "what is eating the window". One column per request, with that
+  step's time and cost under it; the balance for the pinned step (billed
+  tokens, share of the model's window, six categories, heaviest tool schemas,
+  money, quota); then Window (an icicle, width is tokens), Stream (every
+  record in order) or Events (injections, compactions, cost bumps, model and
+  tool changes). Click pins, drag selects a range, wheel zooms, a pick opens
+  the inspector. Estimates carry `≈` beside provider-reported tokens.
+- **Replay** (in Session): `Space` plays, arrows step the thread (shift: every
+  request), `[` `]` go ask to ask, `End` returns to the live edge. Shift+drag
+  on the tape cuts a slice; `export` downloads a page holding exactly those
+  requests, the small artifact for a bug report.
+- **Runs** (`/dashboard` on any live port): every live and finished run by
+  title, live first, grouped by project, client or day. Past runs open at
+  `/view/<run-id>`. A live row has a two-step **stop** (a capture run ends
+  like Ctrl-C and seals its trace). **Storage** shows bytes by state and
+  archives. JSON: `/api/instances` (live), `/api/runs` (finished), `/api/store`;
+  actions: `POST /api/instances/stop {id[,force]}`, `POST /api/store/archive`
+  (`{"dir":...}` for one project, `{"cancel":true}` to stop).
+
+For an agent the fetchable forms are better than the page:
+`GET /api/session.md?sid=<full-sid>` (transcript),
+`GET /api/session.jsonl?sid=<full-sid>` (its requests, what `cctrace merge`
+writes), `GET /api/spec.md` / `.json` (the wire spec), `GET /api/snapshot.html`.
+
+Keys: `?` lists them. `/` finds, `Esc` closes the innermost, `j` `k` walk,
+`Enter` opens, `[` hides the outline.
 
 The `.jsonl` trace is the durable artifact — `cctrace view` reopens it in the
 same UI anytime. Live runs no longer write a snapshot `.html` at exit (big
@@ -297,12 +205,17 @@ cctrace merge [--prune] [--yes]           # one deduped session-<id>.jsonl per s
 cctrace compress [--older-than N] [--yes] # zstd archive (view reads .zst/.gz directly)
 cctrace purge [--drop CATS] [--yes]       # drop categories (default telemetry,tokens,external)
 cctrace spec [target] [--out F] [--md] [--diff F]  # observed-wire catalog: endpoints, header
-                                          # names, body field shapes, SSE events with sample
-                                          # counts and first/last-seen; values redacted except
-                                          # negotiation headers + model ids. No target = all
-                                          # traces in the dir. --diff vs a saved catalog =
-                                          # what changed on the wire (new headers/fields/events)
-cctrace compact [--zstd] [--yes]          # fold redundant bodies (-95%+): superseded request
+                                          # names, body field shapes, SSE events + block/delta
+                                          # types + payload shapes with sample counts and
+                                          # first/last-seen; values redacted except
+                                          # negotiation headers (each anthropic-beta flag) +
+                                          # model ids. No target = all traces in the dir.
+                                          # --diff vs a saved catalog = what changed on the
+                                          # wire (headers both ways, beta flags, models,
+                                          # request/response/SSE fields, events)
+cctrace compact [--zstd] [--yes]          # fold redundant bodies (-95%+ before Claude Code
+                                          # 2.1.289; on threaded traces few request bodies
+                                          # stub, continues are deltas): superseded request
                                           # bodies stub, noise collapses to meta; the session
                                           # view renders identically, no pair is deleted
 cctrace ps [--json]                       # live instances: URL, pids, client, project, session
@@ -377,7 +290,7 @@ present (wrangler swaps HTTP stacks); costs only that host's audit line.
 registers itself (heartbeat + port-probe verified, works across containers
 sharing a data dir), and the default port walk 8722..8821 is swept for
 instances the registry lost, so the listing reflects what actually serves.
-The UI rail's foot shows a "⇄ N more" switcher when siblings exist.
+In the UI, clicking the title in the bar lists the other live runs.
 `cctrace history` answers "what did I trace recently?" — the same registry's
 tombstones as a global timeline; open any row with `cctrace view <SESSION>`.
 
@@ -418,7 +331,16 @@ Useful jq one-liners:
 jq -r 'select(.request.url | contains("/v1/messages")) | .request.body.model' t.jsonl
 jq 'select(.response.status >= 400)' t.jsonl                     # failures
 jq -r '.request.body.metadata.user_id // empty' t.jsonl | head   # session id JSON
+jq -r '.request.body.thread.type // empty' t.jsonl | sort | uniq -c   # create vs continue
 ```
+
+Since Claude Code 2.1.289 a `/v1/messages` body is usually NOT the
+window: a `thread: {type: "continue", previous_message_id}` request
+carries only the messages added since the response it names, and no
+tools. The window is the chain back to the thread's `create`, linked by
+response ids (`message_start.message.id` in `bodyRaw`). The Context view,
+Sessions and `cctrace doctor` rebuild it; reading `.request.body.messages`
+yourself gives you the delta.
 
 The Claude Code session id lives in `request.body.metadata.user_id` (a JSON
 string with a `session_id` field) — that's how cctrace stitches `--continue`
@@ -448,7 +370,10 @@ Every pair is redacted at capture (`src/redact.ts`): auth headers masked to
 first-10/last-4, OAuth tokens/credential fields masked in bodies and URLs.
 Identity ids (session/user/device UUIDs) stay UNMASKED by default — they're
 workflow identity, and sid-keyed features depend on them; `--redact-ids`
-(or CCTRACE_REDACT_IDS=1) masks them for traces that leave the machine.
+(or CCTRACE_REDACT_IDS=1) masks them for traces that leave the machine,
+along with everything Claude Code sends in
+`safeguards[].classifier_context` except its version, platform,
+permission mode and boolean flags (name, home, cwd, git state, paths).
 But **conversation content is captured
 verbatim** — file contents, secrets pasted into chat, everything Claude saw.
 Traces live outside the repo (the store under `~/.local/share/cctrace/`);

@@ -18,8 +18,9 @@ traces) and the wrong steady state:
   any other container (which mounts only its own workspace) 255 of 272
   finished runs read "trace missing" on the dashboard.
 - Nothing compressed by default. Session traces are 40-90x compressible
-  (each API turn re-sends the whole conversation), and the codec ships in
-  the runtime. Leaving them raw was pure waste.
+  (each API turn re-sent the whole conversation; Claude Code 2.1.289+
+  thread continues send only the new messages, measured before that), and
+  the codec ships in the runtime. Leaving them raw was pure waste.
 
 ## Layout
 

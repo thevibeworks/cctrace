@@ -1,8 +1,8 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, utimesSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, utimesSync, readFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { resolveView, applySlice, findTraceCarrier, ViewError } from "../src/view";
+import { resolveView, applySlice, findTraceCarrier, ViewError, writeView } from "../src/view";
 
 const SID_A = "4f9a2c1e-1111-2222-3333-444444444444";
 const SID_B = "9e8d7c6b-aaaa-bbbb-cccc-dddddddddddd";
@@ -254,5 +254,20 @@ describe("trace sizes", () => {
     expect(s.traceDiskBytes).toBeGreaterThan(0);
     expect(s.traceDiskBytes!).toBeLessThan(s.traceBytes);
     rmSync(d, { recursive: true, force: true });
+  });
+});
+
+describe("a trace names the project it was recorded in", () => {
+  test("the store dir's marker wins over the project the caller stands in", async () => {
+    writeFileSync(join(dir, "project.json"), JSON.stringify({ path: "/work/orchard" }));
+    const r = await writeView(join(dir, "trace-B.jsonl"), dir, {}, { projectPath: "/somewhere/else" });
+    const html = readFileSync(r.htmlPath, "utf8");
+    expect(html).toContain('"project":"orchard"');
+    expect(html).toContain('"projectPath":"/work/orchard"');
+  });
+
+  test("without a marker the caller's project stands", async () => {
+    const r = await writeView(join(dir, "trace-B.jsonl"), dir, {}, { projectPath: "/somewhere/else" });
+    expect(readFileSync(r.htmlPath, "utf8")).toContain('"project":"else"');
   });
 });

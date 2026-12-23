@@ -10,7 +10,7 @@ import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
 import { parseCliArgs, CliUsageError, captureTuning } from "./args";
 import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, traceLines } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
-import { createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
+import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
 import { extractSessionId } from "./summarize";
 import { termWrite, muteTerm, unmuteTerm } from "./termlog";
 import { writeView, resolveView, applySlice, followTrace, listTraceInfos, peekTrace, findTraceCarrier, truncationNotice, traceSizes, ViewError, VIEW_BYTES, type ViewOpts } from "./view";
@@ -40,6 +40,7 @@ import { createTraceLog } from "./trace-log";
 import { setIdentityRedaction } from "./redact";
 import { parseArgs } from "util";
 import type { TracePair, TraceStart } from "./types";
+import { firstPromptOfPair } from "./session";
 
 // Live-UI port: DEFAULT_PORT (8722 — TRAC on a phone keypad) lives in
 // instances.ts so the discovery sweep and the allocation walk stay one list.
@@ -437,6 +438,12 @@ async function runSpec(args: string[]) {
       console.error(`[cctrace] spec: cannot read ${parsed.values.diff}: ${(err as Error).message}`);
       process.exit(1);
     }
+    if (prev && prev.format !== CATALOG_FORMAT) {
+      console.error(
+        `[cctrace] spec: ${parsed.values.diff} is ${prev.format || "an unknown format"}, this is ${CATALOG_FORMAT}: ` +
+          `header values and streamed responses were recorded differently, so they diff with noise. Rebuild it with this version for a clean diff.`,
+      );
+    }
     console.log(renderSpecDiff(diffSpecCatalogs(prev, catalog)));
     return;
   }
@@ -447,6 +454,14 @@ async function runSpec(args: string[]) {
   } else {
     process.stdout.write(text + "\n");
   }
+}
+
+function openingPrompt(pairs: TracePair[]): string | undefined {
+  for (const p of pairs) {
+    const prompt = firstPromptOfPair(p);
+    if (prompt) return prompt.slice(0, 120);
+  }
+  return undefined;
 }
 
 // The --serve half of `cctrace view`: same target resolution, but the pairs
@@ -470,11 +485,10 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
   for (const w of result.warnings) log(`warning: ${w}`, C.yellow);
 
   const traceName = (result.sources[0] || target).replace(/\.jsonl(\.zst|\.gz)?$/, "");
-  // The header shows <project>/<trace-file>: the project is the traced
-  // repo — the cwd (whose store dir this is), a legacy ./.cctrace's parent,
-  // or the marker of an explicit --dir. projectPath must be that repo root
+  // The header names the traced repo: the marker of the store dir the trace
+  // sits in, else the cwd, a legacy ./.cctrace's parent, or an explicit --dir. projectPath must be that repo root
   // too — the UI relativizes tool-call file paths against it (wsRoot).
-  const projectRoot = viewProjectRoot(dirs);
+  const projectRoot = tracedProjectRoot(result.sourcePaths, dirs);
   const viewProject = basename(projectRoot);
   const viewTrace = basename(result.sources[0] || target);
   const viewTracePath = result.sourcePaths[0] || join(logDir, viewTrace);
@@ -530,6 +544,8 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
     logFile: resolve(viewTracePath),
     mode: "view",
     client,
+    // What the trace is about, so the runs page can name this viewer.
+    firstPrompt: openingPrompt(result.pairs),
     startedAt: new Date().toISOString(),
   });
   if (tailing) {
@@ -1004,7 +1020,7 @@ async function runExport(args: string[]) {
     const wire = wireTables();
     const sid = mainSessionId(result.pairs, wire);
     const client = (result.pairs.find((p) => p.client) || {}).client;
-    const md = renderTranscript(result.pairs, wire, { project: basename(viewProjectRoot(dirs)), client, sid });
+    const md = renderTranscript(result.pairs, wire, { project: basename(tracedProjectRoot(result.sourcePaths, dirs)), client, sid });
     await emit(md.endsWith("\n") ? md : md + "\n");
   }
   if (outPath) log(`Exported ${result.pairs.length} pairs from ${result.sources.join(", ")} → ${outPath}`, C.green);
@@ -1415,6 +1431,13 @@ function viewProjectRoot(dirs: TraceDirs): string {
   return projectPathOf(d) ?? (basename(d) === LEGACY_DIRNAME ? dirname(d) : d);
 }
 
+/** The project a loaded trace was recorded in. A trace opened by path can
+ * belong to any project, so its own store dir's marker comes before the cwd. */
+function tracedProjectRoot(sourcePaths: string[], dirs: TraceDirs): string {
+  const own = sourcePaths[0] ? projectPathOf(dirname(sourcePaths[0])) : null;
+  return own ?? viewProjectRoot(dirs);
+}
+
 /** Progress line for a big archive step — silent for small files. */
 function compressProgressPrinter(): (ev: { name: string; bytes: number }) => void {
   const SIZEABLE = 64 * 1024 * 1024;
@@ -1473,7 +1496,9 @@ ${C.yellow}SUBCOMMANDS:${C.reset} ${C.dim}(operate on saved traces; no proxy, no
                           Drop categories from saved traces (default drop:
                           telemetry,tokens,external — trims rows/noise, not disk).
   ${C.cyan}compact${C.reset} [--zstd]          Fold redundant bodies in saved traces (-95%+ on real
-                          sessions): superseded messages request bodies become
+                          sessions before Claude Code 2.1.289; its message-thread
+                          continues carry only deltas and are never stubbed):
+                          superseded messages request bodies become
                           stubs (the longest request per thread-epoch stays
                           full — the session view renders identically);
                           telemetry/external/bootstrap collapse to meta-only
@@ -1567,10 +1592,13 @@ ${C.yellow}OPTIONS:${C.reset}
                      direct with its normal non-proxy behavior. For the
                      rare tool that misbehaves behind a proxy (wrangler).
                      Costs only that host's ~100B tunnel audit line
-  --redact-ids       Also mask identity ids (session/user/device uuids) at
-                     capture time, for traces that will leave the machine
-                     (or set CCTRACE_REDACT_IDS=1). Credentials — tokens,
-                     keys, cookies — are ALWAYS redacted, flag or not
+  --redact-ids       Also mask identity ids (session/user/device uuids) and
+                     the safeguards classifier context (all but its version,
+                     platform, permission mode and flags: name, home, cwd,
+                     git state, paths) at capture time, for traces that will
+                     leave the machine (or set CCTRACE_REDACT_IDS=1).
+                     Credentials — tokens, keys, cookies — are ALWAYS
+                     redacted, flag or not
   --no-open          Don't auto-open browser
   --print-ca         Print the MITM CA cert path and exit
   --log NAME         Custom log file base name

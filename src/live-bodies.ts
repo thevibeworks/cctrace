@@ -1,7 +1,8 @@
 import { histLenOf, historyHas, isStubBody, lastMsgSig, stubPair, threadKeyOf, type StubKind } from "./compact";
 import { categorizeUrl } from "./categorize";
-import { contextComposition } from "./context";
+import { contextComposition, ctxThreadDelta } from "./context";
 import { extractCallInfo } from "./summarize";
+import { threadPrevId } from "./session";
 import type { TracePair } from "./types";
 
 interface Held {
@@ -9,6 +10,8 @@ interface Held {
   bytes: number;
   len: number;
   sig: string;
+  /** A message-thread body (create or continue): folded last. */
+  thread: boolean;
 }
 
 /** Request-body retention only. Responses and pair metadata remain available. */
@@ -32,11 +35,15 @@ export function createLiveBodies(bodyBytes: number, wire?: unknown) {
     (p as TracePair & { _ci?: unknown })._ci = extractCallInfo(p);
     // ...and the reading the body is about to take with it: ten numbers
     // that keep the Context view EXACT for this step instead of derived
-    // (src/context.ts ctxEffectiveBody is the fallback, not the plan).
+    // (src/context.ts ctxEffectiveBody is the fallback, not the plan). A
+    // message-thread continue keeps its delta's sums; the page adds its
+    // chain up from them (ctxThreadComposition).
     const composition = contextComposition(p);
+    const delta = ctxThreadDelta(p);
     delete (p as TracePair & { _ctxc?: unknown })._ctxc; // a memo, not wire data
     const folded = stubPair(p, keeper, kind);
     if (composition) (folded.request.body as { composition?: unknown }).composition = composition;
+    if (delta) (folded.request.body as { delta?: unknown }).delta = delta;
     p.request = folded.request;
     retainedBytes -= h.bytes;
     h.bytes = 0;
@@ -54,19 +61,25 @@ export function createLiveBodies(bodyBytes: number, wire?: unknown) {
       if (full.has(pair.id)) return [];
       const changed: TracePair[] = [];
       const modelCall = categorizeUrl(pair.request.url, pair.client, wire) === "messages";
+      const thread = modelCall && !!(pair.request.body as { thread?: unknown }).thread;
       const h: Held = { pair, bytes: Buffer.byteLength(JSON.stringify(pair.request.body)),
-        len: modelCall ? histLenOf(pair) : 0, sig: modelCall ? lastMsgSig(pair) : "" };
+        len: modelCall ? histLenOf(pair) : 0, sig: modelCall ? lastMsgSig(pair) : "", thread };
       full.set(pair.id, h);
       retainedBytes += h.bytes;
-      if (modelCall && h.len > 0) {
+      // A message-thread continue is a delta (nothing re-sends it, it
+      // re-sends nothing), and a side query never supersedes a thread's
+      // root: the chain's later windows are materialized from both.
+      if (modelCall && h.len > 0 && !threadPrevId(pair)) {
         const key = threadKeyOf(pair, wire);
         const prev = threads.get(key);
-        if (!prev || pair.request.timestamp >= prev.pair.request.timestamp) {
+        if (prev && prev.thread && !thread) {
+          // leave the thread's root alone
+        } else if (!prev || pair.request.timestamp >= prev.pair.request.timestamp) {
           if (prev && h.len >= prev.len && prev.sig && historyHas(pair, prev.sig)) {
             fold(prev, "superseded", pair.id, changed);
           }
           threads.set(key, h);
-        } else if (h.len <= prev.len && h.sig && historyHas(prev.pair, h.sig)) {
+        } else if ((prev.thread || !thread) && h.len <= prev.len && h.sig && historyHas(prev.pair, h.sig)) {
           // Arrived OLDER than the thread's candidate: the prior-session
           // preload reads the newest trace file first, and a late pair can
           // land out of order on a live run. The candidate already re-sent
@@ -76,8 +89,12 @@ export function createLiveBodies(bodyBytes: number, wire?: unknown) {
           fold(h, "superseded", prev.pair.id, changed);
         }
       }
+      // Oldest first, side bodies before message-thread bodies (every later
+      // step's window is materialized from those).
       while (retainedBytes > bodyBytes && full.size) {
-        fold(full.values().next().value!, "budgeted", "", changed);
+        let victim: Held | undefined;
+        for (const held of full.values()) { if (!held.thread) { victim = held; break; } }
+        fold(victim ?? full.values().next().value!, "budgeted", "", changed);
       }
       return changed;
     },

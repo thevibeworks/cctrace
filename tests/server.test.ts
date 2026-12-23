@@ -384,16 +384,75 @@ describe("dashboard", () => {
     expect(html).toContain("Number(i.port) + '/trace'");
   });
 
-  // A row must not repeat what its group header just said, and the rail's
-  // card must not be a truncated file name when the run's own words exist.
-  test("row identity drops what the grouping implies; the card joins its run", async () => {
+  // The runs page's own script, run for real: a tombstone and a viewer of the
+  // same trace, a live run, and the grammar every row follows.
+  async function runsPage(runs: any[], live: any[], self: any = {}) {
     const html = await (await fetch(`${base}/dashboard`)).text();
-    expect(html).toContain("{ project: groupBy !== 'project', client: groupBy !== 'client' }");
-    // The card reads the producing run's title/prompt off the tombstone that
-    // names the same trace, recorded name or resolved carrier.
-    expect(html).toContain("runs[k].logFile === file || runs[k].traceCarrier === file");
-    expect(html).toContain("if (lastSelf) renderSelf(lastSelf);");
+    const script = html.slice(html.lastIndexOf("<script>\n") + 9, html.lastIndexOf("</script>"));
+    const node = (tag: string): any => {
+      const el: any = {
+        tag, className: "", kids: [] as any[], dataset: {}, style: {}, attributes: {}, hidden: false, _text: "",
+        classList: { add() {}, remove() {}, toggle() { return false; } },
+        appendChild(c: any) { el.kids.push(typeof c === "string" ? { _text: c, kids: [] } : c); return c; },
+        setAttribute(k: string, v: string) { el.attributes[k] = v; },
+        removeAttribute() {}, focus() {},
+        querySelectorAll: () => [], querySelector: () => null,
+        get textContent() { return el._text + el.kids.map((k: any) => k.textContent ?? k._text ?? "").join(""); },
+        set textContent(v: string) { el._text = String(v); el.kids.length = 0; },
+        set innerHTML(v: string) { el._html = v; },
+      };
+      return el;
+    };
+    const els: Record<string, any> = {};
+    const doc = {
+      getElementById: (id: string) => (els[id] ||= node("#" + id)),
+      createElement: node, createTextNode: (t: string) => ({ _text: t, textContent: t, kids: [] }),
+      querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+      documentElement: node("html"), title: "",
+    };
+    const answers: Record<string, unknown> = { "/api/runs": runs, "/api/instances": live, "/api/self": self, "/api/store": null };
+    const fakeFetch = async (u: string) => ({ ok: true, json: async () => structuredClone(answers[u]) });
+    new Function("window", "document", "localStorage", "location", "fetch", "setInterval", "setTimeout", script)(
+      { addEventListener() {} }, doc, { getItem: () => null, setItem() {} }, { hash: "", hostname: "h.example" }, fakeFetch, () => 0, () => 0);
+    await Bun.sleep(5);
+    const rows = els.runs.kids.filter((r: any) => /^run\b/.test(r.className) && !/run-head/.test(r.className));
+    const cell = (r: any, cls: string) => r.kids.find((k: any) => k.className.split(" ").includes(cls))?.textContent;
+    return { els, rows, cell, heads: els.runs.kids.filter((r: any) => r.className === "ghead").map((r: any) => r.kids[0].textContent) };
+  }
+  const past = (over: any) => ({ project: "p", projectPath: "/x/p", client: "claude", mode: "mitm", traceExists: true,
+    startedAt: "2026-08-01T00:00:00.000Z", endedAt: "2026-08-01T01:30:00.000Z", ...over });
+
+  test("a run's title is what it was about: session title, else first prompt, never the client or a hash", async () => {
+    const { rows, cell } = await runsPage([
+      past({ id: "a", title: "fold the harness notes", firstPrompt: "please fix", endedAt: "2026-08-03T01:30:00.000Z" }),
+      past({ id: "b", firstPrompt: "<session> why is it\nslow </session> Write the title in", endedAt: "2026-08-02T01:30:00.000Z" }),
+      past({ id: "c", logFile: "/t/trace-9.jsonl", sessionId: "aabbccdd-1", client: "codex" }),
+    ], []);
+    expect(rows.map((r: any) => cell(r, "r-title"))).toEqual(["fold the harness notes", "why is it slow", "trace-9.jsonl"]);
+    for (const r of rows) expect(r.textContent).not.toMatch(/Claude|Codex|aabbccdd/);
+    // the client is a glyph that says its name on hover
+    expect(rows[2].kids[0].title).toBe("Codex");
+    expect(cell(rows[1], "r-ran")).toMatch(/^\d+h \d+m$|^1d/);
   });
+
+  test("live runs come first, groups included, and a viewer is named by the run it shows", async () => {
+    const { rows, cell, heads, els } = await runsPage([
+      past({ id: "new", projectPath: "/x/busy", firstPrompt: "newest finished", endedAt: "2026-08-09T01:30:00.000Z" }),
+      past({ id: "old", projectPath: "/x/quiet", firstPrompt: "the traced run", logFile: "/t/trace-1.jsonl", traceCarrier: "/t/trace-1.jsonl.zst" }),
+    ], [
+      { id: "v", port: 8723, mode: "view", projectPath: "/x/quiet", logFile: "/t/trace-1.jsonl.zst", startedAt: "2026-08-01T05:00:00.000Z", client: "claude" },
+    ], { id: "v", self: true, port: 8723, mode: "view", projectPath: "/x/quiet", logFile: "/t/trace-1.jsonl.zst", client: "claude" });
+    expect(heads).toEqual(["quiet", "busy"]);
+    expect(rows.map((r: any) => cell(r, "r-title"))).toEqual(["the traced run", "the traced run", "newest finished"]);
+    expect(rows[0].href).toBe("http://h.example:8723/trace");
+    expect(cell(rows[0], "r-live")).toContain("viewer on :8723");
+    expect(rows[1].href).toBe("/view/old");
+    // the bar names this server's run the way the trace page does
+    expect(els.ctx.textContent).toBe("quiet/the traced run");
+    // the group already says the project, so the column goes with it
+    expect(html_css(await (await fetch(`${base}/dashboard`)).text())).toContain(".by-project .r-proj { display: none; }");
+  });
+  const html_css = (html: string) => html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
 
   test("/view/<run-id> renders a past run's snapshot; unknown ids 404", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "cctrace-dashview-"));

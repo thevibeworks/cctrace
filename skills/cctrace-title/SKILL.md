@@ -1,15 +1,6 @@
 ---
 name: cctrace-title
-description: >
-  Name cctrace sessions with human titles by fanning the work out across
-  Claude Code subagents. Use whenever the user wants to title, name, label,
-  or rename their cctrace traces / sessions — "title my sessions", "name the
-  untitled traces", "give these runs proper names", "title everything in the
-  store", "rename this session". cctrace extracts each session's spine (the
-  human's prompts + the agent's final answers, no tool calls, no sub-agent
-  context); this skill turns those digests into titles and writes them back
-  so they show in the dashboard, `cctrace history`, the view picker and the
-  trace header. cctrace itself never calls a model — this skill is the namer.
+description: "Name cctrace sessions with human titles by fanning out across subagents. Use for title, name, label, or rename my cctrace traces or sessions. cctrace extracts each session's spine (prompts + final answers); this skill writes titles back for the dashboard, history, picker, and header."
 ---
 
 # cctrace-title — name captured sessions with subagents
@@ -40,15 +31,20 @@ project or across the whole store.
    `{ key, sid, source, storeDir, project, loops, digest }`
    - `digest` — the session spine: `[n] USER: …` / `[n] AGENT: …` lines, the
      human's prompts and the agent's FINAL answers only (tool calls, tool
-     results and sub-agent threads are already stripped). Long sessions are
-     front/back-weighted with a `[… N omitted …]` marker.
+     results, sub-agent threads and side queries are already stripped).
+     Long sessions are front/back-weighted with a `[… N omitted …]` marker.
+     On Claude Code 2.1.289+ traces the spine is read from the rebuilt
+     message-thread windows; a cctrace without thread support splits such
+     a session into many one-loop entries with no USER line — upgrade
+     cctrace before titling rather than naming the fragments.
    - `key` + `storeDir` — what you write the title back with.
 
    If the list is empty, tell the user everything is already named (or run
    with `--force` to redo) and stop.
 
 2. **Name each session — fan out.** Do NOT name them one at a time in the
-   main thread. Launch subagents (the Task tool) in parallel, batching the
+   main thread. Launch subagents (the Agent tool; Task on older Claude
+   Code) in parallel, batching the
    sessions across them (e.g. 8–12 per subagent for a large store). Give
    each subagent its slice of `{key, storeDir, digest}` entries and these
    naming rules:

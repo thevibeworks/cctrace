@@ -32,8 +32,8 @@ linked per-step decomposition (dsh's "browser"; ours is the context graph
 — see below). The sibling borrow is dsh's **Trajectory** tab, which reads
 an agent's path as a shape. That shipped as its own tab in 0.44 and was
 wrong: it is a READING of a thread, not a second thread. It is now the
-stream deck of this page (§The record stream), and the shape also rides
-the sessions rail as a gutter (§The trajectory gutter).
+stream deck of this page (§The record stream). For a while the shape also
+rode the session outline as a gutter (§The trajectory gutter).
 The third upstream is **Chrome DevTools' Performance panel** — for the
 shell, not the pixels: an overview strip that never scrolls, a brushed
 range that scopes everything below it, wheel-zoom around the cursor, and
@@ -41,16 +41,24 @@ detail decks that read the current selection instead of navigating away
 from it.
 What is NOT borrowed from dsh is its data problem: dsh folds
 a harness event log and must archive removed nodes to *approximately*
-reconstruct past steps. cctrace sits on the wire, and every captured
-`/v1/messages` (or Responses/Chat-Completions) request body IS the fully
-assembled context of that step. So:
+reconstruct past steps. cctrace sits on the wire, and the wire carries the
+fully assembled context of every step. Until Claude Code 2.1.289 each
+captured `/v1/messages` (or Responses/Chat-Completions) request body WAS
+that context. Since then most first-party requests are message-thread
+continues that carry only what is new since the response they name; the
+window is the chain of captured requests and responses back to the
+thread's `create` (§Message threads). So:
 
 - per-step composition is **exact** — no shadow-price protocol, no
-  removed-node archive, no "reconstruction is approximate" caveat. cctrace
+  removed-node archive, no "reconstruction is approximate" caveat — as
+  long as the step's own body, or its thread chain, is on the page. cctrace
   does fold bodies to fit a session on one page, but it measures the
   composition before dropping one, so the numbers stay the body's own
   (§Folded bodies); only the item-level detail is read from the request
-  that kept the same history, and the view says so where it does;
+  that kept the same history, and the view says so where it does. A
+  continue's sums add up along its thread chain even when its bodies were
+  folded; one whose chain is not on the page at all says so and never
+  draws its delta as the window;
 - every step carries the provider's own usage, so the estimate is always
   **anchored** to a real prompt-token count from the same wire pair.
 
@@ -207,6 +215,66 @@ takes BYTES, not the reading:
   panel says so and offers to load the recorded body from the trace, with
   the same one-body-at-a-time retention the requests detail panel uses
   (docs/live-resources.md).
+
+### Message threads (`ctxThreadBody`)
+
+Since Claude Code 2.1.289 (beta `message-threads-2026-08-12`, first-party
+traffic only) a conversation opens with a `create` request that carries the
+whole history, system and tools, and each later step is a
+`thread: {type: "continue", previous_message_id}` request carrying only the
+messages added since that response (a tool_result, a role:system note),
+usually without tools. When the provider-side thread expires the client
+sends a fresh `create` with the whole history again (a replay). The
+request body is no longer the window; the chain is.
+
+- `ctxEffectiveBody` routes a continue to `ctxThreadBody`, which walks
+  `previous_message_id` through the page's `pairOf` (it resolves response
+  message ids as well as pair ids; `pairIndex` builds the same map off the
+  page) back to the nearest step already materialized, or to the root. The
+  root is read through `ctxEffectiveBody`, so a folded `create` still
+  derives from its keeper. Then, forward: window = previous window + the
+  previous response as one assistant message + this request's messages.
+  System and tools come from the root; a continue that re-sent `tools`
+  replaces them from there on.
+- one message array per step, no block copies: every window shares the
+  request bodies' message objects and the responses' assembled blocks.
+  Memoized per pair, non-enumerable, so a memo never serializes into a
+  page. A 3400-step chain resolves without recursion.
+- composition does not need the window (`ctxThreadComposition`): a
+  continue's sums are ADDED UP along the chain — the root's composition
+  (its body, its keeper's copy, or the fold's stamp), then per step the
+  previous reply (responses are never folded) and the step's own delta
+  (`ctxThreadDelta`: its sums by category, message count, images, and
+  tools when re-sent, which replace the window's). Same numbers as the
+  materialized window, at O(delta) per step; walked back to the nearest
+  composed step, memoized, non-enumerable.
+- the folds stamp the delta: a folded continue's stub keeps `delta` the
+  way a folded create keeps `composition`, so every step whose chain is in
+  the trace keeps exact sums at any budget, in any arrival order. Measured
+  on a 1.1 GB threaded trace (3,356 continues, ~555 MB of thread request
+  bodies): main steps with sums went 71 -> 830 of 830 on the 32 MB view
+  fold and 103 -> 830 on the 64 MiB live fold, agent steps 180 -> 2,512 and
+  192 -> 2,512 of 2,512; on three other threaded traces folded past their
+  thread bodies, every step's sums equal the unfolded trace's.
+- unresolved: the window cannot be rebuilt on this page. Folded links
+  leave the sums and take the items: the panel says the window cannot be
+  drawn item by item and the sums were added up from what each step
+  carried. A link not on the page at all (the predecessor is in a trace
+  that is not loaded) leaves no composition: the panel says "Window not on
+  this page". Either way the step stays in its session and keeps its
+  usage, timing and cost. A miss is not memoized, so a link that arrives
+  later resolves.
+- the folds keep what they can: a continue never supersedes and is never
+  superseded, a side query never supersedes a thread root (nor keeps one
+  in `cctrace compact`), and the byte budget folds side bodies before
+  thread bodies (src/fold.ts, src/live-bodies.ts, src/compact.ts).
+- what a rebuilt window cannot see: edits the provider applies server-side
+  (`context_management`, e.g. clearing old thinking) are not on the wire,
+  so the rebuilt window may count blocks the model no longer saw. On five
+  2.1.337 traces the provider's prompt count runs 1.7-2.1x the chars/4
+  estimate on main steps (median per trace; pre-thread October traces:
+  1.6x). Full `create` bodies in the same traces read 1.4-2.1x, so the
+  rebuild is not what moved it; the cause is not established.
 
 ## The view (ui.ts)
 
@@ -371,8 +439,8 @@ The whole balance, repainted on every scrub (`ctxRepaintMargin` swaps
   selection whichever side the click came from. From the stream or the
   events deck, clicking a ledger line brings the window deck with it:
   it is a control on the graph, and the margin is beside every deck.
-- **this step** — clock, output, cache share, and both ways out (`turn NN
-  · step N →` into the sessions rail, `wire →` to the captured pair).
+- **this step** — clock, output, cache share, and both ways out (`Read 3.4`
+  into the conversation, `Open request` to the captured pair).
 - **heaviest tool schemas** — the standing cost, top 5 of N.
 - **where the money went** — the thread's bill by component and by
   model, and the legend for the overview's cost track; the bumps line
@@ -475,7 +543,7 @@ carries a dead tab:
 | content | what it is — the block(s) rendered with the requests detail's own renderers (a tool call fused with its result, the system blocks, a text/thinking block; a group's heaviest items as folds; a container's children ranked). The picked leaf's or record's own fold OPENS — the reader picked it to read it; a group's fifteen folds stay closed | always |
 | schema | the tool's declaration in the request that carried this call: description, input schema, and its standing cost — `≈N tokens in every request that carries it · #k of M tools by weight` (`ctxEnvelope` ranking). Not declared there = a server-side tool or a deferred schema, said so | a tool record / a `tool_use` item, carrying request loaded |
 | origin | the step it entered the window with (a pinnable chip), and the CARRY: `carried by N requests` and `≈tokens × N re-sent`. For an icicle item the count is exact — it is in the pinned step's window (content-verified), so it rode every request from its origin through the pin. For a stream record it runs forward to the next compaction/rewind boundary and says so: the window was rewritten there, and whether the record survived is that step's own reading. A reply and its calls are a step's OUTPUT: they enter with the next request, and the facet names the step that produced them too | a record with a turn, a leaf with a resolved origin |
-| wire | the carrying request in brief — the request row's figures without leaving the page: address and clock, model, status and stop reason (a failure in red with its error), duration and ttft, prompt by cache read / write / input with the cache share, output (and thinking), the step's ≈cost (the split on hover), and both ways out (`turn NN · step N →` into the rail, `wire →` to the pair) | a pick with a loaded carrying pair |
+| wire | the carrying request in brief — the request row's figures without leaving the page: address and clock, model, status and stop reason (a failure in red with its error), duration and ttft, prompt by cache read / write / input with the cache share, output (and thinking), the step's ≈cost (the split on hover), and both ways out (`Read 3.4` into the conversation, `Open request` to the pair) | a pick with a loaded carrying pair |
 
 The facet is a preference: it holds across picks (walking tool records
 with `schema` up stays on schema) and falls back to content when the new
@@ -661,27 +729,14 @@ arrive under it), the granularity, the pin, the filters and the fold
 state. Works identically in snapshots and `cctrace view` pages (pure
 client-side).
 
-## The trajectory gutter (the same shape, on the sessions rail)
+## The trajectory gutter (removed)
 
-The sessions rail is already a reading of the agent's path: its turn is
-the working-loop unit and its rows already carry compaction breaks,
-superseded exchanges and failed runs. What it lacked was MAGNITUDE, so it
-gets a gutter (`.tctx` in ui.ts, built in `epochTurnList`):
+The session outline carried a 30px track per step: how full the window was,
+split into cached and fresh. It went with the web rewrite. The outline says
+WHICH step, in words, and the same shape stands in this page's overview at
+a size that can be read. An outline row's hover still names the figures.
 
-- one 30px track per wire step, filled to how full the window was;
-- the fill SPLIT: the prefix read from cache (green) vs what was billed
-  fresh (amber). Stacked down the rail that column is the trajectory —
-  context climbs, a ✂ row drops it, the step after a boundary is
-  all-amber (cold), then green again;
-- non-wire rows (the human's prompts, superseded/failed runs) get an
-  invisible spacer, so the column holds and the rail's rhythm doesn't
-  break;
-- denominator: the model's window when models.dev knows it, else this
-  thread's own peak (same anchored-prompt > window guard as the view
-  above). The hover NAMES which — "context 212k · 61% of a 1m window" vs
-  "… of this thread's peak". Never a bar against an unstated scale.
-
-Every figure is provider-reported; nothing in the gutter is estimated.
+## Where the time goes
 
 dsh's Trajectory also reads the agent's path as TIME — three lanes (Input /
 Model / Tools). cctrace has that too, off its own attributed pairs

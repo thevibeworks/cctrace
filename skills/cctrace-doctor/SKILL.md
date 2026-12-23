@@ -17,9 +17,13 @@ description: >
 
 # cctrace-doctor — read one session's context, say what to cut
 
-Every request a traced agent makes carries its whole assembled context.
-`cctrace doctor` reads one session's main thread, takes its latest request
-window (the exact context the model last saw), and reports its
+The wire carries every step's whole assembled context: the request body,
+or, for the message-thread continues Claude Code sends since 2.1.289
+(only the messages new since the previous response, no tools), the chain
+of requests and responses back to the thread's `create`. `cctrace doctor`
+reads one session's main thread, takes its latest request window (the
+exact context the model last saw, rebuilt from the chain where it is a
+continue, the same way the Context view does), and reports its
 composition, its duplicates, its injections and its timeline, plus the
 findings a fixed rule set fires. You turn that into a diagnosis the user
 can act on: what is noise, what is repeated, what harms attention, and
@@ -54,7 +58,7 @@ what lever removes it.
      user / inject / assistant / toolResult / total), `share` in %,
      `actual` (the provider's prompt-token count: input + cacheRead +
      cacheWrite), `calibration` = actual/est, `unaccounted` = the tokens
-     the body does not show at 4 chars/token.
+     the window does not show at 4 chars/token.
    - `signal` — the attention split: `task` (the human's words + the
      model's prose), `overhead` (system + schemas + injections), `work`
      (tool results, tool calls, thinking).
@@ -175,14 +179,25 @@ what lever removes it.
 
 ## Honesty rules (cctrace's own)
 
-- Every token figure from the body is an ESTIMATE (≈4 chars/token); the
+- Every token figure from the window is an ESTIMATE (≈4 chars/token); the
   provider count in `window.actual` is the truth for that step. Write
   "≈" on estimates, never on `actual`. Dense content (code, JSON, CJK)
   and anything the provider expands server-side make `calibration` run
   above 1 — shares still rank, absolute figures do not; say so once.
+  On Claude Code 2.1.337 traces it sits around 1.7-2.1 on main steps
+  (pre-thread October traces: about 1.6), for rebuilt and full-body windows
+  alike, cause not established. A calibration finding there is the norm,
+  not a broken trace. Edits the provider makes server-side
+  (`context_management`, e.g. cleared thinking) are not on the wire, so a
+  rebuilt window can count blocks the model no longer saw.
 - The window is the MAIN thread's by default. Subagent windows are
   separate contexts; `session.threads[]` lists them with their peaks —
   diagnose one with `--thread` before claiming anything about it.
+  Full-history side queries (summary extraction and other request-class
+  `auxiliary` calls) are utility threads, never the main window.
+- A continue whose chain is not in the trace (a session resumed from an
+  earlier trace that was not loaded) has no window; doctor skips it and
+  diagnoses the latest step that has one. Say which step you read.
 - A finding is a threshold that fired, not a verdict; `rule` says which.
   Argue with the rule when the context justifies it (a 20k CLAUDE.md can
   be exactly right for a repo the agent must never misread).

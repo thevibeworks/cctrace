@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.55.1
 
 - Fixed: two cctrace processes archiving the same trace could delete it. One that saw the file grow removed the archive the other had just finished, after the other had removed the original (seen in up to 2 of 5 staged runs, since 0.41). An archive is now checked before it takes its name, and never replaces one it did not read.
 - Fixed: `purge` and `compact` could drop calls that a run recorded while they rewrote its file (6 calls in each of 5 staged runs, since 0.12). They now leave a file that is being recorded alone and say so, and give up on any file that changes before the rewrite is in place.

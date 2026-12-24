@@ -294,6 +294,11 @@ export function planDecisions(pairs: (TracePair | null)[], categorize: Categoriz
  * bodies (src/fold.ts, rule 2 — never written to disk). */
 export type StubKind = "superseded" | "budgeted";
 
+/** The first `n` chars as a string of their own. A plain slice keeps the whole
+ * string it was cut from in memory: 1 MB behind 2,000 characters. */
+const copyHead = (s: string, n: number): string =>
+  s.length <= n ? s : Buffer.from(s.slice(0, n), "utf16le").toString("utf16le");
+
 /** Fold a superseded messages request body to its reconstruction stub. */
 export function stubPair(p: TracePair, keptPairId: string, kind: StubKind = "superseded"): TracePair {
   const body: any = p.request.body;
@@ -306,7 +311,7 @@ export function stubPair(p: TracePair, keptPairId: string, kind: StubKind = "sup
     kind,
     model: body?.model ?? null,
     historyLen: histLenOf(p),
-    firstUserText: String(text || "").slice(0, STUB_TEXT_CHARS),
+    firstUserText: copyHead(String(text || ""), STUB_TEXT_CHARS),
     keptPairId,
     droppedBytes: bodySize(body),
   };

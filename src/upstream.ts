@@ -64,7 +64,9 @@ export function createUpstream(opts: {
   sleep?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
   report?: (line: string) => void;
 } = {}) {
-  const send = opts.fetch ?? ((url, init) => fetch(url, init));
+  // Bun gives up on a server that is silent for 5 minutes. How long to wait
+  // for a model is the client's call: it hangs up when it has had enough.
+  const send = opts.fetch ?? ((url, init) => fetch(url, { ...init, timeout: false } as RequestInit));
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? delay;
   const report = (line: string) => { try { (opts.report ?? termWrite)(line); } catch {} };

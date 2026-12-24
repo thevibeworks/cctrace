@@ -86,10 +86,12 @@ function ctxOrdLbl(addr, pairId) {
 // The thread's context window: models.dev limit.context (modelWindow),
 // 1m when the wire's anthropic-beta header says context-1m. 0 = unknown
 // — occupancy renders without a %, never a made-up denominator.
+// Asked once per step drawn, and threadWireFacts walks the whole thread.
+const ctxWindowMemo = new WeakMap(); // threads are rebuilt when the wire changes
 function ctxWindowOf(t) {
-  const wf = threadWireFacts(t);
-  if (wf.ctx1m) return 1000000;
-  return modelWindow(t.model);
+  let w = ctxWindowMemo.get(t);
+  if (w === undefined) ctxWindowMemo.set(t, w = threadWireFacts(t).ctx1m ? 1000000 : modelWindow(t.model));
+  return w;
 }
 
 function ctxStepTotal(s) { return s.actualIn != null ? s.actualIn : s.est; }

@@ -8,6 +8,7 @@ function getThreads() {
   // between two boundaries sees the same wire, so scrubbing stays cheap.
   // A slice narrows the source to its window first — the session
   // rebuilds from exactly the pairs the slice (and its export) holds.
+  if (!replay.active && !sliceActive() && sessionCache.key === sessionRevision + ':live') return sessionCache.threads;
   const relevant = pairs.filter(p => p._cat === 'messages' || p._cat === 'tokens');
   const base = replay.active ? slicePairs(relevant) : relevant;
   const a = replay.active ? ((anchorAt(replayEvents(base), replay.cursor) || { id: '^' }).id) : 'live';
@@ -95,9 +96,15 @@ function stepLabel(turn) {
 }
 
 // The thread a wire request belongs to (null for traffic outside any).
+let pairThread = { of: null, map: new Map() };
 function threadOfPair(id) {
-  for (const t of getThreads()) if ((t.pairIds || []).indexOf(id) !== -1) return t;
-  return null;
+  const threads = getThreads();
+  if (pairThread.of !== threads) {
+    const map = new Map();
+    for (const t of threads) for (const p of t.pairIds || []) if (!map.has(p)) map.set(p, t);
+    pairThread = { of: threads, map };
+  }
+  return pairThread.map.get(id) || null;
 }
 function hasConversation() {
   for (const p of pairs) if (p._cat === 'messages') return getThreads().some(t => t.kind === 'chat');

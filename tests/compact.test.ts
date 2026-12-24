@@ -349,3 +349,25 @@ describe("rewind guard (devlog 2026-07-17 decision 4)", () => {
     expect(stub.has(2)).toBe(false);
   });
 });
+
+describe("what a folded request keeps in memory", () => {
+  const big = (n: number) => ({
+    id: `b${n}`, request: { timestamp: n, method: "POST", url: "https://api.anthropic.com/v1/messages", headers: {},
+      body: JSON.parse(JSON.stringify({ model: "m", messages: [{ role: "user", content: `${n} `.padEnd(1 << 20, "x") }] })) },
+  }) as any;
+
+  test("the first words of a large message, not the message", () => {
+    Bun.gc(true);
+    const before = process.memoryUsage().heapUsed;
+    const stubs = Array.from({ length: 100 }, (_, i) => stubPair(big(i), "kept"));
+    Bun.gc(true);
+    expect((process.memoryUsage().heapUsed - before) / (1 << 20)).toBeLessThan(20); // 100 MB went in
+    expect((stubs[7]!.request.body as any).firstUserText).toBe("7 ".padEnd(2000, "x"));
+  });
+
+  test("a head cut inside an emoji is the same head as before", () => {
+    const p = big(0);
+    p.request.body.messages[0].content = "x".repeat(1999) + "\u{1F600} and more";
+    expect((stubPair(p, "kept").request.body as any).firstUserText).toBe("x".repeat(1999) + "\ud83d");
+  });
+});

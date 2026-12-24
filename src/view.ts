@@ -1,7 +1,7 @@
 import { existsSync, statSync, writeFileSync, openSync, readSync, closeSync } from "fs";
 import { join, basename, dirname, relative, resolve } from "path";
 import { renderSnapshot, verifySnapshot, type PageMeta } from "./ui";
-import { readTracePairs, traceLines, tracePairs, listTraceEntries, runFiles, runDiskBytes, runKey, newestFirst, isPart, TAIL_BYTES, type TraceParseStats, type TraceDirArg, type ReadTraceOpts, type ReadTraceResult } from "./history";
+import { readTracePairs, traceLines, tracePairs, listTraceEntries, partsOnce, runFiles, runDiskBytes, runKey, newestFirst, isPart, TAIL_BYTES, type TraceParseStats, type TraceDirArg, type ReadTraceOpts, type ReadTraceResult } from "./history";
 import { createFold, type FoldOpts, type FoldResult } from "./fold";
 import { traceFacts } from "./session-index";
 import { createUnpacker } from "./pack";
@@ -121,12 +121,14 @@ function htmlSibling(tracePath: string): string {
  * project's dir under <data-dir>/traces, tried last by the same names) —
  * so callers must not conclude "gone" from one stat. Returns the first
  * candidate that exists, or null when the trace truly isn't reachable here
- * (deleted, or written by another container/host and never adopted).
+ * (deleted, or written by another container/host and never adopted). To
+ * resolve many runs, share one `partsOnce()` between the calls.
  */
 export function findTraceCarrier(
   logFile: string,
   sessionId?: string,
   storeDir?: string,
+  partsOf?: ReturnType<typeof partsOnce>,
 ): { path: string; bytes: number } | null {
   const forms = (stem: string) => [stem, `${stem}.zst`, `${stem}.gz`];
   const candidates: string[] = [];
@@ -140,7 +142,7 @@ export function findTraceCarrier(
   for (const path of candidates) {
     try {
       const st = statSync(path);
-      if (st.isFile()) return { path, bytes: runDiskBytes(path) };
+      if (st.isFile()) return { path, bytes: runDiskBytes(path, partsOf) };
     } catch {}
   }
   return null;

@@ -255,27 +255,44 @@ export const runKey = (path: string): string => join(resolve(dirname(path)), run
 
 const partNumber = (path: string): number => Number(TRACE_NAME.exec(basename(path))?.[2] ?? Infinity);
 
+/** The closed parts in one dir, by run and part number. */
+type RunParts = Map<string, Map<number, string>>;
+
+function partsIn(dir: string): RunParts {
+  const runs: RunParts = new Map();
+  for (const { name, path } of listTraceEntries(dir)) {
+    if (!isPart(name)) continue;
+    const run = runNameOf(name), n = partNumber(name);
+    const parts = runs.get(run) ?? new Map<number, string>();
+    runs.set(run, parts);
+    // Both forms exist for a moment while a part is archived; the plain one
+    // is the original until it is gone.
+    if (!parts.has(n) || name.endsWith(".jsonl")) parts.set(n, path);
+  }
+  return runs;
+}
+
+/** partsIn for one pass over many runs: lists each dir once. */
+export function partsOnce(): typeof partsIn {
+  const seen = new Map<string, RunParts>();
+  return (dir) => {
+    let runs = seen.get(dir);
+    if (!runs) seen.set(dir, runs = partsIn(dir));
+    return runs;
+  };
+}
+
 /** Every file of the run `path` names, oldest first and `path` last. A part
  * names only itself. */
-export function runFiles(path: string): string[] {
-  const parts = new Map<number, string>();
-  if (!isPart(path)) {
-    const run = runNameOf(path);
-    for (const { name, path: file } of listTraceEntries(dirname(path))) {
-      if (!isPart(name) || runNameOf(name) !== run) continue;
-      // Both forms exist for a moment while a part is archived; the plain one
-      // is the original until it is gone.
-      const n = partNumber(name);
-      if (!parts.has(n) || name.endsWith(".jsonl")) parts.set(n, file);
-    }
-  }
-  return [...[...parts].sort(([a], [b]) => a - b).map(([, file]) => file), path];
+export function runFiles(path: string, partsOf = partsIn): string[] {
+  const parts = isPart(path) ? undefined : partsOf(dirname(path)).get(runNameOf(path));
+  return [...[...(parts ?? [])].sort(([a], [b]) => a - b).map(([, file]) => file), path];
 }
 
 /** What a run occupies on disk, all its files together. */
-export function runDiskBytes(path: string): number {
+export function runDiskBytes(path: string, partsOf = partsIn): number {
   let bytes = 0;
-  for (const file of runFiles(path)) { try { bytes += statSync(file).size; } catch { /* raced away */ } }
+  for (const file of runFiles(path, partsOf)) { try { bytes += statSync(file).size; } catch { /* raced away */ } }
   return bytes;
 }
 

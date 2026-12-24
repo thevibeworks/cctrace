@@ -2,7 +2,7 @@
 // archives or purges it. These tests put such a writer in the middle of a
 // slow step and check that nothing it wrote is lost.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { applyCompact, planCompact } from "../src/compact";
@@ -54,6 +54,19 @@ describe("archiving a trace another process archives too", () => {
     let decoded = false;
     await traceFacts(zst(), () => { decoded = true; });
     expect(decoded).toBe(false);
+  });
+
+  test("the session index is read again after another process wrote it", async () => {
+    for (const n of ["a", "b"]) writeFileSync(join(dir, `trace-${n}.jsonl`), line(pair(n)));
+    const facts = async (n: string) => { let read = false; const { sids } = await traceFacts(join(dir, `trace-${n}.jsonl`), () => { read = true; }); return { read, sids: [...sids] }; };
+    await facts("a");
+    await facts("b");
+    const index = join(dir, "sessions.json");
+    const theirs = JSON.parse(readFileSync(index, "utf8"));
+    theirs.files["trace-b.jsonl"].sids = ["from-another-process"];
+    writeFileSync(`${index}.1.tmp`, JSON.stringify(theirs));
+    renameSync(`${index}.1.tmp`, index);
+    expect(await facts("b")).toEqual({ read: false, sids: ["from-another-process"] });
   });
 
   test("an older view of the trace does not replace a fuller archive", async () => {
@@ -194,4 +207,16 @@ describe.if(existsSync("/dev/full"))("on a full disk", () => {
     expect(ids(path())).toEqual(["a", "t"]);
     expect(leftovers()).toEqual([]);
   });
+});
+
+// The helper is best-effort and quiet: a mistake in it shows only as traces
+// that stay plain.
+test("the exit helper archives the runs folded into its job, parts and all", async () => {
+  const files = ["trace-1", "trace-2", "trace-2.part001"].map((n) => join(dir, `${n}.jsonl`));
+  files.forEach((f, i) => writeFileSync(f, line(pair(`p${i}`))));
+  const job = join(dir, "seal-job.json");
+  writeFileSync(job, JSON.stringify({ dataDir: dir, logFile: files[0], logDir: dir, readDirs: [dir], noCompress: false, fresh: false, noAutoMerge: true, sids: [], extraFiles: [files[1]] }));
+  const run = Bun.spawn(["bun", join(import.meta.dir, "../src/cli.ts"), "__seal", job], { env: { ...process.env, CCTRACE_DATA_DIR: dir }, stdout: "ignore", stderr: "ignore" });
+  await run.exited;
+  expect(readdirSync(dir).filter((f) => f.startsWith("trace-")).sort()).toEqual(["trace-1.jsonl.zst", "trace-2.jsonl.zst", "trace-2.part001.jsonl.zst"]);
 });

@@ -5,6 +5,10 @@
 - Fixed: two cctrace processes archiving the same trace could delete it. One that saw the file grow removed the archive the other had just finished, after the other had removed the original (seen in up to 2 of 5 staged runs, since 0.41). An archive is now checked before it takes its name, and never replaces one it did not read.
 - Fixed: `purge` and `compact` could drop calls that a run recorded while they rewrote its file (6 calls in each of 5 staged runs, since 0.12). They now leave a file that is being recorded alone and say so, and give up on any file that changes before the rewrite is in place.
 - A full disk no longer leaves half-written `.tmp` files behind, no longer stops `purge` or `compact` halfway, and is reported as what it is instead of "changed since the plan". When calls could not be written to the trace, the closing summary says how many and why.
+- Fixed: a model call that stayed silent for 5 minutes was cut off by cctrace (the runtime's default limit, since the first release). There is no limit now; the client decides when to give up.
+- Fixed: a live run kept the whole first message of every folded request in memory. 1,000 turns that open with a 1 MB message held 1,036 MB and now hold 79 MB.
+- The Session view draws a new call faster: 1,742 -> 520 ms at 2,000 calls and 451 -> 260 ms at 1,000, with the same page.
+- The runs page and new sessions no longer slow down with the square of a project's traces: at 2,000 traces the runs list takes 37 ms (was 771) and a new session id 19 ms (was 614).
 
 ## 0.55.0
 

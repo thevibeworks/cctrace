@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, utimesSync, readFileSyn
 import { join } from "path";
 import { tmpdir } from "os";
 import { resolveView, applySlice, findTraceCarrier, ViewError, writeView } from "../src/view";
+import { partsOnce } from "../src/history";
 
 const SID_A = "4f9a2c1e-1111-2222-3333-444444444444";
 const SID_B = "9e8d7c6b-aaaa-bbbb-cccc-dddddddddddd";
@@ -270,4 +271,21 @@ describe("a trace names the project it was recorded in", () => {
     const r = await writeView(join(dir, "trace-B.jsonl"), dir, {}, { projectPath: "/somewhere/else" });
     expect(readFileSync(r.htmlPath, "utf8")).toContain('"project":"else"');
   });
+});
+
+// The runs page resolves every finished run. Listing the project dir for each
+// one made it runs x files: 771 ms for 2,000 runs.
+test("resolving many runs lists their dir once", () => {
+  const d = mkdtempSync(join(tmpdir(), "cctrace-parts-"));
+  try {
+    for (const run of ["trace-1", "trace-2"]) {
+      writeFileSync(join(d, `${run}.jsonl`), "live\n");
+      writeFileSync(join(d, `${run}.part001.jsonl.zst`), "12345");
+    }
+    const partsOf = partsOnce();
+    expect(findTraceCarrier(join(d, "trace-1.jsonl"), undefined, undefined, partsOf)?.bytes).toBe(10);
+    writeFileSync(join(d, "trace-2.part002.jsonl"), "not seen by this pass");
+    expect(findTraceCarrier(join(d, "trace-2.jsonl"), undefined, undefined, partsOf)?.bytes).toBe(10);
+    expect(findTraceCarrier(join(d, "trace-2.jsonl"))?.bytes).toBe(31);
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });

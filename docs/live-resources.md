@@ -120,7 +120,8 @@ written, and an egress proxy's dial timeout surfaces as a certificate
 verification error in Bun, which is why TLS is in the set. The default window for starting retries is 30 seconds,
 with 1/2/4/8-second backoff and at most six attempts. `--upstream-retry`
 accepts 0–60 seconds. Attempt duration counts against the window; it is not
-a new timeout on an in-flight connection or long model inference. Client
+a timeout on an in-flight connection or long model inference: cctrace sets
+no limit there, and switches off Bun's own (5 silent minutes). Client
 cancellation stops waiting/retrying before response headers. Subsequent
 streaming keeps the existing response pump's disconnect behavior.
 
@@ -136,7 +137,8 @@ buffer and appear after the agent exits; they do not write over its screen.
 Recorded failures are available immediately in the request inspector.
 Recording callback failures are contained so they cannot turn a successful
 upstream response into an agent failure; a recording gap and recovery are
-reported through the same terminal mechanism. There is no disk spool for
+reported through the same terminal mechanism, and the closing summary counts
+the calls that are missing. There is no disk spool for
 recovering bytes lost while storage was unavailable.
 
 ## Many sessions in one run

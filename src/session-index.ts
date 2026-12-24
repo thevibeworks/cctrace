@@ -51,10 +51,20 @@ const stampOf = (path: string) => {
   return { size: st.size, mtime: Math.floor(st.mtimeMs), ino: st.ino };
 };
 
+/** The last index read. A pass over a dir asks once per file, and parsing it
+ * each time costs files x files. Every write is a new file (tmp + rename),
+ * so its stamp tells when to read again. */
+let lastIndex = { path: "", size: 0, mtimeMs: 0, ino: 0, entries: {} as Entries };
+
 function readIndex(dir: string): Entries {
+  const path = join(dir, INDEX_NAME);
   try {
-    const parsed = JSON.parse(readFileSync(join(dir, INDEX_NAME), "utf8"));
-    return parsed?.v === 1 && parsed.files && typeof parsed.files === "object" ? parsed.files : {};
+    const { size, mtimeMs, ino } = statSync(path);
+    if (lastIndex.path === path && lastIndex.size === size && lastIndex.mtimeMs === mtimeMs && lastIndex.ino === ino) return lastIndex.entries;
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    const entries: Entries = parsed?.v === 1 && parsed.files && typeof parsed.files === "object" ? parsed.files : {};
+    lastIndex = { path, size, mtimeMs, ino, entries };
+    return entries;
   } catch { return {}; }
 }
 

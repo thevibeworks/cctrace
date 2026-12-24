@@ -121,3 +121,14 @@ test("a throwing recorder or diagnostic sink cannot fail forwarding", () => {
   expect(logs[0]).toContain("capture gap");
   expect(logs[1]).toContain("resumed");
 });
+
+// Bun's fetch gives up after 5 silent minutes unless told not to (measured:
+// TimeoutError at 304 s). A model may think longer than that.
+test("a model call has no time limit of ours", async () => {
+  const real = globalThis.fetch;
+  let init: { timeout?: unknown } | undefined;
+  globalThis.fetch = (async (_url: string, i: object) => { init = i; return new Response("ok"); }) as unknown as typeof fetch;
+  try { await createUpstream().fetch("https://api.anthropic.com/v1/messages", { method: "POST" }, true); }
+  finally { globalThis.fetch = real; }
+  expect(init?.timeout).toBe(false);
+});

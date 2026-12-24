@@ -9,7 +9,7 @@ import { categorizeUrl } from "./categorize";
 import { extractSessionId } from "./summarize";
 import { firstPromptOfPair } from "./session";
 import { wireTables } from "./clients";
-import { createPriorLoader, loadTraceFiles, tracePairs, findPair, listTraceEntries, runFiles } from "./history";
+import { createPriorLoader, loadTraceFiles, tracePairs, findPair, listTraceEntries, partsOnce, runFiles } from "./history";
 import { termWrite } from "./termlog";
 import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, PORT_WALK, type InstanceInfo } from "./instances";
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
@@ -619,8 +619,9 @@ export function createServer(config: ServerConfig) {
         // merge/compress, so fresher than anything stamped at exit).
         const list = config.dataDir ? listPastRuns(config.dataDir) : [];
         const titleOf = config.dataDir ? titleLookup(config.dataDir) : () => "";
+        const partsOf = partsOnce();
         return Response.json(list.map((i) => {
-          const carrier = i.logFile ? findTraceCarrier(i.logFile, i.sessionId, storeDirFor(config.dataDir, i)) : null;
+          const carrier = i.logFile ? findTraceCarrier(i.logFile, i.sessionId, storeDirFor(config.dataDir, i), partsOf) : null;
           const title = titleOf(i);
           return {
             ...i,

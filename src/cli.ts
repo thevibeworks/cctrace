@@ -8,7 +8,7 @@ import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
 import { parseCliArgs, CliUsageError, captureTuning } from "./args";
-import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, tracePairs, runFiles, runDiskBytes, isPart, type TraceParseStats } from "./history";
+import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, tracePairs, partsOnce, runFiles, runDiskBytes, isPart, type TraceParseStats } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
 import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
 import { extractSessionId } from "./summarize";
@@ -617,8 +617,8 @@ async function runPs(args: string[]) {
 // and containers sharing the dir. `ps` answers "what's running"; history
 // answers "what ran".
 /** Where a registry entry's trace lives now, store fallback included. */
-function carrierOf(r: InstanceInfo) {
-  return r.logFile ? findTraceCarrier(r.logFile, r.sessionId, r.projectPath ? projectTraceDir(DATA_DIR, r.projectPath) : undefined) : null;
+function carrierOf(r: InstanceInfo, partsOf?: ReturnType<typeof partsOnce>) {
+  return r.logFile ? findTraceCarrier(r.logFile, r.sessionId, r.projectPath ? projectTraceDir(DATA_DIR, r.projectPath) : undefined, partsOf) : null;
 }
 
 async function runHistory(args: string[]) {
@@ -645,8 +645,9 @@ async function runHistory(args: string[]) {
     .sort((a, b) => seen(b).localeCompare(seen(a)));
   const limit = parsed.values.all ? runs.length : Math.max(1, parseInt((parsed.values.limit as string) || "30", 10));
   const shown = runs.slice(0, limit);
+  const partsOf = partsOnce();
   if (parsed.values.json) {
-    console.log(JSON.stringify(shown.map((r) => ({ ...r, traceHere: !!carrierOf(r) })), null, 2));
+    console.log(JSON.stringify(shown.map((r) => ({ ...r, traceHere: !!carrierOf(r, partsOf) })), null, 2));
     return;
   }
   if (!shown.length) {
@@ -668,7 +669,7 @@ async function runHistory(args: string[]) {
     prompt: (titleOf(r) || r.firstPrompt || "").replace(/\s+/g, " ").slice(0, 48),
     // A tombstone from another container may name a trace that doesn't
     // resolve here — list it (it happened), but dimmed as not-openable.
-    here: !!carrierOf(r),
+    here: !!carrierOf(r, partsOf),
   }));
   const w = (k: "when" | "state" | "client" | "project" | "session", h: string) => Math.max(h.length, ...rows.map((r) => r[k].length));
   const widths = { when: w("when", "WHEN"), state: w("state", "STATE"), client: w("client", "CLIENT"), project: w("project", "PROJECT"), session: w("session", "SESSION") };
@@ -1967,7 +1968,7 @@ async function sealTrace(opts: RunOpts, logFile: string, sids: Set<string>, extr
   const onProgress = compressProgressPrinter();
   // Parts still plain: closed moments ago, or their helper died.
   const parts = runFiles(logFile).filter(isPart);
-  for (const f of [...extraFiles.flatMap(runFiles), ...parts].filter((f) => f.endsWith(".jsonl"))) {
+  for (const f of [...extraFiles.flatMap((f) => runFiles(f)), ...parts].filter((f) => f.endsWith(".jsonl"))) {
     if (opts.noCompress || !existsSync(f)) continue;
     try { await restFile(f, undefined, onProgress); } catch { /* the sweep gets it later */ }
   }

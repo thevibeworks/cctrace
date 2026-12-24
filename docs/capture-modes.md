@@ -65,7 +65,8 @@ bug that makes you question your life choices at 2 AM.
 Every run writes into the store -- `~/.local/share/cctrace/traces/<project-key>/`,
 one dir per project cwd (or `--dir`); see [docs/design/store.md](design/store.md):
 
-- `trace-<timestamp>.jsonl` -- one request/response pair per line
+- `trace-<timestamp>.jsonl` -- one request/response pair per line; content an
+  earlier line holds is named by number (`cctrace export --jsonl` writes it out)
   (machine-readable), plain while the run is live and archived to
   `.jsonl.zst` at exit (40-90x smaller; `--no-compress` keeps it plain).
   That file IS the trace: `cctrace view` reopens it in the web UI anytime

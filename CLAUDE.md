@@ -37,7 +37,9 @@ src/
 ├── history.ts      # Streaming trace readers (traceLines/readTracePairs: plain/.zst/.gz, line
 │                   #   by line, tail budget TAIL_BYTES = newest 256 MB) + cross-run session
 │                   #   continuity: find prior traces by session_id, newest first, one budget;
-│                   #   newest-prior-session guess for --continue preload. A reader can
+│                   #   newest-prior-session guess for --continue preload. One scan at a time
+│                   #   (createPriorLoader), index first. runFiles = the parts of one run.
+│                   #   A reader can
 │                   #   FOLD as it reads (onKeep/weigh/onDrop): the live server's preload
 │                   #   holds the folded page, not the parsed tail, and the ring charges
 │                   #   the folded size so the same budget reaches further back
@@ -49,8 +51,19 @@ src/
 ├── upstream.ts     # Model-call forwarding for mitm: bounded retries for
 │                   #   pre-send failures (connect/DNS/TLS handshake), manual redirects, and the
 │                   #   cctrace-generated 502 that carries the failure as trace data
-├── trace-log.ts    # The .jsonl sink: append a pair, remember its offset, read one back
-│                   #   without retaining a body (identity-verified, scan after a rewrite)
+├── pack.ts         # The trace LINE format (docs/design/store.md): a line stores what is
+│                   #   new and names what an earlier line holds by number — items of
+│                   #   input/messages/tools/system as runs, long strings (screenshots,
+│                   #   instructions) as blobs. Lossless to the byte; windows of 256 MB so
+│                   #   any file reads on its own. Every reader goes through createUnpacker,
+│                   #   every rewriter through rewriteLines
+├── session-index.ts # sessions.json per project dir: which sessions a trace file holds and
+│                   #   what it decodes to, so a new session id costs a lookup, not a decode.
+│                   #   A cache keyed by size + mtime, written by the archive's verify pass
+├── trace-log.ts    # The .jsonl sink: append a packed pair, remember where it and its content
+│                   #   are, read one back without retaining a body (identity-verified, scan
+│                   #   after a rewrite). Closes the file as .partNNN every ~256 MB; a child
+│                   #   (`cctrace __seal-part`) archives the part while the run goes on
 ├── termlog.ts      # Terminal guard: cctrace output buffers while the traced TUI owns the screen, flushes at exit
 ├── title.ts        # `cctrace title`: the DATA layer for session naming — extract a
 │                   #   session's SPINE (human prompts + agent final answers, main chat
@@ -398,9 +411,9 @@ A live run writes plain `.jsonl`; at exit it archives its trace to
 `applyCompress`: streamed, decode-verified before the plain source is
 unlinked, two attempts because a tunnel closing as the child dies can log
 its meta pair mid-compress), THEN auto-merges its sessions (the fresh
-`.zst` reads like any source; the id scan streams via `traceLines` and a
-session with a source over `MERGE_MAX_SOURCE_BYTES` = 1 GiB is blocked
-with the reason, never attempted), archives what the merge wrote, and
+`.zst` reads like any source; the session index says which files matter and a
+session whose sources pass `MERGE_MAX_SOURCE_BYTES` = 1 GiB, together or
+alone, is blocked with the reason, never attempted), archives what the merge wrote, and
 sweeps the dir for plain leftovers of killed runs (`planStaleSweep`:
 minted `trace-*`/`session-*` names only, idle > 24h, not this run's file,
 not any heartbeat-fresh registry logFile — matched as recorded AND as
@@ -576,8 +589,15 @@ does not support the legacy node mode (needs repo sources).
   what matters). Capture itself stays plain: tail-able, torn-line
   recoverable, and the compressed form is verified before the plain one
   goes. Streaming compression of the LIVE file was rejected — every reader
-  would need frame-aware tailing for a peak-disk win that only matters in
-  the multi-GB-single-run case `compact` addresses better.
+  would need frame-aware tailing.
+- **Dedup in the line, not left to zstd (0.55, #123)**: at rest the 128 MB
+  window was enough until single requests reached 76 MB; live it never
+  helped, and one codex run held 34 GiB of plain trace. Packing (src/pack.ts)
+  stores each item and each screenshot once per window: 1.2 GB of that run
+  is 84 MB live and 57 MB at rest (was 90). A window has to restate the
+  conversation, so windows and parts grow to at least 4x what a new one
+  restates; a fixed cap below the history size would write it in full every
+  turn again.
 - **compact folds bodies, never deletes pairs** (`src/compact.ts`, measured
   on 4.3GB of real traces): ~79% of trace bytes are messages request bodies
   re-sending the whole conversation. Per thread-EPOCH (a history-length drop
@@ -655,10 +675,10 @@ does not support the legacy node mode (needs repo sources).
   every pair lands in a session THIS plan writes (a file also holding an
   unmerged session's pairs would otherwise vanish into no output). Everything
   else is the manual command's discipline: atomic writes, union-never-shrink,
-  re-stat before each unlink. Scoped plans substring-scan before parsing
-  anything (a wire sid is always a verbatim substring of its pair's JSON
-  line), so unrelated traces are never JSON-parsed and the common
-  nothing-to-consolidate exit concludes from the scan alone — a 2.5GB dir
+  re-stat before each unlink. Scoped plans ask the session index before
+  parsing anything, so unrelated traces are never JSON-parsed (nor, once
+  indexed, decoded) and the common nothing-to-consolidate exit concludes from
+  the index alone. When that was a substring scan a 2.5GB dir
   went from ~22s silent at 7GB RSS to ~6s with progress lines (files ≥16MB
   print scan/read/write steps via `MergeProgress`; merged outputs write in
   8MB chunks). Fail-soft and silent when it does nothing;

@@ -1,7 +1,8 @@
 # Live capture resources and recovery
 
-Live proxy capture writes full redacted request bodies to JSONL, then folds
-superseded bodies in the proxy and connected pages. The CLI accumulates exit
+Live proxy capture records every redacted request body in full (a line stores
+what is new and refers to the rest, see [design/store.md](design/store.md)),
+then folds superseded bodies in the proxy and connected pages. The CLI accumulates exit
 statistics without retaining the run's bodies. A live page starts with the
 folded state; it does not load every repeated screenshot in a long session.
 
@@ -137,6 +138,14 @@ Recording callback failures are contained so they cannot turn a successful
 upstream response into an agent failure; a recording gap and recovery are
 reported through the same terminal mechanism. There is no disk spool for
 recovering bytes lost while storage was unavailable.
+
+## Many sessions in one run
+
+Each session id that is new on the wire is looked up in the project's earlier
+traces. The lookup reads the session index, not the archives, and one pass
+runs at a time however many ids arrive, so a run that spawns a hundred
+headless children holds one archive reader at most
+([design/store.md](design/store.md), "The session index").
 
 ## Archive cost
 

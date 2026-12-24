@@ -1,8 +1,10 @@
 import { existsSync, statSync, writeFileSync, openSync, readSync, closeSync } from "fs";
 import { join, basename, dirname, relative, resolve } from "path";
 import { renderSnapshot, verifySnapshot, type PageMeta } from "./ui";
-import { readTracePairs, traceLines, listTraceEntries, TAIL_BYTES, type TraceParseStats, type TraceDirArg, type ReadTraceResult } from "./history";
-import { createFold, type FoldResult } from "./fold";
+import { readTracePairs, traceLines, tracePairs, listTraceEntries, runFiles, runDiskBytes, runKey, newestFirst, isPart, TAIL_BYTES, type TraceParseStats, type TraceDirArg, type ReadTraceOpts, type ReadTraceResult } from "./history";
+import { createFold, type FoldOpts, type FoldResult } from "./fold";
+import { traceFacts } from "./session-index";
+import { createUnpacker } from "./pack";
 import { categorizeUrl } from "./categorize";
 import { projectPathOf } from "./store";
 import { titleFor, mainSessionId } from "./title";
@@ -80,17 +82,30 @@ export interface TraceInfo {
   mtimeMs: number;
 }
 
-/** Every trace in the dir(s), newest first — the `cctrace view` picker. */
+/** The given files without the closed parts of a run that is itself among
+ * them: opening the run opens those. */
+function withoutParts(paths: string[]): string[] {
+  const runs = new Set(paths.filter((p) => !isPart(p)).map(runKey));
+  return paths.filter((p) => !isPart(p) || !runs.has(runKey(p)));
+}
+
+/** Every trace in the dir(s), newest first — the `cctrace view` picker. A
+ * run in several parts is one trace, sized as a whole. */
 export function listTraceInfos(logDir: TraceDirArg): TraceInfo[] {
+  const paths = listTraces(logDir);
+  const shown = new Set(withoutParts(paths));
   const out: TraceInfo[] = [];
-  for (const path of listTraces(logDir)) {
+  const partBytes = new Map<string, number>();
+  for (const path of paths) {
     try {
       const st = statSync(path);
-      out.push({ path, base: basename(path), size: st.size, mtimeMs: st.mtimeMs });
+      if (shown.has(path)) out.push({ path, base: basename(path), size: st.size, mtimeMs: st.mtimeMs });
+      else partBytes.set(runKey(path), (partBytes.get(runKey(path)) ?? 0) + st.size);
     } catch {
       // raced away between readdir and stat — skip
     }
   }
+  for (const t of out) if (!isPart(t.path)) t.size += partBytes.get(runKey(t.path)) ?? 0;
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
@@ -125,7 +140,7 @@ export function findTraceCarrier(
   for (const path of candidates) {
     try {
       const st = statSync(path);
-      if (st.isFile()) return { path, bytes: st.size };
+      if (st.isFile()) return { path, bytes: runDiskBytes(path) };
     } catch {}
   }
   return null;
@@ -152,7 +167,8 @@ export async function peekTrace(path: string, maxBytes = 8 << 20): Promise<Trace
   try {
     // Streamed head: the first lines of the decoded trace, stopped at the
     // byte bound — an archive decodes only that far.
-    for await (const line of traceLines(path)) {
+    const unpacker = createUnpacker();
+    for await (const line of traceLines(runFiles(path)[0]!)) {
       seen += line.length + 1;
       if (seen > maxBytes) break;
       if (!line.trim()) continue;
@@ -161,7 +177,7 @@ export async function peekTrace(path: string, maxBytes = 8 << 20): Promise<Trace
       // the byte bound is what keeps this instant.
       if (++parsed > 400) break;
       let pair: TracePair;
-      try { pair = JSON.parse(line); } catch { continue; }
+      try { pair = unpacker.read(line); } catch { continue; }
       if (!out.client && pair.client) out.client = pair.client;
       if (!out.sessionId) out.sessionId = extractSessionId(pair, WIRE) || undefined;
       if (!out.prompt) {
@@ -183,8 +199,9 @@ export async function peekTrace(path: string, maxBytes = 8 << 20): Promise<Trace
  * reality this exists for: a sibling container shares the .jsonl but not
  * the capture's port) and hands every COMPLETE new line to onPairs. A
  * torn tail line (capture mid-write) stays buffered until its newline
- * arrives. Compressed archives can't grow — callers reject them.
- * Returns a stop() handle.
+ * arrives. When the run closes the file as a part and starts it again, the
+ * part is read to its end first. Compressed archives can't grow — callers
+ * reject them. Returns a stop() handle.
  */
 export function followTrace(
   path: string,
@@ -192,40 +209,72 @@ export function followTrace(
   onPairs: (pairs: TracePair[]) => void,
   intervalMs = 700,
 ): { stop: () => void } {
-  let offset = startOffset;
-  let remainder = "";
-  const tick = () => {
-    let size = 0;
-    try { size = statSync(path).size; } catch { return; }
-    if (size < offset) { offset = 0; remainder = ""; } // truncated/rewritten (purge) — rescan, dedup is the server's job
-    if (size === offset) return;
-    let text = "";
-    try {
-      const fd = openSync(path, "r");
-      try {
-        const buf = Buffer.alloc(size - offset);
-        const n = readSync(fd, buf, 0, buf.length, offset);
-        text = buf.toString("utf8", 0, n);
-        offset += n;
-      } finally {
-        closeSync(fd);
-      }
-    } catch { return; }
-    const lines = (remainder + text).split("\n");
-    remainder = lines.pop() || "";
+  // Reads from the top either way: a new line may refer to items that lines
+  // before startOffset hold (src/pack.ts). Those are passed over, not parsed.
+  let offset = 0;
+  let ino = 0;
+  let deliverFrom = startOffset;
+  let torn: Buffer = Buffer.alloc(0);
+  let unpacker = createUnpacker();
+  let partsRead = runFiles(path).length;
+
+  const restart = async () => {
+    offset = 0;
+    deliverFrom = 0;
+    torn = Buffer.alloc(0);
+    unpacker = createUnpacker();
+    // Rewritten (purge) or closed as a part. The part holds what was written
+    // after the last look; the server knows the pairs it already has.
+    const parts = runFiles(path).slice(0, -1);
+    for (const part of parts.slice(partsRead - 1)) for await (const pair of tracePairs(part)) onPairs([pair]);
+    partsRead = parts.length + 1;
+  };
+
+  const readOn = (size: number) => {
+    const buf = Buffer.alloc(Math.min(size - offset, FOLLOW_CHUNK));
+    const fd = openSync(path, "r");
+    let n = 0;
+    try { n = readSync(fd, buf, 0, buf.length, offset); } finally { closeSync(fd); }
+    let data: Buffer = torn.length ? Buffer.concat([torn, buf.subarray(0, n)]) : buf.subarray(0, n);
+    let at = offset - torn.length;
+    offset += n;
     const out: TracePair[] = [];
-    for (const line of lines) {
+    for (let nl = data.indexOf(10); nl !== -1; nl = data.indexOf(10)) {
+      const line = data.toString("utf8", 0, nl);
+      data = data.subarray(nl + 1);
+      at += nl + 1;
+      if (at <= deliverFrom) { unpacker.skip(line); continue; }
       if (!line.trim()) continue;
       try {
-        const pair = JSON.parse(line);
+        const pair = unpacker.read(line);
         if (pair && pair.request) out.push(pair);
-      } catch { /* torn or damaged line — skip, the file view already warns */ }
+      } catch { /* damaged line — skip, the file view already warns */ }
     }
+    torn = Buffer.from(data);
     if (out.length) onPairs(out);
+    return n > 0;
   };
-  const timer = setInterval(tick, intervalMs);
-  return { stop: () => clearInterval(timer) };
+
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = async () => {
+    try {
+      while (!stopped) {
+        const st = statSync(path);
+        if (st.size < offset || (ino && st.ino !== ino)) await restart();
+        ino = st.ino;
+        if (st.size <= offset || !readOn(st.size)) break;
+        await Bun.sleep(0); // a long catch-up must not hold the server up
+      }
+    } catch { /* between two files, or gone: look again */ }
+    if (!stopped) timer = setTimeout(tick, intervalMs);
+  };
+  void tick();
+  return { stop: () => { stopped = true; clearTimeout(timer); } };
 }
+
+/** Most a follower reads in one go. */
+const FOLLOW_CHUNK = 16 * 1024 * 1024;
 
 /**
  * `--slice a..b`: narrow a trace to the pairs whose response completed
@@ -263,17 +312,26 @@ export const VIEW_BYTES = 32 * 1024 * 1024;
 export async function resolveView(target: string, logDir: TraceDirArg, opts: ViewOpts = {}): Promise<ViewResult> {
   const tailBytes = opts.tailBytes ?? TAIL_BYTES;
   const foldBytes = opts.foldBytes;
-  // A whole-file read. Folded, that is every pair with its bodies cut to
-  // the page's budget; unfolded, the newest `tailBytes` of decoded lines.
-  const readOne = async (path: string, stats: TraceParseStats) => {
+  const scanBytes = opts.scanBytes ?? SCAN_BYTES;
+  // A whole-run read. Folded, that is every pair with its bodies cut to the
+  // page's budget; unfolded, the newest `tailBytes` of decoded lines.
+  const readRun = async (path: string, stats: TraceParseStats) => {
+    const files = runFiles(path);
+    const own = { sources: [basename(path)], sourcePaths: [resolve(path)] };
+    if (files.length > 1) {
+      const across = foldBytes === undefined
+        ? await readAcross(files.reverse(), { tailBytes, stats })
+        : await foldAcross(files.reverse(), { bodyBytes: foldBytes, stats }, scanBytes);
+      return across ?? { pairs: [], decodedBytes: 0, ...own };
+    }
     if (foldBytes === undefined) {
       const read = await readTracePairs(path, { tailBytes, stats });
-      return { pairs: read.pairs, truncated: truncationOf(read), decodedBytes: read.seenBytes };
+      return { pairs: read.pairs, truncated: truncationOf(read), decodedBytes: read.seenBytes, ...own };
     }
     const fold = createFold({ categorize: catFor(), wire: WIRE, bodyBytes: foldBytes, stats });
     await fold.addFile(path);
     const r = fold.finish();
-    return { pairs: r.pairs, folded: foldingOf(r), decodedBytes: r.seenBytes };
+    return { pairs: r.pairs, folded: foldingOf(r), decodedBytes: r.seenBytes, ...own };
   };
   // 0. "latest" — the newest trace in the log dir, no name gymnastics.
   if (target === "latest") {
@@ -294,19 +352,9 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
   }
   if (existsSync(target) && statSync(target).isFile()) {
     const stats: TraceParseStats = { torn: 0, invalid: 0 };
-    const { pairs, truncated, folded, decodedBytes } = await readOne(target, stats);
-    if (!pairs.length) throw new ViewError(`${target} has no trace pairs`);
-    return {
-      pairs,
-      htmlPath: htmlSibling(resolve(target)),
-      sources: [basename(target)],
-      sourcePaths: [resolve(target)],
-      matchedBy: "file",
-      warnings: damageWarnings(basename(target), stats),
-      truncated,
-      folded,
-      decodedBytes,
-    };
+    const read = await readRun(target, stats);
+    if (!read.pairs.length) throw new ViewError(`${target} has no trace pairs`);
+    return { ...read, htmlPath: htmlSibling(resolve(target)), matchedBy: "file", warnings: damageWarnings(basename(target), stats) };
   }
 
   const traces = listTraces(logDir);
@@ -320,78 +368,30 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
   //    substring of session-<id>.jsonl's own name, and matching that single
   //    file would silently drop every newer unmerged trace of the session.
   if (isSessionIdish(target)) {
-    const hasPrefix = (p: TracePair) => { const sid = extractSessionId(p, WIRE); return !!sid && sid.startsWith(target); };
-    if (foldBytes !== undefined) {
-      const r = await foldSession(target, traces, logDir, hasPrefix, foldBytes, opts.scanBytes ?? SCAN_BYTES);
-      if (r) return r;
-      // nothing carried this id — fall through to the filename fragment
-    }
-    const merged: TracePair[] = [];
-    const seen = new Set<string>();
-    const sources = new Set<string>();
-    const sourcePaths = new Set<string>();
-    // One budget across the session's files, newest first: the newest
-    // turns are what a view opens for, so the oldest files fall off.
-    let remaining = tailBytes;
-    let droppedLines = 0, droppedBytes = 0, keptBytes = 0, olderFiles = 0, decodedBytes = 0;
+    const filter = (p: TracePair) => extractSessionId(p, WIRE).startsWith(target);
+    const files: string[] = [];
     for (const path of newestFirst(traces)) {
-      if (remaining <= 0) {
-        // Budget spent on newer files: an older file's every line is older
-        // than what was already left out — count it (it may or may not hold
-        // this session; the notice says "not scanned"), don't read it.
-        try { if (existsSync(path)) olderFiles++; } catch {}
-        continue;
-      }
-      let read: ReadTraceResult;
-      try { read = await readTracePairs(path, { needles: [target], filter: hasPrefix, tailBytes: remaining }); } catch { continue; }
-      if (!read.pairs.length && !read.dropped) continue;
-      // Once a file was cut, everything older is out too.
-      remaining = read.dropped ? 0 : remaining - read.keptBytes;
-      keptBytes += read.keptBytes;
-      decodedBytes += read.seenBytes;
-      droppedLines += read.dropped;
-      droppedBytes += read.seenBytes - read.keptBytes;
-      for (const pair of read.pairs) {
-        if (pair.id && seen.has(pair.id)) continue;
-        if (pair.id) seen.add(pair.id);
-        merged.push(pair);
-        sources.add(basename(path));
-        sourcePaths.add(resolve(path));
-      }
+      try { if ([...(await traceFacts(path)).sids].some((id) => id.startsWith(target))) files.push(path); } catch { /* unreadable */ }
     }
-    if (merged.length) {
-      merged.sort((a, b) => (a.request?.timestamp || 0) - (b.request?.timestamp || 0));
+    const read = foldBytes === undefined
+      ? await readAcross(files, { needles: [target], filter, tailBytes })
+      : await foldAcross(files, { needles: [target], filter, bodyBytes: foldBytes }, scanBytes);
+    if (read) {
       const safe = target.replace(/[^0-9a-zA-Z-]/g, "").slice(0, 16);
-      return {
-        pairs: merged,
-        htmlPath: join(primaryDir(logDir), `session-${safe}.html`),
-        sources: [...sources],
-        sourcePaths: [...sourcePaths],
-        matchedBy: "session",
-        warnings: [],
-        truncated: droppedLines || olderFiles ? { droppedLines, droppedBytes, keptBytes, olderFiles } : undefined,
-        decodedBytes,
-      };
+      return { ...read, htmlPath: join(primaryDir(logDir), `session-${safe}.html`), matchedBy: "session", warnings: [] };
     }
+    // nothing carried this id — fall through to the filename fragment
   }
 
   // 3. Filename fragment (e.g. a timestamp) — unambiguous single match wins.
-  const byName = traces.filter((p) => basename(p).includes(target));
+  const named = (paths: string[]) => paths.filter((p) => basename(p).includes(target));
+  const byRun = named(withoutParts(traces));
+  const byName = byRun.length ? byRun : named(traces);
   if (byName.length === 1) {
     const stats: TraceParseStats = { torn: 0, invalid: 0 };
-    const { pairs, truncated, folded, decodedBytes } = await readOne(byName[0]!, stats);
-    if (!pairs.length) throw new ViewError(`${basename(byName[0])} has no trace pairs`);
-    return {
-      pairs,
-      htmlPath: htmlSibling(byName[0]),
-      sources: [basename(byName[0])],
-      sourcePaths: [resolve(byName[0]!)],
-      matchedBy: "filename",
-      warnings: damageWarnings(basename(byName[0]), stats),
-      truncated,
-      folded,
-      decodedBytes,
-    };
+    const read = await readRun(byName[0]!, stats);
+    if (!read.pairs.length) throw new ViewError(`${basename(byName[0]!)} has no trace pairs`);
+    return { ...read, htmlPath: htmlSibling(byName[0]!), matchedBy: "filename", warnings: damageWarnings(basename(byName[0]!), stats) };
   }
 
   if (byName.length > 1) {
@@ -414,51 +414,84 @@ function foldingOf(r: FoldResult, olderFiles = 0): ViewResult["folded"] {
   return { superseded: r.superseded, budgeted: r.budgeted, foldedBytes: r.foldedBytes, keptBytes: r.keptBytes, olderFiles: olderFiles || undefined };
 }
 
+type FilesRead = Pick<ViewResult, "pairs" | "sources" | "sourcePaths" | "truncated" | "folded" | "decodedBytes">;
+
+const byTimestamp = (a: TracePair, b: TracePair) => (a.request?.timestamp || 0) - (b.request?.timestamp || 0);
+
 /**
- * A session merged across its trace files with ONE fold — every pair of
- * every file, bodies budgeted newest-first. Files are streamed newest
- * first for exactly that reason: when the budget runs out it is the OLDEST
- * conversation that folds to stubs, and the session you opened for stays
- * whole. Returns null when no trace carries the id.
+ * The pairs of several trace files (a session's, or the parts of one run)
+ * under one budget, newest file first: the newest turns are what a view
+ * opens for, so it is the oldest files that fall off. Null when none of
+ * them holds a pair to show.
  */
-async function foldSession(
-  target: string,
-  traces: string[],
-  logDir: TraceDirArg,
-  filter: (p: TracePair) => boolean,
-  foldBytes: number,
-  scanBytes: number,
-): Promise<ViewResult | null> {
-  const fold = createFold({ categorize: catFor(), wire: WIRE, bodyBytes: foldBytes, needles: [target], filter });
+async function readAcross(files: string[], opts: ReadTraceOpts & { tailBytes: number }): Promise<FilesRead | null> {
+  const pairs: TracePair[] = [];
+  const seen = new Set<string>();
   const sources = new Set<string>();
-  const sourcePaths = new Set<string>();
+  let remaining = opts.tailBytes;
+  let droppedLines = 0, droppedBytes = 0, keptBytes = 0, olderFiles = 0, decodedBytes = 0;
+  for (const path of files) {
+    if (remaining <= 0) {
+      // Budget spent on newer files: an older file's every line is older
+      // than what was already left out — count it, don't read it.
+      if (existsSync(path)) olderFiles++;
+      continue;
+    }
+    let read: ReadTraceResult;
+    try { read = await readTracePairs(path, { ...opts, tailBytes: remaining }); } catch { continue; }
+    if (!read.pairs.length && !read.dropped) continue;
+    // Once a file was cut, everything older is out too.
+    remaining = read.dropped ? 0 : remaining - read.keptBytes;
+    keptBytes += read.keptBytes;
+    decodedBytes += read.seenBytes;
+    droppedLines += read.dropped;
+    droppedBytes += read.seenBytes - read.keptBytes;
+    for (const pair of read.pairs) {
+      if (pair.id && seen.has(pair.id)) continue;
+      if (pair.id) seen.add(pair.id);
+      pairs.push(pair);
+      sources.add(resolve(path));
+    }
+  }
+  if (!pairs.length) return null;
+  return {
+    pairs: pairs.sort(byTimestamp),
+    sources: [...sources].map((p) => basename(p)),
+    sourcePaths: [...sources],
+    truncated: droppedLines || olderFiles ? { droppedLines, droppedBytes, keptBytes, olderFiles } : undefined,
+    decodedBytes,
+  };
+}
+
+/**
+ * The same with ONE fold — every pair of every file, bodies budgeted
+ * newest-first. Files are streamed newest first for exactly that reason:
+ * when the budget runs out it is the OLDEST conversation that folds to
+ * stubs, and what you opened stays whole.
+ */
+async function foldAcross(files: string[], opts: Omit<FoldOpts, "categorize" | "wire">, scanBytes: number): Promise<FilesRead | null> {
+  const fold = createFold({ categorize: catFor(), wire: WIRE, ...opts });
+  const sources = new Set<string>();
   let scanned = 0;
   let olderFiles = 0;
-  for (const path of newestFirst(traces)) {
+  for (const path of files) {
     if (scanned >= scanBytes) {
       // The scan ceiling is time, not room: everything older than what we
       // already read stays unread, and the notice says how many files.
-      try { if (existsSync(path)) olderFiles++; } catch {}
+      if (existsSync(path)) olderFiles++;
       continue;
     }
-    let added: { lines: number; seenBytes: number };
+    let added: { lines: number; readBytes: number };
     try { added = await fold.addFile(path); } catch { continue; }
-    scanned += added.seenBytes;
-    if (!added.lines) continue;
-    sources.add(basename(path));
-    sourcePaths.add(resolve(path));
+    scanned += added.readBytes;
+    if (added.lines) sources.add(resolve(path));
   }
   const r = fold.finish();
   if (!r.pairs.length) return null;
-  r.pairs.sort((a, b) => (a.request?.timestamp || 0) - (b.request?.timestamp || 0));
-  const safe = target.replace(/[^0-9a-zA-Z-]/g, "").slice(0, 16);
   return {
-    pairs: r.pairs,
-    htmlPath: join(primaryDir(logDir), `session-${safe}.html`),
-    sources: [...sources],
-    sourcePaths: [...sourcePaths],
-    matchedBy: "session",
-    warnings: [],
+    pairs: r.pairs.sort(byTimestamp),
+    sources: [...sources].map((p) => basename(p)),
+    sourcePaths: [...sources],
     folded: foldingOf(r, olderFiles),
     decodedBytes: r.seenBytes,
   };
@@ -478,14 +511,6 @@ export function traceSizes(result: ViewResult): { traceBytes: number; traceDiskB
 
 function truncationOf(read: ReadTraceResult): ViewResult["truncated"] {
   return read.dropped ? { droppedLines: read.dropped, droppedBytes: read.seenBytes - read.keptBytes, keptBytes: read.keptBytes } : undefined;
-}
-
-/** Trace paths newest mtime first. */
-function newestFirst(paths: string[]): string[] {
-  return paths
-    .map((p) => { try { return { p, m: statSync(p).mtimeMs }; } catch { return { p, m: -1 }; } })
-    .sort((a, b) => b.m - a.m)
-    .map((x) => x.p);
 }
 
 /** The one-line notice for a budgeted view: what was left out and how to

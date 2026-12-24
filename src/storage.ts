@@ -2,7 +2,9 @@ import { readdirSync, statSync, writeFileSync, appendFileSync, unlinkSync, exist
 import { join, basename, resolve } from "path";
 import zlib, { gzipSync } from "zlib";
 import { pipeline } from "stream/promises";
-import { readTraceText, isTraceFile, parseTraceText, traceLines, type TraceParseStats } from "./history";
+import { readTraceText, isTraceFile, parseTraceText, traceLines, runNameOf, type TraceParseStats } from "./history";
+import { createPacker, rewriteLines } from "./pack";
+import { decodeFacts, traceFacts } from "./session-index";
 import { extractSessionId } from "./summarize";
 import { wireTables } from "./clients";
 import type { TracePair } from "./types";
@@ -68,7 +70,8 @@ export function writeAtomic(path: string, data: string | Uint8Array) {
 export const isOurTmp = (name: string) => /\.jsonl(\.zst|\.gz)?(\.\d+)?\.tmp$/.test(name);
 
 function serialize(pairs: TracePair[]): string {
-  return pairs.map((p) => JSON.stringify(p)).join("\n") + "\n";
+  const packer = createPacker();
+  return pairs.map((p) => packer.pack(p).text).join("\n") + "\n";
 }
 
 const byTimestamp = (a: TracePair, b: TracePair) => (a.request?.timestamp || 0) - (b.request?.timestamp || 0);
@@ -199,7 +202,8 @@ export interface MergeScope {
 }
 
 /**
- * The most a single source may decode to and still be unioned in memory.
+ * The most a session's sources may decode to, one of them or all together,
+ * and still be unioned in memory.
  * merge holds a session's pairs as objects (measured ~3x the decoded
  * bytes as RSS), and a JS string cannot hold ~2 GB at all — a 199 MB
  * archive of a multi-GB trace killed the exit helper outright (2026-08-26,
@@ -208,25 +212,6 @@ export interface MergeScope {
  * and every reader already follows a session across files.
  */
 export const MERGE_MAX_SOURCE_BYTES = 1 << 30;
-
-/**
- * One streamed pass over a trace: how many bytes it decodes to, and which
- * of `ids` it mentions. A wire session id is always a verbatim substring
- * of its pair's JSON line, so the scan never parses JSON, never holds the
- * file, and a `.zst` costs one decode at ~1 GB/s. Substring hits over-count
- * (an id quoted inside a response body), which is safe: the parse re-derives
- * the real attribution; under-counting is impossible.
- */
-async function scanTrace(path: string, ids: Set<string>): Promise<{ bytes: number; hits: Set<string> }> {
-  const hits = new Set<string>();
-  let bytes = 0;
-  for await (const line of traceLines(path)) {
-    bytes += Buffer.byteLength(line) + 1;
-    if (hits.size === ids.size) continue;
-    for (const id of ids) if (!hits.has(id) && line.includes(id)) hits.add(id);
-  }
-  return { bytes, hits };
-}
 
 export async function planMerge(logDir: string, scope: MergeScope = {}): Promise<MergePlan> {
   const bySession = new Map<string, { pairs: Map<string, TracePair>; sources: Set<string>; dupes: number }>();
@@ -237,45 +222,58 @@ export async function planMerge(logDir: string, scope: MergeScope = {}): Promise
 
   let sources = ls(logDir).filter((p) => isTraceFile(p) && !basename(p).startsWith("session-")); // our own output is an input below, never a source
 
-  // Every plan pre-scans each source STREAMED before parsing anything: the
-  // decoded size decides whether the file may be held in memory at all, and
-  // a scoped plan (the exit auto-merge) also learns which files mention its
-  // session ids — unrelated traces in a big dir are never JSON-parsed, and
-  // fragmentedOnly can conclude "nothing to consolidate" (the common
-  // fresh-single-file exit) without parsing even this run's own trace.
-  const wantIds = scope.sessionIds ?? new Set<string>();
+  // Which sources matter is settled before any is held in memory, from the
+  // session index (one streamed decode for a file it does not know yet): the
+  // decoded size decides whether a file may be held at all, and a scoped plan
+  // (the exit auto-merge) learns which files mention its sessions, so
+  // unrelated traces are never JSON-parsed and fragmentedOnly can conclude
+  // "nothing to consolidate" (the common fresh-single-file exit) right there.
+  const wantIds = scope.sessionIds;
   const cap = scope.maxSourceBytes ?? MERGE_MAX_SOURCE_BYTES;
-  const hitFiles: string[] = [];
-  const hitCount = new Map<string, number>();
-  const tooBig = new Map<string, string>(); // sid -> reason (scoped) ; "*" -> file (unscoped)
+  const tooBig = new Map<string, string>(); // sid -> reason
+  const hits = new Map<string, string[]>(); // source -> the wanted sessions in it
+  const runs = new Map<string, Set<string>>(); // sid -> the runs it spans: parts of one run are one source
+  const sizes = new Map<string, number>(); // source -> decoded bytes
   for (const path of sources) {
-    let st;
-    try { st = statSync(path); } catch { continue; }
-    progress({ phase: "scan", name: basename(path), bytes: st.size });
-    let scan: { bytes: number; hits: Set<string> };
-    try { scan = await scanTrace(path, wantIds); } catch { continue; }
-    if (scan.bytes > cap) {
-      const reason = `${basename(path)} decodes to ${human(scan.bytes)} — over the ${human(cap)} in-memory union cap, left as is`;
-      if (wantIds.size) { for (const sid of scan.hits) tooBig.set(sid, reason); }
-      else blocked.push({ outName: basename(path), reason });
-      continue;
+    try {
+      const facts = await traceFacts(path, (bytes) => progress({ phase: "scan", name: basename(path), bytes }));
+      sizes.set(path, facts.bytes);
+      if (wantIds) hits.set(path, [...wantIds].filter((id) => facts.sids.has(id)));
+    } catch { /* unreadable: not a source */ }
+  }
+  sources = [...sizes.keys()];
+  if (wantIds) {
+    for (const [path, wanted] of hits) {
+      for (const id of wanted) runs.set(id, (runs.get(id) ?? new Set()).add(runNameOf(path)));
     }
-    if (!wantIds.size) { hitFiles.push(path); continue; }
-    for (const sid of scan.hits) hitCount.set(sid, (hitCount.get(sid) || 0) + 1);
-    if (scan.hits.size) hitFiles.push(path);
+    sources = sources.filter((path) => hits.get(path)!.length);
+    if (scope.fragmentedOnly) {
+      // A prior output makes a single-source session still worth merging
+      // (the union grows it); its name starts with the sid's 8-hex prefix
+      // whatever collision-extension the writer used.
+      const names = ls(logDir).map((p) => basename(p));
+      const priorFor = (sid: string) => names.some((n) => n.startsWith(`session-${sid.slice(0, 8)}`));
+      const worth = new Set([...wantIds].filter((sid) => (runs.get(sid)?.size ?? 0) >= 2 || priorFor(sid)));
+      sources = sources.filter((path) => hits.get(path)!.some((sid) => worth.has(sid)));
+      if (!sources.length) return { sessions: [], unattributable: 0, subsumed: [], blocked };
+    }
+  }
+  const fits: string[] = [];
+  const together = new Map<string, number>(); // sid -> decoded bytes over all its sources
+  for (const path of sources) {
+    const bytes = sizes.get(path)!;
+    for (const sid of hits.get(path) ?? []) together.set(sid, (together.get(sid) ?? 0) + bytes);
+    if (bytes <= cap) { fits.push(path); continue; }
+    const reason = `${basename(path)} decodes to ${human(bytes)} — over the ${human(cap)} in-memory union cap, left as is`;
+    if (wantIds) { for (const sid of hits.get(path)!) tooBig.set(sid, reason); }
+    else blocked.push({ outName: basename(path), reason });
+  }
+  for (const [sid, bytes] of together) {
+    if (bytes > cap && !tooBig.has(sid)) tooBig.set(sid, `its traces decode to ${human(bytes)} together — over the ${human(cap)} in-memory union cap, left as is`);
   }
   for (const [sid, reason] of tooBig) blocked.push({ outName: `session-${sid.slice(0, 8)}.jsonl`, reason });
-  if (wantIds.size && scope.fragmentedOnly) {
-    // A prior output makes a single-source session still worth merging
-    // (the union grows it); its name starts with the sid's 8-hex prefix
-    // whatever collision-extension the writer used.
-    const names = ls(logDir).map((p) => basename(p));
-    const priorFor = (sid: string) => names.some((n) => n.lastIndexOf(`session-${sid.slice(0, 8)}`, 0) === 0);
-    if (![...wantIds].some((sid) => !tooBig.has(sid) && ((hitCount.get(sid) || 0) >= 2 || priorFor(sid)))) {
-      return { sessions: [], unattributable: 0, subsumed: [], blocked };
-    }
-  }
-  sources = hitFiles;
+  // A file only blocked sessions mention has nothing to give: don't load it.
+  sources = fits.filter((path) => !wantIds || hits.get(path)!.some((sid) => !tooBig.has(sid)));
 
   for (const path of sources) {
     let size = 0;
@@ -321,7 +319,7 @@ export async function planMerge(logDir: string, scope: MergeScope = {}): Promise
     const shortId = shortFor(id);
     const outPath = join(logDir, `session-${shortId}.jsonl`);
     const priors = [outPath, `${outPath}.zst`, `${outPath}.gz`].filter(existsSync);
-    if (scope.fragmentedOnly && g.sources.size < 2 && !priors.length) continue;
+    if (scope.fragmentedOnly && new Set([...g.sources].map(runNameOf)).size < 2 && !priors.length) continue;
     // A previous merge's output is an INPUT: --prune may have deleted its
     // sources, so union with it — a re-run can only grow the merged file,
     // never shrink it back to whatever the current sources happen to hold.
@@ -384,10 +382,11 @@ function writePairsAtomic(path: string, pairs: TracePair[]) {
   const tmp = tmpNameFor(path);
   writeFileSync(tmp, "");
   const CHUNK = 8 * 1024 * 1024;
+  const packer = createPacker();
   let buf: string[] = [];
   let len = 0;
   for (const p of pairs) {
-    const line = JSON.stringify(p) + "\n";
+    const line = packer.pack(p).text + "\n";
     buf.push(line);
     len += line.length;
     if (len >= CHUNK) {
@@ -603,7 +602,9 @@ export async function applyCompress(plan: CompressPlan, opts: CompressOpts): Pro
       const hadPrior = priors.includes(outPath);
       try {
         outSize = await zstdFile(f.path, outPath);
-        if (await zstdDecodedBytes(outPath) !== f.size) {
+        // The same proof as zstdDecodedBytes, and the one decode every
+        // archive gets: what it holds goes into the session index here.
+        if ((await decodeFacts(outPath)).bytes !== f.size) {
           // The file grew while we streamed it (a late pair at exit): the
           // archive is a valid superset of the plan but not what we
           // promised. Keep the plain file; drop an archive WE created so
@@ -799,8 +800,10 @@ export function planPurge(logDir: string, drop: Set<string>, categorize: (url: s
 
 /** Category of one trace line, or null when it isn't a categorizable pair. */
 function lineCategory(line: string, categorize: (url: string, client?: string) => string): string | null {
-  let pair: TracePair;
-  try { pair = JSON.parse(line); } catch { return null; }
+  try { return categoryOf(JSON.parse(line), categorize); } catch { return null; }
+}
+
+function categoryOf(pair: TracePair, categorize: (url: string, client?: string) => string): string | null {
   const url = pair?.request?.url;
   if (typeof url !== "string") return null;
   return categorize(url, pair.client);
@@ -821,13 +824,7 @@ export function applyPurge(plan: PurgePlan, categorize: (url: string, client?: s
     let text: string;
     try { text = readTraceText(f.path); } catch { skipped.push(f.name); continue; }
 
-    const keptLines: string[] = [];
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      const cat = lineCategory(line, categorize);
-      if (cat !== null && drop.has(cat)) continue;
-      keptLines.push(line);
-    }
+    const keptLines = rewriteLines(text.split("\n"), (pair) => (drop.has(categoryOf(pair, categorize) ?? "") ? null : pair));
 
     if (keptLines.length === 0) {
       try { unlinkSync(f.path); removed.push(f.name); bytes += f.size; } catch { skipped.push(f.name); }
@@ -882,20 +879,12 @@ export function purgePairsById(paths: string[], ids: Set<string>): IdPurgeResult
       skipped.push(basename(path));
       continue;
     }
-    const kept: string[] = [];
     let dropped = 0;
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      let id: unknown;
-      try {
-        id = (JSON.parse(line) as TracePair | null)?.id;
-      } catch {
-        kept.push(line); // torn tail line — never a purge target
-        continue;
-      }
-      if (typeof id === "string" && ids.has(id)) { dropped++; continue; }
-      kept.push(line);
-    }
+    const kept = rewriteLines(text.split("\n"), (pair) => {
+      if (typeof pair?.id !== "string" || !ids.has(pair.id)) return pair;
+      dropped++;
+      return null;
+    });
     if (!dropped) continue;
     try {
       if (statSync(path).size !== before) { skipped.push(basename(path)); continue; }

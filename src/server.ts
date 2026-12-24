@@ -9,7 +9,7 @@ import { categorizeUrl } from "./categorize";
 import { extractSessionId } from "./summarize";
 import { firstPromptOfPair } from "./session";
 import { wireTables } from "./clients";
-import { loadPriorPairs, loadTraceFiles, traceLines, listTraceEntries, TAIL_BYTES } from "./history";
+import { createPriorLoader, loadTraceFiles, tracePairs, findPair, listTraceEntries, runFiles } from "./history";
 import { termWrite } from "./termlog";
 import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, PORT_WALK, type InstanceInfo } from "./instances";
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
@@ -33,22 +33,16 @@ const storeDirFor = (dataDir: string | undefined, i: InstanceInfo): string | und
 
 /**
  * One pair, by id, out of a run's traces — what a folded page fetches to
- * see the request bytes behind a stub. The carrier is tried first (it is
- * almost always the answer), then every trace in the same dirs; a pair id
- * is a verbatim substring of its own line, so only candidate lines parse.
- * Streamed: this must not hold a multi-GB trace to hand back one pair.
+ * see the request bytes behind a stub. The run's own files are tried first
+ * (almost always the answer), then every trace in the same dirs. Streamed:
+ * this must not hold a multi-GB trace to hand back one pair.
  */
 async function findPairInTraces(dirs: string[], carrier: string, pairId: string): Promise<TracePair | null> {
-  const needle = JSON.stringify(pairId); // "id":"<pairId>" — quoted, so no prefix collisions
-  const paths = [carrier, ...listTraceEntries(dirs).map((e) => e.path).filter((p) => resolve(p) !== resolve(carrier))];
+  const paths = new Set([...runFiles(carrier).reverse(), ...listTraceEntries(dirs).map((e) => e.path)].map((p) => resolve(p)));
   for (const path of paths) {
     try {
-      for await (const line of traceLines(path)) {
-        if (!line.includes(needle)) continue;
-        let pair: TracePair;
-        try { pair = JSON.parse(line); } catch { continue; }
-        if (pair?.id === pairId && pair.request) return pair;
-      }
+      const pair = await findPair(path, pairId);
+      if (pair) return pair;
     } catch {
       // unreadable trace — try the next one
     }
@@ -77,6 +71,8 @@ interface ServerConfig {
   liveBodyBytes?: number;
   /** Read this run's full persisted pair without retaining its body. */
   readPair?: (id: string) => Promise<TracePair | null>;
+  /** The file of this run that holds a pair: a long run has several. */
+  pairFile?: (id: string) => string;
   /** Run identity (project name/path) shown in the page header. */
   meta?: PageMeta;
   /** Data dir holding the live-instance registry (enables /api/instances). */
@@ -213,6 +209,37 @@ export function createServer(config: ServerConfig) {
   // prior traces in logDir are scanned for that session and merged in as
   // history (pair.prior = source file), so a --continue'd conversation keeps
   // its old turns' usage/duration/wire links instead of looking incomplete.
+  /** Prior traces holding a session the wire just revealed. */
+  const loadPrior = createPriorLoader(config.readDirs ?? config.logDir, config.logFile || "", priorFold);
+
+  /** Every named pair as recorded, for whoever wants many: each trace file
+   * is read once, not searched once per pair. Pairs come file by file. */
+  async function* originalPairs(wanted: TracePair[]): AsyncGenerator<TracePair> {
+    const left = new Set(wanted.map((p) => p.id));
+    if (bodies && config.logFile) {
+      const files = new Map<string, number>(); // -> how many wanted pairs it holds
+      const traces = listTraceEntries(config.readDirs ?? [config.logDir]);
+      for (const p of wanted) {
+        const file = p.prior ? traces.find((t) => t.name === p.prior)?.path : config.pairFile?.(p.id) ?? config.logFile;
+        if (file) files.set(file, (files.get(file) ?? 0) + 1);
+      }
+      for (let [file, count] of files) {
+        try {
+          for await (const pair of tracePairs(file)) {
+            if (!left.delete(pair.id)) continue;
+            yield pair;
+            if (--count === 0) break;
+          }
+        } catch { /* sealed or merged since: the search below finds its pairs */ }
+      }
+    }
+    for (const p of wanted) {
+      if (!left.has(p.id)) continue;
+      const pair = bodies ? await originalPair(p.id) : p;
+      if (pair) yield pair;
+    }
+  }
+
   const originalPair = async (id: string): Promise<TracePair | null> => {
     const held = pairs.find((p) => p.id === id);
     if (!held) return null;
@@ -258,7 +285,7 @@ export function createServer(config: ServerConfig) {
   // the first live request beats it, the guess is simply not made.
   if (config.speculate && !config.noHistory) {
     const guess = config.speculate;
-    loadPriorPairs(config.readDirs ?? config.logDir, config.logFile || "", new Set([guess]), TAIL_BYTES, priorFold).then((prior) => {
+    loadPrior(guess).then((prior) => {
       // The fold hook already handed every kept pair to the ring; a guess
       // that is not made must hand them back, or they sit in the budget
       // with nothing in `pairs` to evict them through.
@@ -339,7 +366,7 @@ export function createServer(config: ServerConfig) {
     seenSessions.add(sid);
     config.onSession?.(sid);
     if (config.noHistory) return;
-    loadPriorPairs(config.readDirs ?? config.logDir, config.logFile || "", new Set([sid]), TAIL_BYTES, priorFold).then((loaded) => {
+    loadPrior(sid).then((loaded) => {
       const prior = mergePairs(loaded);
       if (!prior.length) return;
       const files = [...new Set(prior.map((p) => p.prior))].join(", ");
@@ -441,12 +468,7 @@ export function createServer(config: ServerConfig) {
         // enter the artifact except negotiation headers + model ids).
         const acc = createSpecAccumulator({ generator: "cctrace live server" });
         // A presentation stub must never become an observed wire schema.
-        if (bodies) {
-          for (const id of pairs.map((p) => p.id)) {
-            const original = await originalPair(id);
-            if (original) acc.add([original]);
-          }
-        } else acc.add(pairs);
+        for await (const pair of originalPairs([...pairs])) acc.add([pair]);
         const catalog = acc.finish();
         const md = url.pathname.endsWith(".md");
         return new Response(md ? renderSpecMarkdown(catalog) : JSON.stringify(catalog, null, 2), {
@@ -479,17 +501,18 @@ export function createServer(config: ServerConfig) {
             },
           });
         }
-        let index = 0;
+        const originals = originalPairs(sel);
         const encoder = new TextEncoder();
         const stream = new ReadableStream<Uint8Array>({
           async pull(controller) {
             try {
-              if (index === sel.length) { controller.close(); return; }
-              const p = (await originalPair(sel[index++]!.id))!;
-              const { prior, speculative, _ci, ...rest } = p as TracePair & { speculative?: boolean; _ci?: unknown };
+              const next = await originals.next();
+              if (next.done) { controller.close(); return; }
+              const { prior, speculative, _ci, ...rest } = next.value as TracePair & { speculative?: boolean; _ci?: unknown };
               controller.enqueue(encoder.encode(JSON.stringify(rest) + "\n"));
             } catch (err) { controller.error(err); }
           },
+          async cancel() { await originals.return(undefined); }, // close the file it was reading
         });
         return new Response(stream, {
           headers: {

@@ -8,7 +8,7 @@ import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
 import { parseCliArgs, CliUsageError, captureTuning } from "./args";
-import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, traceLines } from "./history";
+import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, tracePairs, runFiles, runDiskBytes, isPart, type TraceParseStats } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
 import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
 import { extractSessionId } from "./summarize";
@@ -77,9 +77,9 @@ const RAW_ARGV = Bun.argv.slice(2);
 const ARGV_HEAD = RAW_ARGV[0] ?? "";
 const SUBCOMMANDS = new Set(["view", "clean", "merge", "compress", "purge", "compact", "ps", "spec", "history", "store", "adopt", "title", "insights", "doctor", "export"]);
 const SUBCOMMAND = SUBCOMMANDS.has(ARGV_HEAD) ? ARGV_HEAD : null;
-// Internal detached helper (`cctrace __seal <job>`): skip client/flag
-// parsing entirely — it is spawned by the exit path, never typed.
-const IS_SEAL = ARGV_HEAD === "__seal";
+// Internal detached helpers (`cctrace __seal <job>`, `__seal-part <file>`):
+// skip client/flag parsing entirely — a run spawns them, nobody types them.
+const IS_SEAL = ARGV_HEAD === "__seal" || ARGV_HEAD === "__seal-part";
 // A leading client word picks who gets traced: `cctrace codex -- exec ...`.
 // Omitted (or "claude") keeps the original grammar; the rest parses the same.
 const CLIENT_SELECTED = !SUBCOMMAND && ARGV_HEAD in CLIENTS;
@@ -475,7 +475,7 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
   // --tail follows plain .jsonl files only: archives can't grow, and a
   // slice is a closed window — both quietly fall back to a static view.
   const tailPaths = opts.tail && !opts.slice
-    ? result.sourcePaths.filter((p) => /\.jsonl$/.test(p))
+    ? result.sourcePaths.filter((p) => /\.jsonl$/.test(p) && !isPart(p)) // a closed part doesn't grow
     : [];
   const tailing = tailPaths.length > 0;
   if (opts.tail && !tailing) log("--tail: no plain .jsonl source to follow (archive or slice) — serving static view", C.yellow);
@@ -738,20 +738,18 @@ async function runInsights(args: string[]) {
     }
     let decoded = 0;
     let damaged = 0;
+    const stats: TraceParseStats = { torn: 0, invalid: 0 };
     for (const [path, bytes] of carriers) {
       if (bytes > 16 * 1024 * 1024 && !parsed.values.json) log(`scanning ${basename(path)} (${human(bytes)} on disk)…`, C.dim);
-      try {
-        for await (const line of traceLines(path)) {
-          decoded += line.length + 1;
-          if (!line.trim()) continue;
-          let p: TracePair;
-          try { p = JSON.parse(line); } catch { damaged++; continue; }
-          fold.add(p);
+      for (const file of runFiles(path)) {
+        try {
+          for await (const p of tracePairs(file, stats, (n) => { decoded += n; })) fold.add(p);
+        } catch {
+          damaged++;
         }
-      } catch {
-        damaged++;
       }
     }
+    damaged += stats.torn;
     scan = { tracesScanned: carriers.size, tracesMissing: missing, decodedBytes: decoded, damagedLines: damaged, ...fold.result() };
   }
 
@@ -1715,7 +1713,7 @@ interface LogSink {
   /** Write the categorized HTML report from everything collected. */
   writeHtml: () => Promise<string>;
   summary: ReturnType<typeof createTraceSummary>;
-  readPair: (id: string) => Promise<TracePair | null>;
+  log: ReturnType<typeof createTraceLog>;
 }
 
 /** Run identity for the page header: the project is the cwd the client runs
@@ -1764,7 +1762,10 @@ function makeLogSink(
   log(`Log: ${logFile}`, C.blue);
 
   const collected: TracePair[] = [];
-  const traceLog = createTraceLog(logFile);
+  // A closed part is compressed right away, by a child: archiving must not
+  // sit on the event loop the traced session's proxy runs on. A child that
+  // dies leaves the part plain, and the exit seal picks it up.
+  const traceLog = createTraceLog(logFile, { onPart: (part) => { if (!opts.noCompress) spawnDetached(["__seal-part", resolve(part)]); } });
   const summary = createTraceSummary({ wire: wireTables(), pricing: pricingCatalog(DATA_DIR) });
 
   return {
@@ -1813,7 +1814,7 @@ function makeLogSink(
       return htmlFile;
     },
     summary,
-    readPair: traceLog.read,
+    log: traceLog,
   };
 }
 
@@ -1953,7 +1954,9 @@ async function sweepLeftovers(opts: RunOpts, traceFile: string, onProgress: Comp
 async function sealTrace(opts: RunOpts, logFile: string, sids: Set<string>, extraFiles: string[] = []): Promise<string> {
   let traceFile = logFile;
   const onProgress = compressProgressPrinter();
-  for (const f of extraFiles) {
+  // Parts still plain: closed moments ago, or their helper died.
+  const parts = runFiles(logFile).filter(isPart);
+  for (const f of [...extraFiles.flatMap(runFiles), ...parts].filter((f) => f.endsWith(".jsonl"))) {
     if (opts.noCompress || !existsSync(f)) continue;
     try { await restFile(f, undefined, onProgress); } catch { /* the sweep gets it later */ }
   }
@@ -2047,9 +2050,14 @@ const SEAL_HEARTBEAT_MS = 30_000;
  * session must not kill the archive. A container being torn down still
  * does — that is what recoverSeals is for. */
 function spawnSealHelper(jobPaths: string[]): void {
-  const [cmd, ...args] = selfExecArgv(["__seal", ...jobPaths]);
+  spawnDetached(["__seal", ...jobPaths]); // if it fails, the job stays on disk and recoverSeals re-spawns it
+}
+
+/** Run a cctrace helper that this process neither waits for nor hears from. */
+function spawnDetached(argv: string[]): void {
+  const [cmd, ...args] = selfExecArgv(argv);
   const proc = spawn(cmd!, args, { detached: true, stdio: "ignore" });
-  proc.on("error", () => { /* the job stays on disk; recoverSeals re-spawns it */ });
+  proc.on("error", () => { /* what it was to do is still on disk */ });
   proc.unref();
 }
 
@@ -2195,7 +2203,7 @@ function spawnClaudeWithCapturer(claudePath: string, claudeArgs: string[], captu
     // for the run, not just a pair count.
     if (summary) {
       let sizeBytes = 0;
-      try { sizeBytes = statSync(logFile).size; } catch {}
+      try { sizeBytes = runDiskBytes(logFile); } catch {}
       const sum = summary.summary({
         sizeBytes, durationMs: Date.now() - startedAt,
       });
@@ -2272,7 +2280,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
   const { logFile, htmlFile } = logPaths(opts);
   let ingest: ((pair: TracePair) => void) | undefined;
   let ingestStart: ((start: TraceStart) => void) | undefined;
-  let readOwnPair: ((id: string) => Promise<TracePair | null>) | undefined;
+  let ownLog: LogSink["log"] | undefined;
   let liveInstance: InstanceHandle | null = null;
   // --continue/--resume: the resumed session id isn't on the wire until the
   // first request, but we can GUESS it now — an explicit `--resume <id>`
@@ -2318,11 +2326,12 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
       noHistory: opts.fresh,
       liveBodies: opts.liveBodies,
       liveBodyBytes: opts.liveBodyBytes,
-      readPair: (id) => readOwnPair?.(id) ?? Promise.resolve(null),
+      readPair: (id) => ownLog?.read(id) ?? Promise.resolve(null),
+      pairFile: (id) => ownLog?.fileOf(id) ?? logFile,
       withFiles: opts.withFiles,
       speculate: speculateSid,
       meta: { ...pageMeta(CLIENT.name), traceFile: basename(logFile), traceRelPath: traceRelPath(process.cwd(), logFile) },
-      traceSize: () => { try { return statSync(logFile).size; } catch { return 0; } },
+      traceSize: () => ownLog?.size() ?? 0,
       dataDir: DATA_DIR,
       instanceId,
       self: () => instance?.snapshot() ?? null,
@@ -2338,9 +2347,14 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
         const priorPath = (name: string) => opts.readDirs.map((d) => join(d, name)).find((f) => existsSync(f)) ?? join(opts.logDir, name);
         const files = new Set<string>();
         for (const p of removed) {
-          files.add(p.prior ? withByBase.get(p.prior) ?? priorPath(p.prior) : logFile);
+          files.add(p.prior ? withByBase.get(p.prior) ?? priorPath(p.prior) : ownLog?.fileOf(p.id) ?? logFile);
         }
+        // A part that is being compressed right now would come back whole
+        // from its archive: say it was skipped, don't half-delete.
+        const busy = [...files].filter((f) => isPart(f) && f.endsWith(".jsonl") && !opts.noCompress);
+        for (const f of busy) files.delete(f);
         const res = purgePairsById([...files], new Set(removed.map((p) => p.id)));
+        res.skipped.push(...busy.map((f) => basename(f)));
         const touched = res.rewritten.concat(res.removed);
         log(`web purge: dropped ${res.droppedCount} pair(s) from ${touched.join(", ") || "no file"}` +
           (res.skipped.length ? ` — skipped ${res.skipped.join(", ")}` : ""), C.yellow);
@@ -2376,7 +2390,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
   }
 
   const sink = makeLogSink(opts, logFile, htmlFile, ingest, ingestStart);
-  readOwnPair = sink.readPair;
+  ownLog = sink.log;
   const targetHost = process.env.ANTHROPIC_BASE_URL
     ? new URL(process.env.ANTHROPIC_BASE_URL).host
     : "api.anthropic.com";
@@ -2589,6 +2603,10 @@ async function main() {
   // exits.
   if (ARGV_HEAD === "__seal") {
     await runSealJobs(RAW_ARGV.slice(1));
+    process.exit(0);
+  }
+  if (ARGV_HEAD === "__seal-part") {
+    await archiveTrace(resolve(RAW_ARGV[1] ?? ""));
     process.exit(0);
   }
   if (SUBCOMMAND) {

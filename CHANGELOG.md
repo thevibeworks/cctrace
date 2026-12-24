@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.55.0
+
+- A long run no longer fills the disk (#123). Clients that re-send the whole conversation wrote it to the trace every turn: one codex run reached 34 GiB in five days, nearly all of it screenshots the file already held. A trace line now stores what is new and names the rest by number. 1,227 MB of that run is 84 MB live and 57 MB archived (90 MB before); 1,200 MB of a Claude Code trace with full-history requests is 70 MB live and 22 MB archived (30 MB before). It is lossless: 12,436 pairs from three real traces read back to the same bytes. A trace that is mostly new content gains little live (1,010 MB is 676 MB) and archives 3% larger.
+- A trace file is closed at about 256 MB and compressed while the run goes on, as trace-<ts>.part001.jsonl.zst and so on. The live path stays trace-<ts>.jsonl, and view, export, doctor, insights and --tail open the run by that one name. Most runs never reach a second file.
+- A run that spawns many sessions no longer decodes the project's archives once per session (#123). Each project dir keeps an index of which sessions its files hold (sessions.json, written when a file is archived, or on first use), and history scans run one at a time. 100 new session ids beside a real 363 MB archive: one archive open and 410 MB peak RSS on the first pass, none open and 51 MB after it. Before, 8 ids opened 8 archives and peaked at 2,320 MB.
+- Opening and searching are faster. A 1,071 MB slice of the codex run opens in 0.1 s (was 6.8 s), a 1,005 MB Claude Code slice in 0.2 s (was 3.1 s), with the same page. Opening a session by id skips files that do not hold it, the exit merge no longer decodes unrelated archives, and a session download reads each file once instead of once per pair.
+- Fixed: a session that spans several files folded its newest conversation first and kept the oldest whole. It is the other way round now.
+- The exit merge counts a session's trace files together against its 1 GiB memory cap, not one by one.
+- Old traces open as before and are not rewritten. The other way does not hold: cctrace before 0.55 shows packed request bodies as lists of numbers, so upgrade every machine or container that shares a data dir. Tools that read request bodies from the .jsonl should read cctrace export <trace> --jsonl.
+
 ## 0.54.0
 
 - The web UI is rewritten. One 44px bar (`project / title`, Session / Context / Requests / Runs, totals, find, replay, one menu) replaces the left rail, and the runs page wears the same bar. Measured at 1440x900 on the demo trace: the first prompt starts at y=170 (was 425), the first answer at y=299 (was 655), the first request row at y=96 (was 141), and the conversation pane is 248px wider.

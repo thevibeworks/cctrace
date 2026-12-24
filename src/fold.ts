@@ -1,4 +1,5 @@
 import { traceLines, type TraceParseStats } from "./history";
+import { bodySize, createUnpacker, lineSize } from "./pack";
 import { histLenOf, threadKeyOf, lastMsgSig, historyHas, isStubBody, stubPair, collapsePair, type Categorize, type StubKind } from "./compact";
 import { contextComposition, ctxThreadDelta } from "./context";
 import { threadPrevId } from "./session";
@@ -103,8 +104,9 @@ interface Held {
 export interface Folder {
   /** Fold one trace file into the page. Call the NEWEST file first when
    * several carry the session: the body budget is spent newest-first, so
-   * the newest conversation is the one that stays whole. */
-  addFile(path: string): Promise<{ lines: number; seenBytes: number }>;
+   * the newest conversation is the one that stays whole. `readBytes` is
+   * what was read of it, as stored: the time it took, not the pairs' size. */
+  addFile(path: string): Promise<{ lines: number; readBytes: number }>;
   finish(): FoldResult;
 }
 
@@ -116,10 +118,12 @@ export function createFold(opts: FoldOpts): Folder {
   const budget = opts.bodyBytes ?? FOLD_BODY_BYTES;
   const held: Held[] = [];
   const seenIds = new Set<string>();
-  /** Indexes of pairs still holding a full body, oldest first — the queue
-   * the budget eats from; message-thread bodies queue apart and go last. */
-  const fullQueue: number[] = [];
-  const threadQueue: number[] = [];
+  /** Indexes of pairs still holding a full body, oldest first — the queues
+   * the budget eats from; message-thread bodies queue apart and go last. One
+   * set per file: files arrive newest first, so the last one added is the
+   * oldest and is eaten first. */
+  interface Queues { side: number[]; thread: number[] }
+  const files: Queues[] = [];
   let fullBytes = 0;
   let seenBytes = 0;
   let superseded = 0;
@@ -164,8 +168,9 @@ export function createFold(opts: FoldOpts): Folder {
 
   /** Spend the budget down by folding the oldest bodies still inline. */
   const settle = () => {
-    while (fullBytes > budget && (fullQueue.length || threadQueue.length)) {
-      const i = (fullQueue.length ? fullQueue : threadQueue).shift()!;
+    while (fullBytes > budget) {
+      const i = (files.findLast((f) => f.side.length)?.side ?? files.findLast((f) => f.thread.length)?.thread)?.shift();
+      if (i === undefined) break;
       const h = held[i]!;
       if (h.folded) continue;
       fullBytes -= h.bodyBytes;
@@ -173,12 +178,12 @@ export function createFold(opts: FoldOpts): Folder {
     }
   };
 
-  const addLine = (line: string): boolean => {
+  const addLine = (line: string, unpacker: ReturnType<typeof createUnpacker>): boolean => {
     if (!line.trim()) return false;
-    if (opts.needles && !opts.needles.some((n) => line.includes(n))) return false;
+    if (opts.needles && !opts.needles.some((n) => line.includes(n))) { unpacker.skip(line); return false; }
     let pair: TracePair;
     try {
-      pair = JSON.parse(line);
+      pair = unpacker.read(line);
     } catch {
       if (opts.stats) opts.stats.torn++;
       return false;
@@ -188,7 +193,8 @@ export function createFold(opts: FoldOpts): Folder {
       return false;
     }
     if (opts.filter && !opts.filter(pair)) return false;
-    seenBytes += line.length + 1;
+    const bytes = lineSize(line) + 1;
+    seenBytes += bytes;
     // After a merge a pair exists in both its trace-*.jsonl and the
     // session file — the same dedupe loadPriorPairs does.
     if (pair.id) {
@@ -203,11 +209,11 @@ export function createFold(opts: FoldOpts): Folder {
       opts.categorize(pair.request.url, pair.client) === "messages" && (histLenOf(pair) > 0 || continues);
     const bodyBytes = foldableBytes(pair, isModelCall);
     const i = held.length;
-    const h: Held = { pair, weight: line.length + 1, bodyBytes, isModelCall, folded: false };
+    const h: Held = { pair, weight: bytes, bodyBytes, isModelCall, folded: false };
     held.push(h);
     if (bodyBytes > 0) {
       const inThread = isModelCall && !!(pair.request.body as { thread?: unknown } | null)?.thread;
-      (inThread ? threadQueue : fullQueue).push(i);
+      files[files.length - 1]![inThread ? "thread" : "side"].push(i);
       fullBytes += bodyBytes;
     }
 
@@ -292,14 +298,18 @@ export function createFold(opts: FoldOpts): Folder {
       // against an OLDER one.
       for (const ep of epochs.values()) closeEpoch(ep);
       epochs = new Map();
+      files.push({ side: [], thread: [] });
       let lines = 0;
-      const before = seenBytes;
+      let readBytes = 0;
+      const unpacker = createUnpacker();
       for await (const line of traceLines(path)) {
-        if (addLine(line)) lines++;
+        if (!addLine(line, unpacker)) continue;
+        lines++;
+        readBytes += line.length + 1;
       }
       for (const ep of epochs.values()) closeEpoch(ep);
       epochs = new Map();
-      return { lines, seenBytes: seenBytes - before };
+      return { lines, readBytes };
     },
     finish() {
       for (const ep of epochs.values()) closeEpoch(ep);
@@ -322,7 +332,7 @@ function foldableBytes(pair: TracePair, isModelCall: boolean): number {
   // stub "budgeted" and drop its keptPairId. Measured on a compacted 1592-
   // pair trace before this guard: 1327 stubs re-folded as "over budget",
   // 326 of them with their history link erased.
-  let n = isStubBody(pair.request.body) ? 0 : jsonLen(pair.request.body);
+  let n = isStubBody(pair.request.body) ? 0 : bodySize(pair.request.body);
   if (isModelCall) return n;
   const r = pair.response as { body?: unknown; bodyRaw?: unknown } | undefined;
   if (r) {

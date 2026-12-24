@@ -325,7 +325,21 @@ One JSON object per line, schema (`src/types.ts`):
 }
 ```
 
-Useful jq one-liners:
+Since 0.55 a line on disk stores only what is new. Large request content an
+earlier line already holds (`messages`, `input`, `tools`, `system`,
+`instructions`) is named by number, and the line starts with a `packed`
+object. Ids, urls, headers, small body fields and responses are always there
+as plain JSON. For request content, never read the file directly; let cctrace
+write the pairs out:
+
+```bash
+cctrace export t.jsonl --jsonl > full.jsonl      # every pair in full, all parts of the run
+```
+
+A long run is several files (`trace-<ts>.part001.jsonl.zst`, ...). Name the
+run, `trace-<ts>`; cctrace opens its parts.
+
+Useful jq one-liners (these work on either form):
 
 ```bash
 jq -r 'select(.request.url | contains("/v1/messages")) | .request.body.model' t.jsonl

@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync, renameSync, copyFileSync, unlinkSync, rmdirSync } from "fs";
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync, renameSync, copyFileSync, unlinkSync, rmdirSync, rmSync } from "fs";
 import { join, basename, dirname, resolve } from "path";
 import { isTraceFile } from "./history";
+import { INDEX_NAME } from "./session-index";
 import { zstdFile, zstdDecodedBytes } from "./storage";
 import { instancesDir, STALE_MS, type InstanceInfo } from "./instances";
 
@@ -448,7 +449,12 @@ export async function applyAdopt(dataDir: string, plan: AdoptPlan, onProgress?: 
     // user put there is theirs.
     if (!plan.copy) {
       try {
-        if (readdirSync(d.legacyDir).length === 0) { rmdirSync(d.legacyDir); removedDirs.push(d.legacyDir); }
+        // The index describes traces that just left; it does not keep the dir.
+        if (readdirSync(d.legacyDir).every((n) => n === INDEX_NAME)) {
+          rmSync(join(d.legacyDir, INDEX_NAME), { force: true });
+          rmdirSync(d.legacyDir);
+          removedDirs.push(d.legacyDir);
+        }
       } catch { /* keep */ }
     }
   }

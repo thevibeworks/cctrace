@@ -1,4 +1,5 @@
 import { histLenOf, historyHas, isStubBody, lastMsgSig, stubPair, threadKeyOf, type StubKind } from "./compact";
+import { bodySize } from "./pack";
 import { categorizeUrl } from "./categorize";
 import { contextComposition, ctxThreadDelta } from "./context";
 import { extractCallInfo } from "./summarize";
@@ -62,7 +63,7 @@ export function createLiveBodies(bodyBytes: number, wire?: unknown) {
       const changed: TracePair[] = [];
       const modelCall = categorizeUrl(pair.request.url, pair.client, wire) === "messages";
       const thread = modelCall && !!(pair.request.body as { thread?: unknown }).thread;
-      const h: Held = { pair, bytes: Buffer.byteLength(JSON.stringify(pair.request.body)),
+      const h: Held = { pair, bytes: bodySize(pair.request.body),
         len: modelCall ? histLenOf(pair) : 0, sig: modelCall ? lastMsgSig(pair) : "", thread };
       full.set(pair.id, h);
       retainedBytes += h.bytes;

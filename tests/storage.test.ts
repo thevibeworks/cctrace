@@ -7,7 +7,7 @@ import {
   planClean, applyClean, planMerge, applyMerge, planCompress, applyCompress,
   planPurge, applyPurge, purgePairsById, human, archiveTrace, planStaleSweep, sweepOrphanTmps, TMP_ORPHAN_MS,
 } from "../src/storage";
-import { parseTraceText } from "../src/history";
+import { isTraceFile, parseTraceText } from "../src/history";
 
 const SID_A = "2d5c0d3b-1111-2222-3333-444444444444";
 const SID_B = "6fae9380-aaaa-bbbb-cccc-dddddddddddd";
@@ -263,7 +263,7 @@ describe("scoped merge (exit auto-merge)", () => {
     const plan = await scoped(SID_A);
     expect(plan.sessions).toHaveLength(0);
     expect(applyMerge(plan, { prune: true })).toMatchObject({ written: [], pruned: [] });
-    expect(readdirSync(dir)).toEqual(["trace-A1.jsonl"]);
+    expect(readdirSync(dir).filter(isTraceFile)).toEqual(["trace-A1.jsonl"]);
     expect(readFileSync(path, "utf8")).toBe(before);
   });
 

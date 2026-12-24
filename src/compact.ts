@@ -2,6 +2,7 @@ import { statSync, readdirSync, writeFileSync, renameSync } from "fs";
 import { join, basename } from "path";
 import { gzipSync } from "zlib";
 import { readTraceText, isTraceFile } from "./history";
+import { bodySize, createUnpacker, rewriteLines } from "./pack";
 import { zstd } from "./storage";
 import { extractSessionId } from "./summarize";
 import { threadSig, firstUserText, threadPrevId } from "./session";
@@ -308,7 +309,7 @@ export function stubPair(p: TracePair, keptPairId: string, kind: StubKind = "sup
     historyLen: histLenOf(p),
     firstUserText: String(text || "").slice(0, STUB_TEXT_CHARS),
     keptPairId,
-    droppedBytes: jsonLen(body),
+    droppedBytes: bodySize(body),
   };
   if (body && body.metadata !== undefined) stub.metadata = body.metadata; // anthropic session id lives here
   // The message-thread link: a folded continue still names the response it
@@ -363,27 +364,18 @@ export interface CompactPlan {
 
 function surveyFile(text: string, categorize: Categorize, wire?: any): { stubbed: number; collapsed: number; savedBytes: number; lines: string[] } {
   const rawLines = text.split("\n");
+  const unpacker = createUnpacker();
   const pairs: (TracePair | null)[] = rawLines.map((line) => {
     if (!line.trim()) return null;
-    try { return JSON.parse(line); } catch { return null; } // torn tail: never touched
+    try { return unpacker.read(line); } catch { return null; } // torn tail: never touched
   });
   const dec = planDecisions(pairs, categorize, wire);
-  let stubbed = 0, collapsed = 0, savedBytes = 0;
-  const lines: string[] = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i]!;
-    if (!line.trim()) continue;
-    let out = line;
-    if (dec.stub.has(i)) {
-      out = JSON.stringify(stubPair(pairs[i]!, dec.stub.get(i)!));
-      stubbed++;
-    } else if (dec.collapse.has(i)) {
-      out = JSON.stringify(collapsePair(pairs[i]!));
-      collapsed++;
-    }
-    savedBytes += Math.max(0, line.length - out.length);
-    lines.push(out);
-  }
+  const stubbed = dec.stub.size, collapsed = dec.collapse.size;
+  if (!stubbed && !collapsed) return { stubbed, collapsed, savedBytes: 0, lines: rawLines };
+  const lines = rewriteLines(rawLines, (pair, i) =>
+    dec.stub.has(i) ? stubPair(pair, dec.stub.get(i)!) : dec.collapse.has(i) ? collapsePair(pair) : pair);
+  const chars = (ls: string[]) => ls.reduce((n, l) => n + l.length, 0);
+  const savedBytes = Math.max(0, chars(rawLines) - chars(lines));
   return { stubbed, collapsed, savedBytes, lines };
 }
 

@@ -13,6 +13,19 @@ One shared dir means the dashboard opens any run from any container that
 mounts your home, `du -sh ~/.local/share/cctrace/traces` is the whole bill,
 and `cctrace store` itemizes it. Design notes: [design/store.md](design/store.md).
 
+A run that lasts for days is closed in parts of about 256 MB
+(`trace-<ts>.part001.jsonl.zst`, ...), each compressed while the run goes on.
+You never name a part: `cctrace view trace-<ts>` opens the whole run.
+
+A trace line is one request/response pair as JSON. Since 0.55 it stores only
+what is new: content an earlier line already holds (a re-sent history, a
+screenshot, the instructions) is named by number. To read request bodies with
+other tools, let cctrace write them out:
+
+```bash
+cctrace export trace-<ts> --jsonl | jq '.request.body.input | length'
+```
+
 Traces from before 0.41 sit in per-project `./.cctrace/` dirs. They are
 still read for continuity (a resumed session finds its prior turns) and
 `cctrace adopt` moves them into the store.

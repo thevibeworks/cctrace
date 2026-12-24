@@ -66,8 +66,10 @@ Key commands:
 
 ## Notes
 
-- The trace .jsonl is machine-readable: one JSON pair per line with request,
-  response, timing, and the session id on the wire — Claude inside
+- The trace .jsonl is machine-readable: one JSON pair per line. Since 0.55
+  request content an earlier line already holds is named by number, not
+  repeated; `cctrace export <trace> --jsonl` prints every pair in full. A pair
+  has request, response, timing, and the session id on the wire — Claude inside
   `request.body.metadata.user_id`, codex/grok in request headers, kimi in
   `request.body.prompt_cache_key`, opencode gateway calls in the
   `x-opencode-session` header.

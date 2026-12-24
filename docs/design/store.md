@@ -32,8 +32,10 @@ traces) and the wrong steady state:
     <project-key>/                 one dir per project cwd
       project.json                 { "path": "/abs/project/path" }
       trace-<ts>.jsonl             a LIVE run (plain, appended per pair)
-      trace-<ts>.jsonl.zst         a finished single-run trace
+      trace-<ts>.partNNN.jsonl.zst a closed part of a long run, live or finished
+      trace-<ts>.jsonl.zst         a finished run (its last part, if it has any)
       session-<sid8>.jsonl.zst     a session consolidated across runs
+      sessions.json                index: which sessions each file holds
 ```
 
 `project-key` is the absolute cwd with every non-`[A-Za-z0-9-]` byte
@@ -44,6 +46,84 @@ so listings and headers never guess the project from the key.
 
 `--dir DIR` still overrides everything (write there, read only there); the
 store is the default, not a cage.
+
+## What a line stores
+
+Most clients re-send the whole conversation with every model call. Written in
+full, a trace grows with turns x history: one codex run reached 34 GiB in five
+days, nearly all of it screenshots the file already held (#123). So a line
+stores what is new and names the rest by number. `src/pack.ts` is the format's
+one definition; its header comment has the layout. In short:
+
+- A list in a request body (`input`, `messages`, `tools`, `system`) becomes
+  runs of numbered items: `"input":[[0,1406],[1406,2]]`. A re-sent history is
+  one or two runs, however long it is.
+- A string of 4096 characters or more is stored once, on its own number: the
+  instructions, and a screenshot inside an item. The item around a screenshot
+  can change (Claude moves its `cache_control` marker every turn) while the
+  screenshot does not.
+- The new content and the bookkeeping sit in a `packed` object at the head of
+  the line. Everything else is plain JSON where it always was: id, url,
+  headers, session id, small fields, the response.
+- A line with nothing worth packing is byte for byte what it used to be. Old
+  traces are valid input and are not rewritten.
+- It is lossless: a pair read back serializes to the same bytes. Measured on
+  slices of three real traces, 12,436 pairs, no difference.
+- Numbers reach back to the start of the window only: 256 MB of content, or
+  four times the history a new window has to restate if that is more. A
+  reader therefore holds one window at most, whatever the file size.
+
+Read traces through `src/history.ts` (`tracePairs`, `readTracePairs`,
+`findPair`), never with `JSON.parse` on a line. Outside cctrace, `cctrace
+export <trace> --jsonl` prints every pair in full. Tools that drop or change
+pairs go through `rewriteLines`: a later line may refer to an item the dropped
+one held.
+
+| slice of a real trace | in full | live file | at rest before | at rest now |
+| --- | --- | --- | --- | --- |
+| codex, screenshots, 24 GB into the run | 1,227 MB | 84 MB | 90 MB | 57 MB |
+| Claude Code, September (full history each turn) | 1,200 MB | 70 MB | 30 MB | 22 MB |
+| Claude Code, December (threads, 106 children) | 1,010 MB | 676 MB | 205 MB | 211 MB |
+
+The third is mostly content that is new on every line, so there is little to
+save, and three parts cannot refer to each other.
+
+## Long runs: parts
+
+A live file is closed when it reaches 256 MB (or four times the history the
+next one has to restate) and renamed `trace-<ts>.part001.jsonl`; the run goes
+on in a fresh `trace-<ts>.jsonl`. So the live path never changes:
+`CCTRACE_TRACE_FILE`, the registry entry and `view --tail` keep working. Each
+closed part is archived right away by a child process (`cctrace __seal-part`),
+off the event loop the traced session's proxy runs on. If the child dies the
+part stays plain and the exit seal, the stale sweep or `cctrace compress` gets
+it. Most runs never reach a second file.
+
+A part is one packing window, so it reads on its own, and housekeeping works
+on one bounded file at a time. A run is opened by its one name:
+`runFiles(path)` lists its files in order, and view, export, doctor, insights,
+the picker and the dashboard sizes all go through it. Session-scoped readers
+need nothing: to them parts are just more files that carry the session.
+
+## The session index
+
+`sessions.json` in each project dir answers "which sessions does this file
+hold, and what does it decode to" without decoding it. A live run asks about
+every file in its project each time a new session id shows up on the wire; a
+run that spawned 106 headless children had 91 archives open at once and
+14.6 GiB of RSS (#123). An entry is written when a file is archived, from the
+decode that verifies the archive, and on first use for older files.
+
+It is a cache. An entry counts only while the file has the size and mtime it
+was read at, so a deleted, stale or half-lost index costs a decode and never
+an answer. The ids are found by field name in the raw line, which can name a
+session too many and never one too few.
+
+History scans also run one at a time (`createPriorLoader`): ids that arrive
+during a pass share the next one. Measured with 100 new ids beside a real
+363 MB archive: at most one archive open and 410 MB peak RSS on the first
+pass, none open and 51 MB after it. Before, eight ids opened eight archives
+and peaked at 2,320 MB.
 
 ## Rules
 
@@ -67,10 +147,11 @@ store is the default, not a cage.
     `session-<sid8>.jsonl` as a union of the sources — the fresh `.zst`
     reads like any other — and of any prior `.jsonl`/`.zst`/`.gz` output
     of that session (or blocks if a prior can't be fully read — merge
-    never shrinks). The scan for the session ids STREAMS each source
-    (`traceLines`) and measures what it decodes to; a session with a
-    source over `MERGE_MAX_SOURCE_BYTES` (1 GiB) is blocked with the
-    reason, never attempted — merge holds pairs as objects (~3x the bytes
+    never shrinks). Which sources hold the sessions, and what they decode
+    to, comes from the session index; a session whose sources pass
+    `MERGE_MAX_SOURCE_BYTES` (1 GiB), one of them or all together, is
+    blocked with the reason, never attempted. The parts of one run count as
+    one source: a long run alone is not a fragmented session — merge holds pairs as objects (~3x the bytes
     as RSS) and a 199 MB archive of a multi-GB trace killed the helper
     outright. The archive step then streams the union to
     `session-<sid8>.jsonl.zst`, and because that plain file is a verified
@@ -95,7 +176,7 @@ store is the default, not a cage.
   - the `.tmp` a helper killed mid-archive leaves (`<trace>.jsonl.zst.<pid>.tmp`,
     265 MB of one measured) is unlinked once idle > 1h (`sweepOrphanTmps`,
     the rule `clean` applies);
-  - `--no-compress` keeps everything plain (debugging the writer, tail with
+  - `--no-compress` keeps everything plain, closed parts included (debugging the writer, tail with
     other tools).
 - The seal runs in a DETACHED helper (`cctrace __seal <job...>`, one
   `seal-<run>-<ts>.json` per run in the data dir root) so the shell
@@ -175,7 +256,7 @@ archiving everything is `--all` and needs no path.
 A run in a project with a legacy `./.cctrace` prints one line naming it
 and `cctrace adopt`. Continuity readers (`--continue` prior-turn merge,
 `cctrace view <sid>`) read the legacy dir alongside the store so nothing
-regresses on upgrade day; captures never write there. Housekeeping
+regresses on upgrade day; captures never write there (a reader may leave its `sessions.json`, a cache `adopt` removes). Housekeeping
 commands run without `--dir` act on both dirs in place (headed per dir),
 so `cctrace compress --yes` shrinks a legacy dir even before it is
 adopted.

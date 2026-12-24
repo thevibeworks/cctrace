@@ -17,7 +17,7 @@ import { getDashboardHtml } from "./dashboard";
 import { resolveView, findTraceCarrier, traceSizes, VIEW_BYTES } from "./view";
 import { titleLookup } from "./title";
 import { createLiveBodies } from "./live-bodies";
-import { projectTraceDir } from "./store";
+import { projectTraceDir, liveLogFiles } from "./store";
 import { statSync, existsSync } from "fs";
 import { dirname, basename, resolve } from "path";
 
@@ -436,17 +436,20 @@ export function createServer(config: ServerConfig) {
       }
       if (url.pathname === "/api/compact" && req.method === "POST") {
         // The web face of `cctrace compact`: dry-run plan by default,
-        // {apply:true} rewrites. applyCompact re-stats every file — one a
-        // live capture appended to since the plan is skipped, not torn.
+        // {apply:true} rewrites. Another run's live file is left alone. Our
+        // own is safe to rewrite: planning, checking and replacing it is one
+        // synchronous step, and this process is the one that appends to it.
         try {
           const body = (await req.json().catch(() => ({}))) as { apply?: boolean };
           const cat = (u: string, client?: string) => categorizeUrl(u, client, WIRE);
-          const plan = planCompact(config.logDir, cat, WIRE);
+          const recording = config.dataDir ? liveLogFiles(config.dataDir, Date.now(), true) : new Set<string>();
+          if (config.logFile) recording.delete(resolve(config.logFile));
+          const plan = planCompact(config.logDir, cat, WIRE, recording);
           if (!body?.apply) {
             return Response.json({ ok: true, applied: false, files: plan.files.length, stubbed: plan.stubbed, collapsed: plan.collapsed, savedBytes: plan.savedBytes });
           }
           const res = applyCompact(plan, cat, WIRE);
-          return Response.json({ ok: true, applied: true, rewritten: res.rewritten.length, skipped: res.skipped.length, savedBytes: res.bytes });
+          return Response.json({ ok: true, applied: true, rewritten: res.rewritten.length, skipped: res.skipped.length + res.failed.length, savedBytes: res.bytes });
         } catch (e) {
           return Response.json({ error: String(e) }, { status: 500 });
         }

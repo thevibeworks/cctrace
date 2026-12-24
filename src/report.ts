@@ -35,6 +35,8 @@ export interface TraceSummary {
   session?: string;
   /** "2 failed requests (429, overloaded_error)" — only when something failed. */
   errors?: string;
+  /** "3 calls are missing from the trace: writing it failed (ENOSPC)". */
+  missed?: string;
   /** The same numbers, machine-readable — stamped into the registry
    * tombstone so the dashboard shows run stats without reading any trace. */
   stats: TraceStats;
@@ -68,6 +70,8 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
   let failed = 0;
   let count = 0;
   const failWhy = new Set<string>();
+  let missed = 0;
+  let missedWhy = "";
 
   const add = (p: TracePair) => {
     count++;
@@ -131,7 +135,13 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
     };
     if (parts.length) summary.session = parts[0] + (parts.length > 1 ? ` — ${parts.slice(1).join(" · ")}` : "");
     if (failed > 0) summary.errors = `${failed} failed request${failed === 1 ? "" : "s"} (${[...failWhy].slice(0, 3).join(", ")})`;
+    if (missed > 0) summary.missed = `${missed} call${missed === 1 ? " is" : "s are"} missing from the trace: writing it failed (${missedWhy})`;
     return summary;
   };
-  return { add, summary, sessionIds: () => new Set(sids) };
+  /** A call that was made but could not be written to the trace. */
+  const miss = (err: unknown) => {
+    missed++;
+    missedWhy = String((err as NodeJS.ErrnoException)?.code || (err instanceof Error ? err.message : err));
+  };
+  return { add, miss, summary, sessionIds: () => new Set(sids) };
 }

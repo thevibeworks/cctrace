@@ -35,14 +35,16 @@ export function readTraceText(path: string): string {
 
 /** Stream a trace file's lines — plain, .zst or .gz — never holding the
  * file. Break out early and the streams are torn down. `start` skips into a
- * plain file; `onBytes` hears the decoded size of each chunk. These are lines
+ * plain file; `onBytes` hears the decoded size of each chunk; `name` is the
+ * file's real name when `path` is still a `.tmp`. These are lines
  * as stored: to get pairs, pass every one of them through one unpacker
  * (src/pack.ts), or use tracePairs. */
-export async function* traceLines(path: string, opts: { start?: number; onBytes?: (n: number) => void } = {}): AsyncGenerator<string> {
+export async function* traceLines(path: string, opts: { start?: number; name?: string; onBytes?: (n: number) => void } = {}): AsyncGenerator<string> {
   const src = createReadStream(path, { highWaterMark: 1 << 20, start: opts.start });
-  const stream = path.endsWith(".zst")
+  const name = opts.name ?? path;
+  const stream = name.endsWith(".zst")
     ? src.pipe(createZstdDecompress({ chunkSize: 1 << 20 }))
-    : path.endsWith(".gz")
+    : name.endsWith(".gz")
       ? src.pipe(createGunzip({ chunkSize: 1 << 20 }))
       : src;
   // pipe() does not forward read errors to the decoder — surface them.

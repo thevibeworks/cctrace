@@ -86,9 +86,11 @@ export interface TraceFacts {
 }
 
 /** Decode a trace to its end and record what it holds. Always a real read:
- * its byte count is the proof that lets an archive's source be deleted. */
-export async function decodeFacts(path: string): Promise<TraceFacts> {
-  return decodeFrom(path, stampOf(path), 0, new Set());
+ * its byte count is the proof that lets an archive's source be deleted. An
+ * archive is read under its `.tmp` name and recorded as the `name` it is
+ * about to get (a rename keeps size, mtime and inode). */
+export async function decodeFacts(path: string, name = path): Promise<TraceFacts> {
+  return decodeFrom(path, stampOf(path), 0, new Set(), name);
 }
 
 /**
@@ -105,9 +107,9 @@ export async function traceFacts(path: string, onDecode?: (bytes: number) => voi
   return grew ? decodeFrom(path, now, Math.max(0, known.size - OVERLAP), new Set(known.sids)) : decodeFrom(path, now, 0, new Set());
 }
 
-async function decodeFrom(path: string, stamp: ReturnType<typeof stampOf>, start: number, sids: Set<string>): Promise<TraceFacts> {
+async function decodeFrom(path: string, stamp: ReturnType<typeof stampOf>, start: number, sids: Set<string>, name = path): Promise<TraceFacts> {
   let bytes = start;
-  for await (const line of traceLines(path, { start, onBytes: (n) => { bytes += n; } })) sessionIdsIn(line, sids);
-  writeEntry(path, { ...stamp, bytes, sids: [...sids] });
+  for await (const line of traceLines(path, { start, name, onBytes: (n) => { bytes += n; } })) sessionIdsIn(line, sids);
+  writeEntry(name, { ...stamp, bytes, sids: [...sids] });
   return { sids, bytes };
 }

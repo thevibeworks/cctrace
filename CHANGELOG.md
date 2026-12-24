@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: two cctrace processes archiving the same trace could delete it. One that saw the file grow removed the archive the other had just finished, after the other had removed the original (seen in up to 2 of 5 staged runs, since 0.41). An archive is now checked before it takes its name, and never replaces one it did not read.
+- Fixed: `purge` and `compact` could drop calls that a run recorded while they rewrote its file (6 calls in each of 5 staged runs, since 0.12). They now leave a file that is being recorded alone and say so, and give up on any file that changes before the rewrite is in place.
+- A full disk no longer leaves half-written `.tmp` files behind, no longer stops `purge` or `compact` halfway, and is reported as what it is instead of "changed since the plan". When calls could not be written to the trace, the closing summary says how many and why.
+
 ## 0.55.0
 
 - A long run no longer fills the disk (#123). Clients that re-send the whole conversation wrote it to the trace every turn: one codex run reached 34 GiB in five days, nearly all of it screenshots the file already held. A trace line now stores what is new and names the rest by number. 1,227 MB of that run is 84 MB live and 57 MB archived (90 MB before); 1,200 MB of a Claude Code trace with full-history requests is 70 MB live and 22 MB archived (30 MB before). It is lossless: 12,436 pairs from three real traces read back to the same bytes. A trace that is mostly new content gains little live (1,010 MB is 676 MB) and archives 3% larger.

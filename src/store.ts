@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSy
 import { join, basename, dirname, resolve } from "path";
 import { isTraceFile } from "./history";
 import { INDEX_NAME } from "./session-index";
-import { zstdFile, zstdDecodedBytes } from "./storage";
+import { tmpNameFor, zstdFile, zstdDecodedBytes } from "./storage";
 import { instancesDir, STALE_MS, type InstanceInfo } from "./instances";
 
 // The trace store: <data-dir>/traces/<project-key>/ — one dir per project
@@ -351,9 +351,11 @@ function freeName(dir: string, name: string): string {
  * recorded, AND as they resolve through THIS side's store dir for the
  * entry's project: a run in another container names the same trace under
  * its own $HOME (`/Users/eric/.local/share/...` vs `/home/deva/...`), and
- * a sweep here must recognise it as live all the same.
+ * a sweep here must recognise it as live all the same. With
+ * `recordingOnly`, a `cctrace view` that merely has a trace open does not
+ * count: it never writes to it.
  */
-export function liveLogFiles(dataDir: string, nowMs = Date.now()): Set<string> {
+export function liveLogFiles(dataDir: string, nowMs = Date.now(), recordingOnly = false): Set<string> {
   const dir = instancesDir(dataDir);
   const out = new Set<string>();
   let files: string[];
@@ -364,7 +366,7 @@ export function liveLogFiles(dataDir: string, nowMs = Date.now()): Set<string> {
     try {
       if (nowMs - statSync(path).mtimeMs > STALE_MS) continue;
       const info: InstanceInfo = JSON.parse(readFileSync(path, "utf8"));
-      if (info.endedAt || !info.logFile) continue;
+      if (info.endedAt || !info.logFile || (recordingOnly && info.mode === "view")) continue;
       out.add(resolve(info.logFile));
       if (info.projectPath) out.add(join(projectTraceDir(dataDir, info.projectPath), basename(info.logFile)));
     } catch { /* skip */ }
@@ -484,7 +486,7 @@ function moveFile(from: string, to: string, size: number, copy: boolean) {
 /** Stream `from` to the .zst at `to`; the source is unlinked only after the
  * archive decodes back to exactly `size` bytes. Returns the archive size. */
 async function archiveFile(from: string, to: string, size: number, copy: boolean): Promise<number> {
-  const tmp = `${to}.${process.pid}.tmp`;
+  const tmp = tmpNameFor(to);
   let out: number;
   try {
     out = await zstdFile(from, tmp);

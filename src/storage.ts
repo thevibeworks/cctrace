@@ -1,4 +1,4 @@
-import { readdirSync, statSync, writeFileSync, appendFileSync, unlinkSync, existsSync, readFileSync, renameSync, createReadStream, createWriteStream } from "fs";
+import { readdirSync, statSync, writeFileSync, appendFileSync, unlinkSync, existsSync, renameSync, rmSync, createReadStream, createWriteStream } from "fs";
 import { join, basename, resolve } from "path";
 import zlib, { gzipSync } from "zlib";
 import { pipeline } from "stream/promises";
@@ -19,6 +19,7 @@ const WIRE = wireTables();
 //   - never delete anything whose content isn't fully held elsewhere
 //   - re-stat before every unlink — a live capture may have appended pairs
 //     between plan and apply, and those exist nowhere else
+//   - an output takes its name only while its inputs are unchanged (commit)
 //   - never shrink an output: merge/compress union with an existing
 //     session-*.jsonl / .gz instead of overwriting it
 
@@ -60,10 +61,86 @@ function pairKey(p: TracePair): string {
 // the pid: two runs exiting together in one dir must not truncate each
 // other's in-flight write.
 export const tmpNameFor = (path: string) => `${path}.${process.pid}.tmp`;
-export function writeAtomic(path: string, data: string | Uint8Array) {
-  const tmp = tmpNameFor(path);
-  writeFileSync(tmp, data);
+
+/** What a file was when we looked at it. */
+export interface FileStamp {
+  size: number;
+  mtimeMs: number;
+}
+
+function stampOf(path: string): FileStamp | null {
+  const st = statSync(path, { throwIfNoEntry: false });
+  // Whole milliseconds: mounts of one store disagree below that.
+  return st ? { size: st.size, mtimeMs: Math.floor(st.mtimeMs) } : null;
+}
+
+const sameStamp = (a: FileStamp | null, b: FileStamp | null): boolean =>
+  a === b || (!!a && !!b && a.size === b.size && a.mtimeMs === b.mtimeMs);
+
+/**
+ * Every file here has other writers: a run appends to it, another process
+ * archives or purges it. What they did while we worked is in no output of
+ * ours. So a finished `.tmp` takes the place of `path` only while every file
+ * it was made from (null: there was none) is still what we read, checked
+ * after all the slow work and right before the rename.
+ */
+function commit(tmp: string, path: string, madeFrom: [path: string, was: FileStamp | null][]): boolean {
+  if (!madeFrom.every(([p, was]) => sameStamp(stampOf(p), was))) return false;
   renameSync(tmp, path);
+  return true;
+}
+
+const discard = (tmp: string) => rmSync(tmp, { force: true });
+
+/** A file that could not be written, and why. It is left as it was. */
+export interface FailedFile {
+  name: string;
+  error: string;
+}
+
+const failure = (path: string, err: unknown): FailedFile =>
+  ({ name: basename(path), error: err instanceof Error ? err.message : String(err) });
+
+/**
+ * Edit one trace in place: `edit` gets its lines and returns the ones to
+ * keep, or null to leave the file alone. It keeps its own format (archives
+ * stay archives), and a file left without lines is removed. "changed" means
+ * someone else wrote to it meanwhile, and nothing was touched. Throws when it
+ * cannot be read or written, and then nothing was touched either.
+ */
+export function editTrace(path: string, edit: (lines: string[]) => string[] | null): "rewritten" | "removed" | "kept" | "changed" {
+  const was = stampOf(path);
+  if (!was) return "changed";
+  const lines = edit(readTraceText(path).split("\n"));
+  if (!lines) return "kept";
+  if (!lines.length) {
+    if (!sameStamp(stampOf(path), was)) return "changed";
+    unlinkSync(path);
+    return "removed";
+  }
+  const out = lines.join("\n") + "\n";
+  const tmp = tmpNameFor(path);
+  try {
+    writeFileSync(tmp, path.endsWith(".zst") ? zstd(out) : path.endsWith(".gz") ? gzipSync(out, { level: 9 }) : out);
+    return commit(tmp, path, [[path, was]]) ? "rewritten" : "changed";
+  } finally {
+    discard(tmp); // gone already once it took its place
+  }
+}
+
+/** Apply a planned edit to each file, sorted by how it went. */
+export function editPlanned(files: FileEntry[], edit: (lines: string[]) => string[] | null): { rewritten: string[]; removed: string[]; skipped: string[]; failed: FailedFile[]; bytes: number } {
+  const res = { rewritten: [] as string[], removed: [] as string[], skipped: [] as string[], failed: [] as FailedFile[], bytes: 0 };
+  for (const f of files) {
+    try {
+      // Changed since the plan: replan rather than judge lines it never saw.
+      const done = stampOf(f.path)?.size === f.size ? editTrace(f.path, edit) : "changed";
+      if (done !== "rewritten" && done !== "removed") { res.skipped.push(f.name); continue; }
+      res[done].push(f.name);
+      res.bytes += Math.max(0, f.size - (stampOf(f.path)?.size ?? 0));
+    } catch (err) { res.failed.push(failure(f.path, err)); }
+  }
+  return res;
 }
 /** A `.tmp` cctrace minted: `<trace>.jsonl[.zst|.gz][.<pid>].tmp` — the
  * only tmp names housekeeping may ever remove. */
@@ -339,11 +416,7 @@ export async function planMerge(logDir: string, scope: MergeScope = {}): Promise
     }
     if (priorDamage) { blocked.push({ outName: `session-${shortId}.jsonl`, reason: priorDamage }); continue; }
     const pairs = [...g.pairs.values()].sort(byTimestamp);
-    let priorArchive: ArchiveStamp | null = null;
-    try {
-      const st = statSync(`${outPath}.zst`);
-      priorArchive = { size: st.size, mtimeMs: st.mtimeMs };
-    } catch { /* none */ }
+    const priorArchive = stampOf(`${outPath}.zst`);
     sessions.push({
       id, shortId,
       outName: `session-${shortId}.jsonl`,
@@ -380,23 +453,27 @@ export async function planMerge(logDir: string, scope: MergeScope = {}): Promise
 // incremental. Still tmp + rename — a torn write never lands on the real name.
 function writePairsAtomic(path: string, pairs: TracePair[]) {
   const tmp = tmpNameFor(path);
-  writeFileSync(tmp, "");
-  const CHUNK = 8 * 1024 * 1024;
-  const packer = createPacker();
-  let buf: string[] = [];
-  let len = 0;
-  for (const p of pairs) {
-    const line = packer.pack(p).text + "\n";
-    buf.push(line);
-    len += line.length;
-    if (len >= CHUNK) {
-      appendFileSync(tmp, buf.join(""));
-      buf = [];
-      len = 0;
+  try {
+    writeFileSync(tmp, "");
+    const CHUNK = 8 * 1024 * 1024;
+    const packer = createPacker();
+    let buf: string[] = [];
+    let len = 0;
+    for (const p of pairs) {
+      const line = packer.pack(p).text + "\n";
+      buf.push(line);
+      len += line.length;
+      if (len >= CHUNK) {
+        appendFileSync(tmp, buf.join(""));
+        buf = [];
+        len = 0;
+      }
     }
+    if (buf.length) appendFileSync(tmp, buf.join(""));
+    renameSync(tmp, path);
+  } finally {
+    discard(tmp); // a full disk must not keep half a session
   }
-  if (buf.length) appendFileSync(tmp, buf.join(""));
-  renameSync(tmp, path);
 }
 
 export function applyMerge(plan: MergePlan, opts: { prune: boolean; onProgress?: (ev: MergeProgress) => void }): { written: string[]; pruned: string[]; skipped: string[]; bytes: number } {
@@ -453,17 +530,15 @@ const ZSTD_PARAMS = {
 export const zstd = (data: Uint8Array | string): Buffer =>
   zlib.zstdCompressSync(typeof data === "string" ? Buffer.from(data) : data, { params: ZSTD_PARAMS });
 
-/** Stream-compress `from` to `to` (tmp + rename). Returns compressed bytes. */
-export async function zstdFile(from: string, to: string): Promise<number> {
-  const tmp = tmpNameFor(to);
+/** Stream-compress `from` into `tmp`. The caller proves what it holds, puts
+ * it in place, and removes it when either fails. Returns compressed bytes. */
+export async function zstdFile(from: string, tmp: string): Promise<number> {
   await pipeline(
     createReadStream(from, { highWaterMark: 1 << 20 }),
     zlib.createZstdCompress({ params: ZSTD_PARAMS, chunkSize: 1 << 20 }),
     createWriteStream(tmp),
   );
-  const size = statSync(tmp).size;
-  renameSync(tmp, to);
-  return size;
+  return statSync(tmp).size;
 }
 
 /** Decode `zstPath` end to end and count the bytes — the proof that lets an
@@ -520,17 +595,16 @@ export function planCompress(logDir: string, nowMs: number, olderThanDays?: numb
  */
 export interface CompressResult {
   archived: { name: string; before: number; after: number }[];
+  /** Left as they were: changed since the plan, or holding damaged lines. */
   skipped: string[];
+  failed: FailedFile[];
   before: number;
   after: number;
 }
 
 /** What the merge plan saw of a prior archive — the proof that the plain
  * file written after it is a superset of THAT archive and no other. */
-export interface ArchiveStamp {
-  size: number;
-  mtimeMs: number;
-}
+export type ArchiveStamp = FileStamp;
 
 export interface CompressOpts {
   keepJsonl: boolean;
@@ -545,115 +619,90 @@ export interface CompressOpts {
   onProgress?: (ev: { name: string; bytes: number }) => void;
 }
 
-/** True when the archive on disk is exactly what the plan saw (or absent,
- * when the plan saw none) — a concurrent exit of the same session may have
- * written a fresh archive in between, which the plain file does not hold. */
-function archiveUnchanged(outPath: string, stamp: ArchiveStamp | null | undefined): boolean {
-  if (stamp === undefined) return false;
-  let st;
-  try { st = statSync(outPath); } catch { return stamp === null; }
-  return stamp !== null && st.size === stamp.size && st.mtimeMs === stamp.mtimeMs;
-}
-
 /**
  * Archive to `<name>.jsonl.zst`. If an archive already exists (the trace file
  * was recreated after an earlier compress, or a legacy .gz holds pairs),
  * union with it instead of overwriting — an archive never loses pairs.
- * The plain source is unlinked only after the archive decodes back to the
- * source's exact byte count (verbatim path) or was built from parsed pairs
- * (union path — the parse is the check).
+ * It is built and checked under a `.tmp` name: it has to decode back to the
+ * source's exact byte count (verbatim path) or be made from parsed pairs
+ * (union path — the parse is the check). Only then does it take its name,
+ * and only then is the plain source unlinked.
  */
 export async function applyCompress(plan: CompressPlan, opts: CompressOpts): Promise<CompressResult> {
-  const archived: { name: string; before: number; after: number }[] = [];
+  const archived: CompressResult["archived"] = [];
   const skipped: string[] = [];
+  const failed: FailedFile[] = [];
   let before = 0, after = 0;
+  const done = (f: FileEntry, size: number) => {
+    archived.push({ name: f.name, before: f.size, after: size });
+    before += f.size;
+    after += size;
+  };
+  // Damage-aware, like merge's prune rule: a torn/invalid line in any input
+  // means bytes no output would hold. Null, and the files stay as they are.
+  const union = (paths: string[]): Buffer | null => {
+    const damage: TraceParseStats = { torn: 0, invalid: 0 };
+    const merged = new Map<string, TracePair>();
+    for (const path of paths) for (const p of parseTraceText(readTraceText(path), damage)) merged.set(pairKey(p), p);
+    return damage.torn + damage.invalid > 0 ? null : zstd(serialize([...merged.values()].sort(byTimestamp)));
+  };
 
   for (const f of plan.files) {
-    // Re-stat: skip anything that changed since the plan (a live capture).
-    let st;
-    try { st = statSync(f.path); } catch { skipped.push(f.name); continue; }
-    if (st.size !== f.size) { skipped.push(f.name); continue; }
-    opts.onProgress?.({ name: f.name, bytes: f.size });
     const outPath = `${f.path}.zst`;
     const legacyGz = `${f.path}.gz`;
-    const priors = [outPath, legacyGz].filter(existsSync);
-    let outSize: number;
-    const supersedes = priors.length === 1 && priors[0] === outPath && archiveUnchanged(outPath, opts.supersedesArchive);
-    if (priors.length && !supersedes) {
-      let out: Buffer;
-      try {
-        // Damage-aware, like merge's prune rule: a torn/invalid line in
-        // either input means bytes no output would hold — keep the plain
-        // file, don't seal.
-        const damage: TraceParseStats = { torn: 0, invalid: 0 };
-        const merged = new Map<string, TracePair>();
-        for (const prev of priors) {
-          for (const p of parseTraceText(readTraceText(prev), damage)) merged.set(pairKey(p), p);
-        }
-        for (const p of parseTraceText(readFileSync(f.path, "utf8"), damage)) merged.set(pairKey(p), p);
-        if (damage.torn + damage.invalid > 0) { skipped.push(f.name); continue; }
-        out = zstd(serialize([...merged.values()].sort(byTimestamp)));
-      } catch { skipped.push(f.name); continue; }
-      writeAtomic(outPath, out);
-      outSize = out.length;
-    } else {
-      // Verbatim bytes — archives stay exact — streamed, then decoded back
-      // and counted before the source may go.
-      const hadPrior = priors.includes(outPath);
-      try {
-        outSize = await zstdFile(f.path, outPath);
-        // The same proof as zstdDecodedBytes, and the one decode every
-        // archive gets: what it holds goes into the session index here.
-        if ((await decodeFacts(outPath)).bytes !== f.size) {
-          // The file grew while we streamed it (a late pair at exit): the
-          // archive is a valid superset of the plan but not what we
-          // promised. Keep the plain file; drop an archive WE created so
-          // the caller's retry takes the fast path again (one that
-          // pre-existed stays — the plain file is its superset either way).
-          if (!hadPrior) { try { unlinkSync(outPath); } catch { /* keep */ } }
-          skipped.push(f.name);
-          continue;
-        }
-      } catch { skipped.push(f.name); continue; }
-    }
-    // The legacy .gz's pairs are now unioned into the .zst — drop it.
-    if (priors.includes(legacyGz)) { try { unlinkSync(legacyGz); } catch { /* keep */ } }
-    if (!opts.keepJsonl) {
-      // Only unlink what we actually archived: if the file grew between the
-      // read and now, keep it — the next compress unions the tail in.
-      try { if (statSync(f.path).size === f.size) unlinkSync(f.path); } catch { /* keep */ }
-    }
-    archived.push({ name: f.name, before: f.size, after: outSize });
-    before += f.size;
-    after += outSize;
+    const tmp = tmpNameFor(outPath);
+    try {
+      // Skip anything that changed since the plan (a live capture).
+      const plain = stampOf(f.path), prior = stampOf(outPath), gz = stampOf(legacyGz);
+      if (plain?.size !== f.size) { skipped.push(f.name); continue; }
+      opts.onProgress?.({ name: f.name, bytes: f.size });
+      const supersedes = !!prior && !gz && !!opts.supersedesArchive && sameStamp(prior, { ...opts.supersedesArchive, mtimeMs: Math.floor(opts.supersedesArchive.mtimeMs) });
+      let outSize: number;
+      if ((prior || gz) && !supersedes) {
+        const out = union([...(prior ? [outPath] : []), ...(gz ? [legacyGz] : []), f.path]);
+        if (!out) { skipped.push(f.name); continue; }
+        writeFileSync(tmp, out);
+        outSize = out.length;
+      } else {
+        // Verbatim bytes — archives stay exact — streamed, then decoded back
+        // and counted. A count that differs is a pair that landed while we
+        // streamed; the caller's retry gets it. It is the same proof as
+        // zstdDecodedBytes, and the one decode every archive gets: what it
+        // holds goes into the session index here.
+        outSize = await zstdFile(f.path, tmp);
+        if ((await decodeFacts(tmp, outPath)).bytes !== f.size) { skipped.push(f.name); continue; }
+      }
+      if (!commit(tmp, outPath, [[f.path, plain], [outPath, prior], [legacyGz, gz]])) { skipped.push(f.name); continue; }
+      // The legacy .gz's pairs are now unioned into the .zst — drop it.
+      if (gz) { try { unlinkSync(legacyGz); } catch { /* keep */ } }
+      if (!opts.keepJsonl) {
+        // Only unlink what we actually archived.
+        try { if (sameStamp(stampOf(f.path), plain)) unlinkSync(f.path); } catch { /* keep */ }
+      }
+      done(f, outSize);
+    } catch (err) { failed.push(failure(f.path, err)); }
+    finally { discard(tmp); }
   }
 
   for (const f of plan.upgrades) {
-    // A sibling .jsonl handled above already unioned + removed this .gz.
-    if (!existsSync(f.path)) continue;
-    let st;
-    try { st = statSync(f.path); } catch { skipped.push(f.name); continue; }
-    if (st.size !== f.size) { skipped.push(f.name); continue; }
     const outPath = f.path.replace(/\.gz$/, ".zst");
-    let out: Buffer;
+    const tmp = tmpNameFor(outPath);
     try {
-      if (existsSync(outPath)) {
-        const merged = new Map<string, TracePair>();
-        for (const p of parseTraceText(readTraceText(outPath))) merged.set(pairKey(p), p);
-        for (const p of parseTraceText(readTraceText(f.path))) merged.set(pairKey(p), p);
-        out = zstd(serialize([...merged.values()].sort(byTimestamp)));
-      } else {
-        out = zstd(readTraceText(f.path)); // same lines, better codec
-      }
-    } catch { skipped.push(f.name); continue; }
-    writeAtomic(outPath, out);
-    try { unlinkSync(f.path); } catch { /* keep */ }
-    archived.push({ name: f.name, before: f.size, after: out.length });
-    before += f.size;
-    after += out.length;
+      const gz = stampOf(f.path), prior = stampOf(outPath);
+      if (!gz) continue; // a sibling .jsonl handled above already unioned + removed it
+      if (gz.size !== f.size) { skipped.push(f.name); continue; }
+      // Alone: the same lines, better codec.
+      const out = prior ? union([outPath, f.path]) : zstd(readTraceText(f.path));
+      if (!out) { skipped.push(f.name); continue; }
+      writeFileSync(tmp, out);
+      if (!commit(tmp, outPath, [[f.path, gz], [outPath, prior]])) { skipped.push(f.name); continue; }
+      try { unlinkSync(f.path); } catch { /* keep */ }
+      done(f, out.length);
+    } catch (err) { failed.push(failure(f.path, err)); }
+    finally { discard(tmp); }
   }
 
-  return { archived, skipped, before, after };
+  return { archived, skipped, failed, before, after };
 }
 
 // ---- rest: a finished run's trace goes to .zst at exit ----
@@ -666,8 +715,8 @@ export async function applyCompress(plan: CompressPlan, opts: CompressOpts): Pro
 
 export async function archiveTrace(path: string, opts: { supersedesArchive?: ArchiveStamp | null; onProgress?: CompressOpts["onProgress"] } = {}): Promise<CompressResult> {
   let st;
-  try { st = statSync(path); } catch { return { archived: [], skipped: [basename(path)], before: 0, after: 0 }; }
-  if (!path.endsWith(".jsonl") || st.size === 0) return { archived: [], skipped: [], before: 0, after: 0 };
+  try { st = statSync(path); } catch { return { archived: [], skipped: [basename(path)], failed: [], before: 0, after: 0 }; }
+  if (!path.endsWith(".jsonl") || st.size === 0) return { archived: [], skipped: [], failed: [], before: 0, after: 0 };
   const plan: CompressPlan = { files: [{ path, name: basename(path), size: st.size, mtimeMs: st.mtimeMs }], upgrades: [], bytes: st.size };
   return applyCompress(plan, { keepJsonl: false, supersedesArchive: opts.supersedesArchive, onProgress: opts.onProgress });
 }
@@ -744,6 +793,8 @@ export interface PurgeFile extends FileEntry {
 
 export interface PurgePlan {
   files: PurgeFile[];
+  /** Not looked at: a run is recording them (basenames). */
+  live: string[];
   dropped: Record<string, number>;
   droppedCount: number;
   droppedBytes: number;
@@ -754,15 +805,18 @@ export interface PurgePlan {
  * Plan dropping pairs whose category is in `drop`. Works line-by-line so
  * kept lines survive byte-identical; a line that doesn't parse (torn tail
  * from a killed run) is never a purge target — purge only removes what it
- * can positively categorize.
+ * can positively categorize. `recording` (absolute paths) is what a live run
+ * is writing: a rewrite there could cost a call, so those files wait.
  */
-export function planPurge(logDir: string, drop: Set<string>, categorize: (url: string, client?: string) => string): PurgePlan {
+export function planPurge(logDir: string, drop: Set<string>, categorize: (url: string, client?: string) => string, recording: Set<string> = new Set()): PurgePlan {
   const files: PurgeFile[] = [];
+  const live: string[] = [];
   const totals: Record<string, number> = {};
   let droppedCount = 0, droppedBytes = 0, keptCount = 0;
 
   for (const path of ls(logDir)) {
     if (!isTraceFile(path)) continue;
+    if (recording.has(resolve(path))) { live.push(basename(path)); continue; }
     let st;
     try { st = statSync(path); } catch { continue; }
     if (!st.isFile() || st.size === 0) continue;
@@ -795,7 +849,7 @@ export function planPurge(logDir: string, drop: Set<string>, categorize: (url: s
   }
 
   files.sort((a, b) => b.droppedBytes - a.droppedBytes);
-  return { files, dropped: totals, droppedCount, droppedBytes, keptCount };
+  return { files, live, dropped: totals, droppedCount, droppedBytes, keptCount };
 }
 
 /** Category of one trace line, or null when it isn't a categorizable pair. */
@@ -809,38 +863,8 @@ function categoryOf(pair: TracePair, categorize: (url: string, client?: string) 
   return categorize(url, pair.client);
 }
 
-export function applyPurge(plan: PurgePlan, categorize: (url: string, client?: string) => string, drop: Set<string>): { rewritten: string[]; removed: string[]; skipped: string[]; bytes: number } {
-  const rewritten: string[] = [];
-  const removed: string[] = [];
-  const skipped: string[] = [];
-  let bytes = 0;
-
-  for (const f of plan.files) {
-    // Re-stat: a live capture may have appended since the plan — replan
-    // rather than judge lines the plan never saw.
-    let st;
-    try { st = statSync(f.path); } catch { skipped.push(f.name); continue; }
-    if (st.size !== f.size) { skipped.push(f.name); continue; }
-    let text: string;
-    try { text = readTraceText(f.path); } catch { skipped.push(f.name); continue; }
-
-    const keptLines = rewriteLines(text.split("\n"), (pair) => (drop.has(categoryOf(pair, categorize) ?? "") ? null : pair));
-
-    if (keptLines.length === 0) {
-      try { unlinkSync(f.path); removed.push(f.name); bytes += f.size; } catch { skipped.push(f.name); }
-      continue;
-    }
-    const out = keptLines.join("\n") + "\n";
-    // Preserve the file's own format: archives stay archives.
-    if (f.path.endsWith(".zst")) writeAtomic(f.path, zstd(out));
-    else if (f.path.endsWith(".gz")) writeAtomic(f.path, gzipSync(out, { level: 9 }));
-    else writeAtomic(f.path, out);
-    let after = 0;
-    try { after = statSync(f.path).size; } catch { /* report 0 */ }
-    rewritten.push(f.name);
-    bytes += Math.max(0, f.size - after);
-  }
-  return { rewritten, removed, skipped, bytes };
+export function applyPurge(plan: PurgePlan, categorize: (url: string, client?: string) => string, drop: Set<string>) {
+  return editPlanned(plan.files, (lines) => rewriteLines(lines, (pair) => (drop.has(categoryOf(pair, categorize) ?? "") ? null : pair)));
 }
 
 // ---- purge by pair id: the web UI's select-to-purge ----
@@ -870,38 +894,20 @@ export function purgePairsById(paths: string[], ids: Set<string>): IdPurgeResult
   const skipped: string[] = [];
   let droppedCount = 0;
   for (const path of [...new Set(paths)]) {
-    let before: number;
-    let text: string;
-    try {
-      before = statSync(path).size;
-      text = readTraceText(path);
-    } catch {
-      skipped.push(basename(path));
-      continue;
-    }
     let dropped = 0;
-    const kept = rewriteLines(text.split("\n"), (pair) => {
-      if (typeof pair?.id !== "string" || !ids.has(pair.id)) return pair;
-      dropped++;
-      return null;
-    });
-    if (!dropped) continue;
     try {
-      if (statSync(path).size !== before) { skipped.push(basename(path)); continue; }
-      if (!kept.length) {
-        unlinkSync(path);
-        removed.push(basename(path));
-      } else {
-        const out = kept.join("\n") + "\n";
-        if (path.endsWith(".zst")) writeAtomic(path, zstd(out));
-        else if (path.endsWith(".gz")) writeAtomic(path, gzipSync(out, { level: 9 }));
-        else writeAtomic(path, out);
-        rewritten.push(basename(path));
-      }
-      droppedCount += dropped;
-    } catch {
-      skipped.push(basename(path));
-    }
+      const done = editTrace(path, (lines) => {
+        const kept = rewriteLines(lines, (pair) => {
+          if (typeof pair?.id !== "string" || !ids.has(pair.id)) return pair;
+          dropped++;
+          return null;
+        });
+        return dropped ? kept : null;
+      });
+      if (done === "kept") continue;
+      ({ rewritten, removed, changed: skipped })[done].push(basename(path));
+      if (done !== "changed") droppedCount += dropped;
+    } catch { skipped.push(basename(path)); }
   }
   return { rewritten, removed, skipped, droppedCount };
 }

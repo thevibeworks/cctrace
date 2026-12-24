@@ -31,7 +31,7 @@ import type { PageMeta } from "./ui";
 import { pricingCatalog, refreshPricingCache } from "./pricing-catalog";
 import {
   planClean, applyClean, planMerge, applyMerge, planCompress, applyCompress,
-  planPurge, applyPurge, purgePairsById, human, archiveTrace, planStaleSweep, sweepOrphanTmps, type MergeProgress, type ArchiveStamp,
+  planPurge, applyPurge, purgePairsById, human, archiveTrace, planStaleSweep, sweepOrphanTmps, type MergeProgress, type ArchiveStamp, type FailedFile,
 } from "./storage";
 import { planCompact, applyCompact } from "./compact";
 import { CATEGORIES, categorizeUrl } from "./categorize";
@@ -1228,6 +1228,16 @@ async function runMerge(args: string[]) {
   });
 }
 
+function logLive(names: string[]) {
+  if (names.length) log(`Left alone, a run is recording: ${names.join(", ")}`, C.yellow);
+}
+
+/** What an apply() did not touch, and why. */
+function logLeftAlone(res: { skipped: string[]; failed: FailedFile[] }) {
+  if (res.skipped.length) log(`Skipped ${res.skipped.length} trace(s) that changed since the plan or hold damaged lines: ${res.skipped.join(", ")}`, C.yellow);
+  for (const f of res.failed) log(`Could not process ${f.name}, left as it was: ${f.error}`, C.yellow);
+}
+
 // `cctrace compress` — zstd-archive .jsonl traces; view reads .zst (and
 // legacy .gz) transparently. Session traces are mostly re-sent conversation
 // prefixes, which zstd's long window compresses 40-60x where gzip got 3x.
@@ -1275,9 +1285,7 @@ async function runCompress(args: string[]) {
     }
     const ratio = res.before > 0 ? (res.before / Math.max(res.after, 1)).toFixed(1) : "0";
     log(`Archived ${res.archived.length} trace(s): ${human(res.before)} → ${human(res.after)} (${ratio}x), saved ${human(res.before - res.after)}`, C.green);
-    if (res.skipped.length) {
-      log(`Skipped ${res.skipped.length} trace(s) that changed since the plan (live run?): ${res.skipped.join(", ")}`, C.yellow);
-    }
+    logLeftAlone(res);
   });
 }
 
@@ -1324,7 +1332,8 @@ async function runPurge(args: string[]) {
 
     const wire = wireTables();
     const categorize = (url: string, client?: string) => categorizeUrl(url, client, wire);
-    const plan = planPurge(logDir, drop, categorize);
+    const plan = planPurge(logDir, drop, categorize, liveLogFiles(DATA_DIR, Date.now(), true));
+    logLive(plan.live);
     if (!plan.files.length) {
       log(`Nothing to purge in ${logDir} (no pairs in: ${[...drop].join(", ")})`, C.green);
       return;
@@ -1343,9 +1352,7 @@ async function runPurge(args: string[]) {
     }
     const res = applyPurge(plan, categorize, drop);
     log(`Rewrote ${res.rewritten.length} trace(s), removed ${res.removed.length}, freed ${human(res.bytes)}`, C.green);
-    if (res.skipped.length) {
-      log(`Skipped ${res.skipped.length} trace(s) that changed since the plan (live run?): ${res.skipped.join(", ")}`, C.yellow);
-    }
+    logLeftAlone(res);
   });
 }
 
@@ -1360,7 +1367,8 @@ async function runCompact(args: string[]) {
   await forStorageDirs(v, async (logDir) => {
     const wire = wireTables();
     const categorize = (url: string, client?: string) => categorizeUrl(url, client, wire);
-    const plan = planCompact(logDir, categorize, wire);
+    const plan = planCompact(logDir, categorize, wire, liveLogFiles(DATA_DIR, Date.now(), true));
+    logLive(plan.live);
     if (!plan.files.length) {
       log(`Nothing to compact in ${logDir} (no superseded request bodies, no collapsible noise)`, C.green);
       return;
@@ -1381,16 +1389,14 @@ async function runCompact(args: string[]) {
     }
     const res = applyCompact(plan, categorize, wire);
     log(`Rewrote ${res.rewritten.length} trace(s), saved ${human(res.bytes)}`, C.green);
-    if (res.skipped.length) {
-      log(`Skipped ${res.skipped.length} trace(s) that changed since the plan (live run?): ${res.skipped.join(", ")}`, C.yellow);
-    }
+    logLeftAlone(res);
     if (v.zstd) {
       const cplan = planCompress(logDir, Date.now(), undefined, liveLogFiles(DATA_DIR));
       if (cplan.files.length || cplan.upgrades.length) {
         const cres = await applyCompress(cplan, { keepJsonl: false, onProgress: compressProgressPrinter() });
         const ratio = cres.before > 0 ? (cres.before / Math.max(cres.after, 1)).toFixed(1) : "0";
         log(`Archived ${cres.archived.length} trace(s): ${human(cres.before)} → ${human(cres.after)} (${ratio}x)`, C.green);
-        if (cres.skipped.length) log(`Skipped ${cres.skipped.length} live trace(s): ${cres.skipped.join(", ")}`, C.yellow);
+        logLeftAlone(cres);
       }
     }
   });
@@ -1773,7 +1779,8 @@ function makeLogSink(
       // Label who produced this traffic — the one choke point every pair
       // passes through, so the file and the live UI can't disagree.
       pair.client = CLIENT.name;
-      traceLog.append(pair);
+      try { traceLog.append(pair); }
+      catch (err) { summary.miss(err); throw err; }
       summary.add(pair);
       if (!opts.liveMode) collected.push(pair);
       ingest?.(pair);
@@ -1908,8 +1915,12 @@ async function restFile(path: string, supersedesArchive: ArchiveStamp | null | u
       log(`Archived ${basename(path)} → ${basename(path)}.zst (${human(a.before)} → ${human(a.after)})`, C.dim);
       return `${path}.zst`;
     }
+    if (res.failed.length) {
+      log(`Left ${basename(path)} uncompressed: ${res.failed[0]!.error} — cctrace compress catches it`, C.yellow);
+      return null;
+    }
     if (!res.skipped.length) return null; // nothing to do (empty / not a .jsonl)
-    if (attempt === 1) log(`Left ${basename(path)} uncompressed (still being written, or an archive that can't be unioned) — cctrace compress catches it`, C.dim);
+    if (attempt === 1) log(`Left ${basename(path)} uncompressed (still being written, or damaged lines) — cctrace compress catches it`, C.dim);
   }
   return null;
 }
@@ -2210,6 +2221,7 @@ function spawnClaudeWithCapturer(claudePath: string, claudeArgs: string[], captu
       log(sum.traced, C.green);
       if (sum.session) log(sum.session, C.cyan);
       if (sum.errors) log(sum.errors, C.yellow);
+      if (sum.missed) log(sum.missed, C.yellow);
       // Stamp the numbers into the registry entry BEFORE the tombstone
       // writes — the dashboard's per-run stats come from here, never from
       // re-reading traces.

@@ -1,9 +1,8 @@
-import { statSync, readdirSync, writeFileSync, renameSync } from "fs";
-import { join, basename } from "path";
-import { gzipSync } from "zlib";
+import { statSync, readdirSync } from "fs";
+import { join, basename, resolve } from "path";
 import { readTraceText, isTraceFile } from "./history";
 import { bodySize, createUnpacker, rewriteLines } from "./pack";
-import { zstd } from "./storage";
+import { editPlanned } from "./storage";
 import { extractSessionId } from "./summarize";
 import { threadSig, firstUserText, threadPrevId } from "./session";
 import { wireDialect, openaiInput, normalizeOpenaiTurns, openaiFirstUserText } from "./dialects/openai";
@@ -357,6 +356,8 @@ export interface CompactFilePlan {
 
 export interface CompactPlan {
   files: CompactFilePlan[];
+  /** Not looked at: a run is recording them (basenames). */
+  live: string[];
   stubbed: number;
   collapsed: number;
   savedBytes: number;
@@ -379,14 +380,17 @@ function surveyFile(text: string, categorize: Categorize, wire?: any): { stubbed
   return { stubbed, collapsed, savedBytes, lines };
 }
 
-export function planCompact(logDir: string, categorize: Categorize, wire?: any): CompactPlan {
+/** `recording` as in planPurge. */
+export function planCompact(logDir: string, categorize: Categorize, wire?: any, recording: Set<string> = new Set()): CompactPlan {
   const files: CompactFilePlan[] = [];
+  const live: string[] = [];
   let stubbed = 0, collapsed = 0, savedBytes = 0;
   let names: string[];
   try { names = readdirSync(logDir); } catch { names = []; }
   for (const name of names) {
     const path = join(logDir, name);
     if (!isTraceFile(path)) continue;
+    if (recording.has(resolve(path))) { live.push(name); continue; }
     let st;
     try { st = statSync(path); } catch { continue; }
     if (!st.isFile() || st.size === 0) continue;
@@ -400,39 +404,12 @@ export function planCompact(logDir: string, categorize: Categorize, wire?: any):
     savedBytes += s.savedBytes;
   }
   files.sort((a, b) => b.savedBytes - a.savedBytes);
-  return { files, stubbed, collapsed, savedBytes };
+  return { files, live, stubbed, collapsed, savedBytes };
 }
 
-
-function writeAtomic(path: string, data: string | Uint8Array) {
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, data);
-  renameSync(tmp, path);
-}
-
-export function applyCompact(plan: CompactPlan, categorize: Categorize, wire?: any): { rewritten: string[]; skipped: string[]; bytes: number } {
-  const rewritten: string[] = [];
-  const skipped: string[] = [];
-  let bytes = 0;
-  for (const f of plan.files) {
-    // Re-stat: a live capture may have appended since the plan — replan the
-    // file rather than fold lines the plan never saw.
-    let st;
-    try { st = statSync(f.path); } catch { skipped.push(f.name); continue; }
-    if (st.size !== f.size) { skipped.push(f.name); continue; }
-    let text: string;
-    try { text = readTraceText(f.path); } catch { skipped.push(f.name); continue; }
-    const s = surveyFile(text, categorize, wire); // deterministic re-decision on fresh text
-    if (s.stubbed === 0 && s.collapsed === 0) { skipped.push(f.name); continue; }
-    const out = s.lines.join("\n") + "\n";
-    // Preserve the file's own format: archives stay archives.
-    if (f.path.endsWith(".zst")) writeAtomic(f.path, zstd(out));
-    else if (f.path.endsWith(".gz")) writeAtomic(f.path, gzipSync(out, { level: 9 }));
-    else writeAtomic(f.path, out);
-    let after = 0;
-    try { after = statSync(f.path).size; } catch { /* report 0 */ }
-    rewritten.push(f.name);
-    bytes += Math.max(0, f.size - after);
-  }
-  return { rewritten, skipped, bytes };
+export function applyCompact(plan: CompactPlan, categorize: Categorize, wire?: any) {
+  return editPlanned(plan.files, (lines) => {
+    const s = surveyFile(lines.join("\n"), categorize, wire); // deterministic re-decision on fresh text
+    return s.stubbed || s.collapsed ? s.lines : null;
+  });
 }

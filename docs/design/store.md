@@ -204,6 +204,12 @@ and peaked at 2,320 MB.
 - Every reader accepts `.jsonl`, `.jsonl.zst`, `.jsonl.gz` (`readTraceText`).
 - Housekeeping invariants are unchanged (see storage.ts): plan/apply,
   dry-run by default, union-never-shrink, re-stat before every unlink.
+  An archive or a rewrite is finished and checked under its `.tmp` name and
+  takes the trace's name only while every file it was made from is unchanged
+  (`commit` in storage.ts), so a call that lands meanwhile, or an archive
+  another process finished first, is never replaced. `purge` and `compact`
+  leave a file a live run is recording alone; one that is only open in
+  `cctrace view` they do rewrite.
 
 ## Registry and dashboard
 

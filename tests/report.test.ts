@@ -97,6 +97,15 @@ describe("traceSummary", () => {
     expect(s.errors).toContain("no response");
   });
 
+  // The proxy keeps forwarding when the disk is full, so the receipt is the
+  // place that says the trace is not whole.
+  test("says how many calls could not be written, and why", () => {
+    const acc = createTraceSummary();
+    expect(acc.summary().missed).toBeUndefined();
+    for (let i = 0; i < 3; i++) acc.miss(Object.assign(new Error("no space left on device, write"), { code: "ENOSPC" }));
+    expect(acc.summary().missed).toBe("3 calls are missing from the trace: writing it failed (ENOSPC)");
+  });
+
   test("empty run stays quiet", () => {
     const s = traceSummary([], {});
     expect(s.traced).toBe("Traced 0 pairs");

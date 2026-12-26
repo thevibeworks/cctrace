@@ -565,7 +565,7 @@ h2 {
 .terminal-prompt {
   color: var(--you-text);
 }
-.install-grid > div > .terminal > p {
+.install-grid > .terminal > p {
   max-width: none;
 }
 .terminal > p {
@@ -835,7 +835,7 @@ footer > div {
     padding-block: 25px;
   }
   .terminal pre {
-    font-size: 10.5px;
+    font-size: 12px;
     padding: 17px 12px;
   }
   .terminal > p {

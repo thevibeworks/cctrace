@@ -46,6 +46,10 @@ import { setIdentityRedaction } from "./redact";
 import { parseArgs } from "util";
 import type { TracePair, TraceStart } from "./types";
 import { firstPromptOfPair } from "./session";
+import { promptLine as oneLinePrompt } from "./chrome";
+import { COMMANDS, mainHelp, meant, topicHelp } from "./help";
+import { fmtCost } from "./pricing";
+import { fit, paint, printTable, screen, type Column } from "./term";
 
 // Live-UI port: DEFAULT_PORT (8722 — TRAC on a phone keypad) lives in
 // instances.ts so the discovery sweep and the allocation walk stay one list.
@@ -80,8 +84,7 @@ function parseArgvOrExit(argv: string[]) {
 // detect them before the strict parser rejects their positionals.
 const RAW_ARGV = Bun.argv.slice(2);
 const ARGV_HEAD = RAW_ARGV[0] ?? "";
-const SUBCOMMANDS = new Set(["view", "clean", "merge", "compress", "purge", "compact", "ps", "spec", "history", "store", "adopt", "title", "insights", "doctor", "export", "perf"]);
-const SUBCOMMAND = SUBCOMMANDS.has(ARGV_HEAD) ? ARGV_HEAD : null;
+const SUBCOMMAND = ARGV_HEAD === "help" || Object.hasOwn(COMMANDS, ARGV_HEAD) ? ARGV_HEAD : null;
 // Internal detached helpers (`cctrace __seal <job>`, `__seal-part <file>`):
 // skip client/flag parsing entirely — a run spawns them, nobody types them.
 const IS_SEAL = ARGV_HEAD === "__seal" || ARGV_HEAD === "__seal-part" || ARGV_HEAD === "__shapes";
@@ -260,7 +263,8 @@ async function runView(args: string[]): Promise<boolean> {
   // No target: show what's viewable instead of demanding a filename the
   // user has no way to know. On a TTY, let them pick; Enter opens the
   // newest — the answer they almost always want.
-  if (!target) {
+  const row = /^@?(\d{1,2})$/.exec(target || "")?.[1]; // a row of the list
+  if (!target || row) {
     const infos = listTraceInfos(logDir);
     // The run catalog (registry tombstones) knows about traces in OTHER
     // projects — list recent ones after this dir's, resolvable by number.
@@ -277,61 +281,48 @@ async function runView(args: string[]): Promise<boolean> {
       if (carrier && !localDirs.has(resolve(dirname(carrier.path)))) elsewhere.push({ ...r, carrier: carrier.path });
     }
     if (!infos.length && !elsewhere.length) {
-      console.error(`[cctrace] view: no .jsonl traces in ${logDir.join(", ")}\n  ${usage}`);
+      console.error("No runs yet. `cctrace` records one, `cctrace history` lists those of other folders.");
       process.exit(1);
     }
-    const shown = infos.slice(0, 15);
-    const snip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-    if (shown.length) {
-      // Identity-first rows: a timestamp filename says nothing when a dozen
-      // sessions ran today. The registry stamped client/session/first-prompt
-      // at capture time (0.25+); older traces get a bounded head-read.
-      const byLog = new Map<string, InstanceInfo>();
-      for (const r of listAllRuns(DATA_DIR)) {
-        if (!r.logFile) continue;
-        const key = resolve(r.logFile);
-        const prev = byLog.get(key);
-        if (!prev || (!prev.firstPrompt && r.firstPrompt)) byLog.set(key, r);
-      }
-      log(`traces in ${logDir.join(" + ")} (newest first):`, C.cyan);
-      for (const [i, t] of shown.entries()) {
-        const reg = byLog.get(resolve(t.path));
-        const peek = reg?.client && reg?.sessionId && reg?.firstPrompt ? {} : await peekTrace(t.path);
-        const client = reg?.client || peek.client || "";
-        const sid = (reg?.sessionId || peek.sessionId || "").slice(0, 8);
-        const prompt = titleFor(dirname(t.path), reg?.sessionId || peek.sessionId, t.base) || reg?.firstPrompt || peek.prompt || "";
-        const who = prompt ? `"${snip(prompt, 46)}"` : t.base;
-        console.log(
-          `  ${String(i + 1).padStart(2)}  ${client.padEnd(6)} ${(sid || "-").padEnd(8)} ` +
-          `${who.padEnd(48)} ${human(t.size).padStart(8)}  ${ago(t.mtimeMs)}`,
-        );
-      }
-      if (infos.length > shown.length) console.log(`      ... ${infos.length - shown.length} more`);
+    // The registry says what a run was about (0.25+); of an older trace the
+    // head is read, up to a limit.
+    const byLog = new Map<string, InstanceInfo>();
+    for (const r of listAllRuns(DATA_DIR)) {
+      const key = r.logFile ? resolve(r.logFile) : "";
+      const prev = byLog.get(key);
+      if (key && (!prev || (!prev.firstPrompt && r.firstPrompt))) byLog.set(key, r);
     }
-    if (elsewhere.length) {
-      log(`recent runs elsewhere:`, C.cyan);
-      const titleOf = titleLookup(DATA_DIR);
-      elsewhere.forEach((r, i) => {
-        const when = r.endedAt ? ago(Date.parse(r.endedAt)) : "";
-        const label = `${r.project || "?"}${r.client ? ` (${r.client})` : ""}`;
-        const named = titleOf(r) || r.firstPrompt;
-        const who = named ? `"${snip(named, 34)}"` : basename(r.logFile);
-        console.log(
-          `  ${String(shown.length + i + 1).padStart(2)}  ${label.padEnd(28)} ${who.padEnd(36)} ${when}`,
-        );
-      });
+    const here = basename(viewProjectRoot(dirs) || process.cwd());
+    const listed: { path: string; run: InstanceInfo; title: string }[] = [];
+    for (const t of infos.slice(0, 15)) {
+      const reg = byLog.get(resolve(t.path));
+      const peek = reg?.client && reg?.sessionId && reg?.firstPrompt ? {} : await peekTrace(t.path);
+      const sessionId = reg?.sessionId || peek.sessionId;
+      const run = { ...reg, project: here, client: reg?.client || peek.client, sessionId, firstPrompt: reg?.firstPrompt || peek.prompt || t.base, endedAt: new Date(t.mtimeMs).toISOString() } as InstanceInfo;
+      listed.push({ path: t.path, run, title: titleFor(dirname(t.path), sessionId, t.base) });
     }
+    const titleOf = titleLookup(DATA_DIR);
+    for (const r of elsewhere) listed.push({ path: r.carrier, run: r, title: titleOf(r) });
+    const pick = (n: number) => {
+      if (n >= 1 && n <= listed.length) return listed[n - 1]!.path;
+      console.error(`[cctrace] there is no row ${n}: the list has ${listed.length}`);
+      process.exit(1);
+    };
+    if (row) target = pick(Number(row));
+    else {
+    const runs = listed.map((x) => x.run);
+    console.log(runTable(runs, (r) => listed[runs.indexOf(r)]!.title, { head: "ID", cells: runs.map((r) => (r.sessionId || "").slice(0, 8)), quiet: true }, { numbered: true }));
+    if (infos.length > 15) console.log(`\n${infos.length - 15} older in this folder`);
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      log(`pick one: cctrace view <filename fragment | session-id | latest>`, C.dim);
+      console.log("\nopen one: cctrace view 1");
       return false;
     }
-    const answer = await promptLine(`${C.cyan}[cctrace]${C.reset} view which? [1] `, 60_000);
+    const answer = await promptLine("\nopen which? [1] ", 60_000);
     if (/^q(uit)?$/i.test(answer)) return false;
     const n = /^\d+$/.test(answer) ? parseInt(answer, 10) : answer === "" ? 1 : 0;
-    if (n > 0 && n <= shown.length) target = shown[n - 1]!.path;
-    else if (n > shown.length && n <= shown.length + elsewhere.length) target = elsewhere[n - shown.length - 1]!.carrier;
-    else if (n > 0) { console.error(`[cctrace] view: no trace #${n}`); process.exit(1); }
+    if (n > 0) target = pick(n);
     else target = answer; // free-form: fragment / session id / path
+    }
   }
   try {
     refreshPricingCache(DATA_DIR).catch(() => {});
@@ -596,28 +587,42 @@ async function runPs(args: string[]) {
     return;
   }
   if (!list.length) {
-    log("No live cctrace instances", C.dim);
+    console.log("No run is being recorded now. `cctrace` starts one, `cctrace history` has the past ones.");
     return;
   }
-  // Pids are namespace-local: they identify/kill runs in YOUR namespace but
-  // mean nothing across containers — liveness stays heartbeat+probe.
-  const rows = list.map((i) => ({
-    url: `http://localhost:${i.port}/trace`,
-    pid: String(i.pid),
-    agent: i.agentPid ? String(i.agentPid) : "-",
-    client: i.client || "-",
-    project: i.project || "?",
-    session: i.sessionId ? i.sessionId.slice(0, 8) : "-",
-    started: i.startedAt ? new Date(i.startedAt).toLocaleTimeString() : "-",
-  }));
-  const w = (k: keyof (typeof rows)[0], h: string) => Math.max(h.length, ...rows.map((r) => r[k].length));
-  const widths = { url: w("url", "URL"), pid: w("pid", "PID"), agent: w("agent", "AGENT"), client: w("client", "CLIENT"), project: w("project", "PROJECT"), session: w("session", "SESSION"), started: w("started", "STARTED") };
-  const line = (r: Record<string, string>) =>
-    `  ${r.url.padEnd(widths.url)}  ${r.pid.padEnd(widths.pid)}  ${r.agent.padEnd(widths.agent)}  ${r.client.padEnd(widths.client)}  ${r.project.padEnd(widths.project)}  ${r.session.padEnd(widths.session)}  ${r.started}`;
-  console.log(C.dim + line({ url: "URL", pid: "PID", agent: "AGENT", client: "CLIENT", project: "PROJECT", session: "SESSION", started: "STARTED" }) + C.reset);
-  for (const r of rows) console.log(line(r));
+  // Process ids are in --json: they mean nothing outside their container.
+  const titleOf = titleLookup(dataDir);
+  console.log(runTable(list, titleOf, { head: "PAGE", cells: list.map((i) => `http://localhost:${i.port}/trace`) }));
   // Any instance serves the same central picture — the registry is shared.
-  log(`Dashboard (all runs): http://localhost:${list[0]!.port}/dashboard`, C.dim);
+  console.log(`\nAll runs: http://localhost:${list[0]!.port}/dashboard`);
+}
+
+/** A run by what was asked in it. */
+function runName(r: InstanceInfo, titleOf: (r: InstanceInfo) => string): string {
+  const asked = oneLinePrompt(r.firstPrompt);
+  return titleOf(r) || (/^This session is being continued from a previous conversation/.test(asked) ? "(goes on with an earlier session)" : asked) || "(nothing asked yet)";
+}
+
+/** Runs as a list, the one look of `ps`, `history` and `view`. */
+function runTable(runs: (InstanceInfo & { live?: boolean })[], titleOf: (r: InstanceInfo) => string, last: Column, o: { numbered?: boolean; faint?: boolean[] } = {}): string {
+  const col = (head: string, value: (r: InstanceInfo & { live?: boolean }, i: number) => string, more: Partial<Column> = {}): Column => ({ head, cells: runs.map(value), ...more });
+  const moment = (r: InstanceInfo) => Date.parse(r.endedAt || r.startedAt || "");
+  return printTable(screen(), {
+    before: [
+      ...(o.numbered ? [col("", (_, i) => String(i + 1), { right: true, quiet: true })] : []),
+      col(last.head === "PAGE" ? "STARTED" : "ACTIVE", (r) => (r.live ? "now" : Number.isNaN(moment(r)) ? "?" : ago(moment(r)))),
+    ],
+    shapes: runs.map((r) => r.shape || ""),
+    title: col("TITLE", (r) => runName(r, titleOf)),
+    after: [
+      col("PROJECT", (r) => fit(r.project || "?", 24)),
+      col("AGENT", (r) => r.client || "", { quiet: true }),
+      col("COST", (r) => (r.costUsd ? fmtCost(r.costUsd) : ""), { right: true }),
+      last,
+    ],
+    optional: ["shape", "AGENT", "COST", "PROJECT"],
+    faint: o.faint,
+  });
 }
 
 // `cctrace history` — the global run log: every traced run this data dir
@@ -659,35 +664,17 @@ async function runHistory(args: string[]) {
     return;
   }
   if (!shown.length) {
-    log("No traced runs recorded yet", C.dim);
+    console.log("No runs yet. `cctrace` records one.");
     return;
   }
-  const when = (iso: string) => {
-    if (!iso) return "?";
-    const d = new Date(iso);
-    return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  };
   const titleOf = titleLookup(DATA_DIR);
-  const rows = shown.map((r) => ({
-    when: when(seen(r)),
-    state: r.live ? "live" : "-",
-    client: r.client || "-",
-    project: r.project || "?",
-    session: r.sessionId ? r.sessionId.slice(0, 8) : "-",
-    prompt: (titleOf(r) || r.firstPrompt || "").replace(/\s+/g, " ").slice(0, 48),
-    // A tombstone from another container may name a trace that doesn't
-    // resolve here — list it (it happened), but dimmed as not-openable.
-    here: !!carrierOf(r, partsOf),
-  }));
-  const w = (k: "when" | "state" | "client" | "project" | "session", h: string) => Math.max(h.length, ...rows.map((r) => r[k].length));
-  const widths = { when: w("when", "WHEN"), state: w("state", "STATE"), client: w("client", "CLIENT"), project: w("project", "PROJECT"), session: w("session", "SESSION") };
-  const line = (r: { when: string; state: string; client: string; project: string; session: string; prompt: string }) =>
-    `  ${r.when.padEnd(widths.when)}  ${r.state.padEnd(widths.state)}  ${r.client.padEnd(widths.client)}  ${r.project.padEnd(widths.project)}  ${r.session.padEnd(widths.session)}  ${r.prompt}`;
-  console.log(C.dim + line({ when: "WHEN", state: "STATE", client: "CLIENT", project: "PROJECT", session: "SESSION", prompt: "PROMPT" }) + C.reset);
-  for (const r of rows) console.log(r.here ? line(r) : C.dim + line(r) + C.reset);
-  if (runs.length > shown.length) log(`… ${runs.length - shown.length} older run(s) — --all shows everything`, C.dim);
-  log(`Open one: cctrace view <SESSION>`, C.dim);
-  if (live.length) log(`Dashboard (all runs): http://localhost:${live[0]!.port}/dashboard`, C.dim);
+  // A run of another container may name a trace this side cannot reach: it
+  // happened, so it is listed, faint.
+  console.log(runTable(shown, titleOf, { head: "ID", cells: shown.map((r) => (r.sessionId ? r.sessionId.slice(0, 8) : "")), quiet: true }, { faint: shown.map((r) => !carrierOf(r, partsOf)) }));
+  console.log("");
+  if (runs.length > shown.length) console.log(`${runs.length - shown.length} older, --all shows them`);
+  console.log("open one: cctrace view ID");
+  if (live.length) console.log(`all runs: http://localhost:${live[0]!.port}/dashboard`);
 }
 
 // `cctrace insights` — windowed usage aggregates across every project
@@ -774,42 +761,47 @@ async function runInsights(args: string[]) {
   }
 
   // Human summary — the skill consumes --json; this is the glance.
-  const cost = (n: number | undefined) => (n && n > 0 ? `≈$${n.toFixed(2)}` : "");
+  const ink = paint(screen()), say = (text: string) => console.log(text);
+  const cost = (n: number | undefined) => (n && n > 0 ? `$${n.toFixed(2)}` : "");
   const tok = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n));
-  const day = (iso: string) => iso.slice(5, 10);
-  log(`Insights · last ${w.spec} (${day(out.window.since)} → ${day(out.window.until)}) · every project sharing ${dataDir}`, C.cyan);
+  const day = (iso: string) => iso.slice(0, 10);
   const rf = runsFold;
-  let vol = `${rf.total} run(s)` + (rf.live ? ` (${rf.live} live)` : "") + ` · ${rf.withStats} with exit stats`;
-  log(vol);
   const sum = Object.values(rf.byProject).reduce((a, b) => ({
     runs: 0, pairs: a.pairs + b.pairs, messages: a.messages + b.messages,
     tokensIn: a.tokensIn + b.tokensIn, tokensOut: a.tokensOut + b.tokensOut, estCostUsd: a.estCostUsd + b.estCostUsd,
   }), { runs: 0, pairs: 0, messages: 0, tokensIn: 0, tokensOut: 0, estCostUsd: 0 });
-  if (sum.pairs) log(`volume    ${sum.pairs.toLocaleString()} pairs · in ${tok(sum.tokensIn)} · out ${tok(sum.tokensOut)}${sum.estCostUsd ? ` · ${cost(sum.estCostUsd)}` : ""}`);
-  const projs = Object.entries(rf.byProject).sort((a, b) => b[1].estCostUsd - a[1].estCostUsd).slice(0, 5);
-  if (projs.length) log(`projects  ` + projs.map(([p, b]) => `${p} ${cost(b.estCostUsd) || b.runs + " runs"}`).join(" · "));
-  for (const r of rf.top.slice(0, 5)) {
-    const label = (r.title || r.firstPrompt || "").replace(/\s+/g, " ").slice(0, 56);
-    log(`  ${(cost(r.estCostUsd) || "?").padStart(9)}  ${(r.startedAt || "").slice(5, 16).replace("T", " ")}  ${(r.client || "?").padEnd(6)} ${(r.project || "?").padEnd(14)} ${r.sessionId ? r.sessionId.slice(0, 8) : "-"}  ${label}`, C.dim);
+  say(ink.strong(`${sum.estCostUsd ? cost(sum.estCostUsd) + " in " : ""}${rf.total} run${rf.total === 1 ? "" : "s"}`) + `, ${day(out.window.since)} to ${day(out.window.until)}` + (rf.live ? `, ${rf.live} of them going on` : ""));
+  if (sum.pairs) say(`${sum.pairs.toLocaleString("en")} requests, ${tok(sum.tokensIn)} tokens in, ${tok(sum.tokensOut)} out. Costs are estimates at list price.`);
+  if (rf.withStats < rf.total) say(`${rf.total - rf.withStats} run(s) left no figures: they go on, or were cut off.`);
+  const projs = Object.entries(rf.byProject).sort((a, b) => b[1].estCostUsd - a[1].estCostUsd).slice(0, 8);
+  if (projs.length) say("\n" + ink.strong("By project") + "\n" + projs.map(([name, b]) => `${(cost(b.estCostUsd) || "-").padStart(10)}  ${name}  ${ink.quiet(b.runs + (b.runs === 1 ? " run" : " runs"))}`).join("\n"));
+  const top = rf.top.slice(0, 8);
+  if (top.length) {
+    say("\n" + ink.strong("What cost most") + "\n" + printTable(screen(), {
+      before: [{ head: "COST", cells: top.map((r) => cost(r.estCostUsd) || "-"), right: true }, { head: "STARTED", cells: top.map((r) => (r.startedAt ? ago(Date.parse(r.startedAt)) : "?")) }],
+      title: { head: "TITLE", cells: top.map((r) => r.title || oneLinePrompt(r.firstPrompt) || "(nothing asked)") },
+      after: [{ head: "PROJECT", cells: top.map((r) => fit(r.project || "?", 24)) }, { head: "AGENT", cells: top.map((r) => r.client || ""), quiet: true }, { head: "ID", cells: top.map((r) => (r.sessionId || "").slice(0, 8)), quiet: true }],
+      optional: ["AGENT", "STARTED", "PROJECT"],
+    }));
   }
   if (scan) {
     const u = scan.usage;
     if (u.calls) {
       const est = u.est;
-      log(`cache     hit ${u.cacheHitPct == null ? "n/a" : u.cacheHitPct + "%"} · read ${tok(u.cacheRead)} · write ${tok(u.cacheWrite)} · uncached ${tok(u.input)}` +
+      say("\n" + ink.strong("On the wire") + `\ncache     hit ${u.cacheHitPct == null ? "n/a" : u.cacheHitPct + "%"} · read ${tok(u.cacheRead)} · write ${tok(u.cacheWrite)} · uncached ${tok(u.input)}` +
         (est.total ? ` · ${cost(est.cacheRead)} of ${cost(est.total)} was cache reads` : ""));
       const models = Object.entries(scan.byModel).sort((a, b) => b[1].estTotal - a[1].estTotal).slice(0, 4);
-      if (models.length) log(`models    ` + models.map(([m, s]) => `${m} ${cost(s.estTotal) || s.calls + " calls"}`).join(" · "));
+      if (models.length) say(`models    ` + models.map(([m, s]) => `${m} ${cost(s.estTotal) || s.calls + " calls"}`).join(" · "));
       const q = Object.entries(scan.quota.windows);
-      if (q.length) log(`quota     ` + q.map(([k, v]) => `${k}: last ${v.last}% (peak ${v.max}%)`).join(" · "));
-      log(`scanned   ${scan.tracesScanned} trace(s), ${human(scan.decodedBytes)} decoded` +
+      if (q.length) say(`quota     ` + q.map(([k, v]) => `${k}: last ${v.last}% (peak ${v.max}%)`).join(" · "));
+      say(`scanned   ${scan.tracesScanned} trace(s), ${human(scan.decodedBytes)} decoded` +
         (scan.tracesMissing ? ` · ${scan.tracesMissing} run(s) whose trace is not on this machine` : "") +
-        (scan.deduped ? ` · ${scan.deduped} duplicate pair(s) skipped` : ""), C.dim);
+        (scan.deduped ? ` · ${scan.deduped} duplicate pair(s) skipped` : ""));
     } else {
-      log(`scan found no model calls in the window`, C.dim);
+      say(`scan found no model calls in the window`);
     }
   } else {
-    log(`(--scan reads the wire: cache split, per-model, quota · --json for the full data)`, C.dim);
+    say("\n" + ink.quiet("--scan reads the runs themselves: cache, models, quota. --json has everything."));
   }
 }
 
@@ -1516,219 +1508,14 @@ function migrateLegacyCa() {
   }
 }
 
-function showHelp() {
-  console.log(`
-${C.cyan}cctrace${C.reset} - Trace coding-agent CLI HTTP traffic (Claude Code, Codex, Grok, Kimi, opencode)
-
-${C.yellow}USAGE:${C.reset}
-  cctrace [CLIENT] [OPTIONS] [-- CLIENT_ARGS...]
-  cctrace <SUBCOMMAND> [ARGS]
-
-  Everything after ${C.cyan}--${C.reset} is passed to the traced CLI verbatim.
-  CLIENT picks who gets traced: ${C.cyan}claude${C.reset} (default), ${C.cyan}codex${C.reset}, ${C.cyan}grok${C.reset}, ${C.cyan}kimi${C.reset}, ${C.cyan}opencode${C.reset}.
-  Non-Claude clients always use mitm capture.
-  Every run writes trace-<ts>.jsonl into the store — one dir per project
-  under ~/.local/share/cctrace/traces/ (archived to .zst at exit); that file
-  IS the trace; reopen it anytime with ${C.cyan}cctrace view${C.reset}.
-
-${C.yellow}SUBCOMMANDS:${C.reset} ${C.dim}(operate on saved traces; no proxy, no client spawn)${C.reset}
-  ${C.cyan}view${C.reset} [target] [--html] [--full] [--port N]
-                          Reopen a saved trace in the web UI (serves it from
-                          a local server; Ctrl-C stops). No target lists the
-                          traces and lets you pick (Enter = newest). Target is
-                          ${C.cyan}latest${C.reset}, a .jsonl[.zst|.gz] path, a session id, or a
-                          trace filename fragment. The page FOLDS: every pair
-                          of the session is on it, and request bodies a later
-                          request re-sent (or past the page's 32 MB body
-                          budget) become stubs the page can fetch back
-                          (${C.cyan}--full${C.reset} embeds every byte, unfolded). ${C.cyan}--html${C.reset} writes
-                          a self-contained snapshot .html instead (shareable;
-                          folded, so a multi-GB session is a ~30 MB file).
-  ${C.cyan}clean${C.reset}                     Delete regenerable .html snapshots + empty traces.
-  ${C.cyan}merge${C.reset} [--prune]           Consolidate each session's pairs into one deduped
-                          session-<id>.jsonl; --prune drops merged sources.
-                          ${C.dim}A capture run does this for its own session at exit
-                          (--no-auto-merge opts out); this is the whole-dir sweep.${C.reset}
-  ${C.cyan}compress${C.reset} [--older-than N] [--keep-jsonl]
-                          zstd-archive traces, 40-60x on session traces
-                          (view reads .zst/.gz directly; upgrades old .gz).
-  ${C.cyan}purge${C.reset} [--drop CATS | --keep CATS]
-                          Drop categories from saved traces (default drop:
-                          telemetry,tokens,external — trims rows/noise, not disk).
-  ${C.cyan}compact${C.reset} [--zstd]          Fold redundant bodies in saved traces (-95%+ on real
-                          sessions before Claude Code 2.1.289; its message-thread
-                          continues carry only deltas and are never stubbed):
-                          superseded messages request bodies become
-                          stubs (the longest request per thread-epoch stays
-                          full — the session view renders identically);
-                          telemetry/external/bootstrap collapse to meta-only
-                          except first/last/largest/slowest/errors. Loses the
-                          exact wire bytes of superseded requests (per-turn
-                          "what exactly was sent" diffing). Never deletes
-                          pairs. --zstd archives afterwards.
-  ${C.cyan}spec${C.reset} [target] [--out FILE] [--md] [--diff CATALOG.json]
-                          Observed-wire catalog: endpoints, methods, header
-                          names, body field shapes, SSE event types — sample
-                          counts and first/last-seen on every entry, values
-                          redacted (except content-negotiation headers and
-                          model ids). No target scans every trace in the dir.
-                          --diff against a saved catalog prints what changed
-                          on the wire between two observations.
-  ${C.cyan}ps${C.reset} [--json]               List live cctrace instances (URL, client, project,
-                          session).
-  ${C.cyan}history${C.reset} [--limit N | --all] [--json]
-                          The global run log: every traced run (live + past),
-                          newest first, across all projects sharing the data
-                          dir. ps = what's running; history = what ran.
-  ${C.cyan}perf${C.reset} [target] [--json | --chunks]
-                          How fast the model calls were and what tracing them
-                          cost: first output, tokens per second, gaps between
-                          chunks, time spent in cctrace. target as for view;
-                          default is this run, else the latest. --json has
-                          every metric, --chunks one CSV row per chunk.
-  ${C.cyan}insights${C.reset} [--since 7d] [--scan] [--json]
-                          Windowed usage aggregates across every project:
-                          runs/tokens/est cost by day, project, client, the
-                          heaviest sessions. --scan streams the window's
-                          traces for the wire truth — cache read/write split,
-                          per-model, the quota %% the client polled. Data for
-                          the cctrace-insights skill (--json).
-  ${C.cyan}store${C.reset} [--json]            Where traces live and what they cost: the store
-                          root, one row per project (size, traces, newest),
-                          the total — and the commands that reclaim space.
-  ${C.cyan}title${C.reset} [--force] [--json] · title set <id> "<title>"
-                          List sessions that need a name (the spine — your
-                          prompts + the agent's final answers, no tool calls,
-                          no sub-agents — with each digest), for the
-                          ${C.cyan}cctrace-title${C.reset} skill to name across subagents;
-                          --json feeds it, title set writes one back. Titles
-                          show in the dashboard, history, picker and header.
-  ${C.cyan}doctor${C.reset} [target] [--json] [--show KEY] [--peak] [--step ID]
-                          Context health of one session: what the latest
-                          request window is made of (system prompt by
-                          section, tool schemas + the ones never called,
-                          harness injections recurring vs one-off, your
-                          words, tool results by tool), what is duplicated
-                          (exact, near, the same file/command asked again),
-                          the timeline (peak, compactions, cache hit) and the
-                          findings fixed rules fire. --show KEY prints the
-                          text behind any item; --json feeds the
-                          ${C.cyan}cctrace-doctor${C.reset} skill. No target = your own trace
-                          when run inside a traced session, else the newest.
-  ${C.cyan}export${C.reset} [target] [--jsonl] [--out FILE]
-                          The session as an artifact: markdown transcript
-                          (every prompt + answer in full, one line per tool
-                          call) or --jsonl = the merged wire pair set of the
-                          whole session (every run, deduped). Default target
-                          as for doctor. Writes stdout unless --out.
-  ${C.cyan}adopt${C.reset} [DIR...] [--scan ROOT] [--rebase FROM=TO] [--copy] [--zst]
-                          Move legacy ./.cctrace dirs into the store. No DIR:
-                          this project's + every one the run registry knows;
-                          --scan walks a tree. Same-disk moves are renames.
-                          --rebase: dirs mounted from another machine under
-                          FROM belong to projects at TO there (keys, markers
-                          and live checks use that machine's paths).
-                          --copy keeps the sources; --zst archives plain
-                          traces on the way in (streamed, decode-verified).
-  ${C.dim}view/spec/clean/merge/compress/purge/compact take --dir DIR (default: this${C.reset}
-  ${C.dim}project's store dir); the housekeeping five also take --all (every project${C.reset}
-  ${C.dim}in the store) and are dry-run by default; add ${C.reset}${C.cyan}--yes${C.reset}${C.dim} to apply.${C.reset}
-
-${C.yellow}OPTIONS:${C.reset}
-  --mode MODE        Capture mode: auto (default), mitm, base-url, node
-  -s, --static       Static mode: no live server, write .jsonl + snapshot .html
-  -p, --port PORT    Live UI port (default: ${DEFAULT_PORT}; walks ${DEFAULT_PORT}..${DEFAULT_PORT + PORT_WALK - 1}
-                     when busy, then an OS-assigned port)
-  --host ADDR        Address the live UI listens on (default 127.0.0.1; in a
-                     container with its own network, 0.0.0.0). Whoever can
-                     reach it can read the run. Or CCTRACE_HOST
-  --allow-host NAME  Answer to this name too (a tunnel, a reverse proxy;
-                     repeatable). Or CCTRACE_ALLOW_HOSTS=a,b
-  --inform-agent     Append a note to the agent's system prompt (claude only):
-                     you are traced, the live UI address, and how to bypass the
-                     proxy for the one command that misbehaves behind one
-  --messages-only    Only capture model API calls
-  --live-bodies MODE folded (default): request bodies on demand; full: keep all
-  --live-body-mb N   Retained live request-body budget in MB (default: 64)
-  --perf MODE        Stream timings to record for model calls: chunks
-                     (default: every chunk, up to 4096 a call), summary
-                     (per call only) or off (first byte and first token)
-  CCTRACE_REQUIRED_PROXY=http://host:port
-                     Send everything through this HTTP proxy or fail: no
-                     NO_PROXY, no --bypass-host, no direct connection
-  --upstream-retry S MITM retry window for pre-send model failures: connect,
-                     DNS, TLS handshake (default: 30s, 0 disables;
-                     reset/timeout/HTTP responses never replay)
-  --capture-external MITM every host (default: non-first-party hosts pass
-                     through as opaque byte-counted tunnels). External
-                     bodies over 64KB are summarized, not stored
-  --intercept-host H Also MITM host H with FULL body capture (repeatable —
-                     remote MCP servers, unusual providers)
-  --bypass-host H    Exempt host H from the proxy entirely (repeatable):
-                     appended to the child's NO_PROXY, so the tool talks
-                     direct with its normal non-proxy behavior. For the
-                     rare tool that misbehaves behind a proxy (wrangler).
-                     Costs only that host's ~100B tunnel audit line
-  --redact-ids       Also mask identity ids (session/user/device uuids) and
-                     the safeguards classifier context (all but its version,
-                     platform, permission mode and flags: name, home, cwd,
-                     git state, paths) at capture time, for traces that will
-                     leave the machine (or set CCTRACE_REDACT_IDS=1).
-                     Credentials — tokens, keys, cookies — are ALWAYS
-                     redacted, flag or not
-  --no-open          Don't auto-open browser
-  --print-ca         Print the MITM CA cert path and exit
-  --log NAME         Custom log file base name
-  --dir PATH         Log directory (default: the project's dir in the store,
-                     ~/.local/share/cctrace/traces/<project-key>/)
-  --fresh            Don't merge prior traces of a continued session
-                     (also skips the exit auto-merge)
-  --no-auto-merge    Don't consolidate this run's session into
-                     session-<id>.jsonl at exit (see the merge subcommand)
-  --no-compress      Leave the trace as plain .jsonl at exit (default:
-                     archived to .jsonl.zst, 40-90x smaller; view reads both)
-  --with FILE        Merge a specific trace file into the view (repeatable)
-  --claude-path PATH Custom Claude binary path
-  --client-path PATH Custom binary path for any client (codex/grok/kimi/opencode too)
-  --data-dir PATH    MITM CA / data dir (default: ~/.local/share/cctrace;
-                     or set CCTRACE_DATA_DIR. --cache-dir still works)
-  --no-update-check  Skip the daily npm version check + upgrade prompt
-                     (or set CCTRACE_NO_UPDATE_CHECK=1)
-  -V, --version      Print the cctrace version and exit
-  -h, --help         Show this help
-
-${C.yellow}CAPTURE MODES:${C.reset}
-  ${C.cyan}mitm${C.reset}      TLS-intercepting proxy. Captures ALL traffic (messages, OAuth,
-            usage/credits, MCP, telemetry). Auto-generates a CA trusted via
-            NODE_EXTRA_CA_CERTS + a combined bundle for subprocesses.
-            ${C.dim}Default for native binaries; the only mode for non-Claude clients.${C.reset}
-  ${C.cyan}base-url${C.reset}  Reverse proxy via ANTHROPIC_BASE_URL. Zero setup, but only
-            sees /v1/messages (OAuth/usage bypass it). Claude only.
-  ${C.cyan}node${C.reset}      Legacy fetch() injection via node --require. Only works for
-            npm-installed (non-native) Claude. ${C.dim}Auto-selected for JS installs.${C.reset}
-
-${C.yellow}EXAMPLES:${C.reset}
-  cctrace                          ${C.dim}# Auto mode, capture everything${C.reset}
-  cctrace --mode base-url          ${C.dim}# Lightweight, messages only, no CA${C.reset}
-  cctrace -s                       ${C.dim}# Static mode (files + snapshot .html)${C.reset}
-  cctrace -- --continue            ${C.dim}# Resume last Claude session, traced${C.reset}
-  cctrace -- -p "explain this"     ${C.dim}# Claude print mode, traced${C.reset}
-  cctrace --mode base-url -- --model opus --continue
-  cctrace codex -- exec "fix tests" ${C.dim}# trace the OpenAI Codex CLI${C.reset}
-  cctrace grok                      ${C.dim}# trace the Grok CLI${C.reset}
-  cctrace kimi                      ${C.dim}# trace the Kimi Code CLI (Moonshot)${C.reset}
-  cctrace opencode                  ${C.dim}# trace opencode (all its providers)${C.reset}
-  cctrace view                      ${C.dim}# list traces, pick one (Enter = newest)${C.reset}
-  cctrace view latest               ${C.dim}# reopen the newest trace directly${C.reset}
-  cctrace view trace-2026-07-08     ${C.dim}# reopen a saved trace (filename fragment)${C.reset}
-  cctrace view 4f9a2c1e             ${C.dim}# reopen by Claude Code session id${C.reset}
-  cctrace view 4f9a2c1e --html      ${C.dim}# write a shareable snapshot .html instead${C.reset}
-  cctrace view latest --slice a..b  ${C.dim}# just a slice window (the @a..b of a slice link)${C.reset}
-  cctrace view latest --tail        ${C.dim}# follow a running capture's trace live (tail -f)${C.reset}
-  cctrace purge --drop telemetry --yes ${C.dim}# strip telemetry rows from saved traces${C.reset}
-
-  ${C.dim}Note: -p before "--" is cctrace's port; -p after "--" is Claude's print mode.${C.reset}
-`);
+function showHelp(topic = "") {
+  const scr = screen(), p = paint(scr);
+  if (!topic) { console.log(mainHelp(p)); return; }
+  const text = topicHelp(topic, p, scr.width - 1);
+  if (text) { console.log(text); return; }
+  const near = meant(topic);
+  console.error(`[cctrace] no command "${topic}"${near ? `, did you mean "${near}"?` : ""}\n  cctrace help lists them`);
+  process.exit(1);
 }
 
 function findClient(): string {
@@ -2721,6 +2508,8 @@ async function main() {
   }
   if (SUBCOMMAND) {
     const rest = RAW_ARGV.slice(1);
+    if (SUBCOMMAND === "help") { showHelp(rest[0]); process.exit(0); }
+    if (rest.includes("--help") || rest.includes("-h")) { showHelp(SUBCOMMAND); process.exit(0); }
     if (SUBCOMMAND === "view") {
       if (await runView(rest)) return; // serving: the web server keeps us alive
     }

@@ -8,6 +8,10 @@ cctrace has a look of its own, and shares it with ccx. One rule carries it: oran
 - The runs page shows the shape of every run, so you can recognise one before you read its title. New runs get theirs as they go. Older ones are filled in by a background process at low priority while the page is open.
 - The page has its own typeface, Atkinson Hyperlegible, built in. It adds about 67 KB to a page, and still nothing is loaded from another host.
 - A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.
+- The help is one screen, by what you want to do; it was 212 lines. `cctrace help COMMAND`, or `cctrace COMMAND --help`, has one command in full, `cctrace help options` every option of a recording.
+- `ps`, `history` and the list of `view` are one list, the one ccx has: how long ago, the shape of the run, what was asked, project, agent, cost. Rows of `view` are numbered and `cctrace view 2` opens the second. `ps` had a start time without a day and process ids; those are in `--json`.
+- `cctrace insights` is a page to read: what it cost, by project, and the runs that cost most.
+- A mistyped command is met with the one you meant. `cctrace veiw` offered to send "veiw" to Claude.
 - Context opens with its answer in words: how full the window is, how much of it the client put there, how much you typed, which tools were never called and what they cost in every request. The map follows. There was a list of six categories, twice, and no sentence.
 - Context has a quiet palette that says whose each part is: three inks for what the client sets up, orange for you, two greens for the work. In a subagent's thread nothing is orange, since an agent wrote its prompt.
 - `J` and `K` go to the next and the previous ask, as `j` and `k` do for steps. ccx has the same keys.

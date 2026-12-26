@@ -109,7 +109,7 @@ cctrace spec [target] [--out F] [--md]    # observed-wire catalog from saved tra
                                           # 2026-01-31") — the wire changelog behind
                                           # thevibeworks/claude-code-http-spec. Catalog
                                           # format 2; a format-1 catalog diffs with noise
-cctrace ps [--json]                       # live instances (URL, pids, client, project, session)
+cctrace ps [--json]                       # runs going on now (title, project, page; pids in --json)
 cctrace history [--limit N | --all]       # global run log: every traced run (live + past),
           [--json]                        # newest first, across all projects sharing the
                                           # data dir; rows whose trace file doesn't resolve

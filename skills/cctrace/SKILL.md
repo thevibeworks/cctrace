@@ -224,7 +224,7 @@ cctrace compact [--zstd] [--yes]          # fold redundant bodies (-95%+ before 
                                           # stub, continues are deltas): superseded request
                                           # bodies stub, noise collapses to meta; the session
                                           # view renders identically, no pair is deleted
-cctrace ps [--json]                       # live instances: URL, pids, client, project, session
+cctrace ps [--json]                       # runs going on now: title, project, page (--json: pids, trace file, session)
 cctrace history [--limit N | --all] [--json]  # global run log: every traced run (live +
                                           # past), newest first, across all projects; dimmed
                                           # rows are another container's (trace not here)

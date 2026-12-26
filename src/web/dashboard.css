@@ -98,15 +98,16 @@ a.run:hover { background: var(--hover); }
   .r-live { grid-column: span 3; }
 }
 @media (max-width: 760px) {
-  .run, .by-project .run { grid-template-columns: 18px minmax(0, 1fr) 62px 84px; height: 40px; column-gap: 8px; }
-  .r-shape, .r-proj, .r-tok, .r-size, .r-act { display: none; }
-  .r-live { grid-column: auto; font-size: 0; justify-content: flex-end; gap: 0; }
-  .r-live .mono { font-size: var(--text-xs); margin-left: 5px; }
-  .r-self { display: none; }
-  .is-live { grid-template-columns: 18px minmax(0, 1fr) auto auto !important; }
-  .is-live .r-when { display: none; }
-  .is-live .r-act { display: flex; }
-  .ghead, .more { padding-left: calc(var(--pad) + 26px); }
+  /* A run is two lines: what was asked and what it cost, then its shape,
+     where, and when. */
+  .run, .by-project .run, .is-live { grid-template: auto auto / 18px minmax(0, 1fr) auto; height: auto; column-gap: 8px; row-gap: 2px; padding-top: 7px; padding-bottom: 6px; }
+  .run-head, .r-tok, .r-size, .r-self { display: none !important; }
+  .r-mark { grid-row: 1; } .r-title { grid-area: 1 / 2; } .r-cost, .r-live { grid-area: 1 / 3; }
+  .r-shape, .r-proj { grid-area: 2 / 2; } .r-shape { width: 120px; min-height: 18px; } .r-proj { margin-left: 132px; font-size: var(--text-xs); }
+  .r-when, .r-act { grid-area: 2 / 3; }
+  .run:not(.is-live) .r-act, .is-live .r-when { display: none; }
+  .run-head + .ghead { height: 38px; padding-top: 14px; }
+  .ghead, .more { padding-left: var(--pad); }
   #runs-toolbar { flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
   #runs-toolbar .field { width: 100%; }
   .phead { grid-template-columns: 24px minmax(0, 1fr) 72px 64px; height: 40px; }

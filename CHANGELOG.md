@@ -10,6 +10,7 @@ cctrace has a look of its own, and shares it with ccx. One rule carries it: oran
 - A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.
 - The help is one screen, by what you want to do; it was 212 lines. `cctrace help COMMAND`, or `cctrace COMMAND --help`, has one command in full, `cctrace help options` every option of a recording.
 - `ps`, `history` and the list of `view` are one list, the one ccx has: how long ago, the shape of the run, what was asked, project, agent, cost. Rows of `view` are numbered and `cctrace view 2` opens the second. `ps` had a start time without a day and process ids; those are in `--json`.
+- On a phone a run has two lines, with its shape and its project. Both were missing there.
 - `cctrace insights` is a page to read: what it cost, by project, and the runs that cost most.
 - A mistyped command is met with the one you meant. `cctrace veiw` offered to send "veiw" to Claude.
 - Context opens with its answer in words: how full the window is, how much of it the client put there, how much you typed, which tools were never called and what they cost in every request. The map follows. There was a list of six categories, twice, and no sentence.

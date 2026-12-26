@@ -28,6 +28,7 @@ cctrace has a look of its own, and shares it with ccx. One rule carries it: oran
 - Fixed: the model call inside the WebSearch tool was shown as a conversation of its own. It is a background call now.
 - Fixed: Codex calls with more than 272,000 input tokens were priced at the short rate; OpenAI charges twice the input and 1.5 times the output price for them.
 - Fixed: without a price list (offline on the first run) Opus 5.6 was priced as Opus 5, and the cache reads of Sonnet 5.6 as those of Sonnet 5.
+- Fixed: the packaged binary stopped with a message about "node mode (legacy fetch injection)" when Claude is started by a script. It records at the proxy, as for every other client.
 - Fixed: the mark for a pause on the time axis was an empty box in most fonts.
 
 ## 0.56.2

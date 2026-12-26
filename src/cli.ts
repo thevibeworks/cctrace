@@ -2467,6 +2467,10 @@ function resolveMode(claudePath: string): { mode: "mitm" | "base-url" | "node"; 
     log("Detected: native binary (Bun-compiled)", C.yellow);
     return { mode: "mitm", runPath: jsPath && isNativeBinary(jsPath) ? jsPath : claudePath };
   }
+  // A script. Injecting into it needs files that only an install from npm or
+  // a checkout has; the compiled binary records it at the proxy, whose
+  // settings a script passes on to whatever it starts.
+  if (IS_COMPILED) return { mode: "mitm", runPath: claudePath };
   return { mode: "node", runPath: effectivePath };
 }
 
@@ -2627,8 +2631,8 @@ async function main() {
   // exist when running from the repo — the compiled binary carries neither.
   if (mode === "node" && IS_COMPILED) {
     console.error(
-      "[cctrace] node mode (legacy fetch injection) needs the cctrace sources — " +
-        "run it via bun instead (bunx @thevibeworks/cctrace), or use --mode mitm/base-url.",
+      "[cctrace] --mode node is not in this build. Leave --mode out, or install cctrace from npm: " +
+        "npm i -g @thevibeworks/cctrace",
     );
     process.exit(1);
   }

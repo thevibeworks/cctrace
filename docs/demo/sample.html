@@ -99,6 +99,32 @@
   @keyframes cursor { 55% { opacity: .12; } }
 }
 
+/* The tape: the run, from left to right. Orange is a prompt; a cell is a
+   step, as wide as it took and as tall as it touched the world. Below the
+   line: red for what failed, orange for where the human stepped in. */
+.tape { flex: none; position: relative; height: 52px; padding: 2px 16px 0; border-bottom: 1px solid var(--line-2); overflow: hidden; }
+.tape-track { display: flex; gap: 4px; height: 100%; }
+.tape-turn { flex: 1 1 0; min-width: 3px; display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; cursor: pointer; }
+@container (max-width: 7px) { .tape-n { visibility: hidden; } }
+@container (max-width: 14px) { .tape-n:not(.d1) { visibility: hidden; } }
+@container (max-width: 21px) { .tape-n.d3, .tape-n.d4 { visibility: hidden; } }
+.tape-n { height: 16px; font: 11px/16px var(--mono); color: var(--ink-2); overflow: hidden; white-space: nowrap; }
+.tape-turn:hover .tape-n { color: var(--ink); }
+.tape-turn.now .tape-n { color: var(--ink); font-weight: 700; }
+.tape-cells { display: flex; align-items: flex-end; gap: 1px; height: 23px; border-bottom: 1px solid var(--line-2); }
+.tape-cells i { flex: 1 1 0; min-width: 1px; height: var(--h1); background: var(--w1); position: relative; }
+.tape-cells i::before { content: ""; position: absolute; inset: auto 0 0; height: 23px; }
+.tape-cells i:hover { outline: 1.5px solid var(--here); outline-offset: 0; z-index: 1; }
+.tape-cells .u { flex: 0 0 4px; height: 100%; background: var(--you); }
+.tape-cells .look { height: var(--h2); background: var(--w2); }
+.tape-cells .ran { height: var(--h3); background: var(--w3); }
+.tape-cells .edit { height: var(--h4); background: var(--w4); }
+.tape-cells .agents { height: var(--h3); background: none; box-shadow: inset 0 0 0 1.5px var(--w3); }
+.tape-cells .x::after, .tape-cells .s::after { content: ""; position: absolute; left: 0; bottom: -6px; width: max(100%, 2px); max-width: 8px; height: 3px; background: var(--bad); }
+.tape-cells .s::after { background: var(--you); }
+.tape-now { position: absolute; top: 18px; bottom: 3px; left: 0; width: 2px; background: var(--here); pointer-events: none; transform: translateX(-10px); }
+.tape-now::before { content: ""; position: absolute; top: -3px; left: -3px; width: 8px; height: 4px; background: var(--here); clip-path: polygon(0 0, 100% 0, 50% 100%); }
+
 /* The shape of a run, in a list: the same scale as the tape. */
 .shape { display: block; flex: none; width: 120px; height: 18px; overflow: visible; }
 .shape .w { fill: var(--w3); }
@@ -353,11 +379,18 @@ body:not(.booted) #views { display: none; }
 /* ==== Session ==== */
 
 /* ---- the tape: the run against time ----
-   At rest it is the tape ccx draws: a prompt is an orange cell, and work is
-   as tall as it touched the world, the model's own words lowest. The clock
-   runs above it. The chevron and replay open every lane. */
-#replay-bar { flex: none; padding: 2px var(--pad) 4px; background: var(--rack); border-bottom: 1px solid var(--border-strong); }
+   At rest it is the tape ccx draws (house.css). "clock" and replay put the
+   ruler and the lanes in its place. */
+#replay-bar { flex: none; padding: 0 var(--pad) 4px; background: var(--rack); border-bottom: 1px solid var(--border-strong); }
 #replay-bar.rp-empty { display: none; }
+#replay-bar:not(.rp-full) #rp-lanes { display: none; }
+.replaying #replay-bar #rp-lanes { display: flex; }
+:is(.rp-full, .replaying #replay-bar) > .tape { display: none; }
+:is(.rp-full, .replaying #replay-bar) { padding-top: 6px; padding-bottom: 6px; }
+#replay-bar > .tape { padding: 2px 52px 0 0; border: 0; overflow: visible; height: 46px; }
+.tape-more { position: absolute; right: 0; bottom: 5px; font-size: var(--text-xs); color: var(--text-faint); }
+.tape-more:hover { color: var(--text); }
+body:not(.replaying) #replay-bar.no-tape:not(.rp-full) { display: none; }
 #rp-lanes { --rp-lh: 13px; display: flex; gap: 8px; }
 #rp-gut { flex: 0 0 52px; }
 .rp-glbl { display: block; height: var(--rp-lh); line-height: var(--rp-lh); font-size: var(--text-xs); color: var(--text-faint); white-space: nowrap; overflow: hidden; }
@@ -377,26 +410,22 @@ body:not(.booted) #views { display: none; }
 #rp-rules, #rp-breaks { position: absolute; inset: var(--rp-lh) 0 0; pointer-events: none; }
 .rp-rule { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
 .rp-break { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--border-strong) 0 1px, var(--rack) 1px 5px); }
-#rp-lanes-body { display: grid; grid-template: 16px 24px / 100%; }
-.rp-lane { position: relative; overflow: hidden; grid-area: 2 / 1; }
-.rp-lane[data-lane="model"] { border-bottom: 1px solid var(--border-strong); }
-.rp-lane[data-lane="turns"] { grid-area: 1 / 1; }
-.rp-lane .other { display: none; }
-.rp-gl-full { display: none; }
-.rp-gl-act { height: 24px; line-height: 26px; }
+.rp-lane { position: relative; overflow: hidden; height: var(--rp-lh); border-top: 1px solid var(--border); }
+.rp-lane[data-lane="turns"] { height: 16px; }
+.rp-lane .other { opacity: 0.3; }
 #rp-gut .rp-glbl:nth-child(2) { height: 16px; line-height: 16px; }
 .rp-span { position: absolute; top: 1px; bottom: 1px; min-width: 2px; border-radius: 1px; overflow: hidden; padding: 0 3px; font-size: 10px; line-height: calc(var(--rp-lh) - 3px); color: var(--lane-ink); white-space: nowrap; }
-.rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { top: auto; bottom: 0; border-radius: 0; padding: 0; }
-.rp-span.model { height: var(--h1); background: var(--w1); }
-.rp-span.tools { height: var(--h3); background: var(--w3); }
-.rp-span.tools.look { height: var(--h2); background: var(--w2); }
-.rp-span.tools.edit { height: var(--h, 78%); background: var(--w4); }
-.rp-span.waiting { height: 1px !important; background: none; }
-.rp-lane[data-lane="agents"] .rp-span { height: var(--h3); background: none; box-shadow: inset 0 0 0 1.5px var(--w3); }
-.rp-span.model.open { height: var(--h3); background: none; border: 1px dashed var(--ink-3); }
+.rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { border-radius: 0; }
+.rp-span.model { background: var(--w1); }
+.rp-span.tools { background: var(--w3); }
+.rp-span.tools.look { background: var(--w2); }
+.rp-span.tools.edit { background: var(--w4); }
+.rp-span.waiting { background: none; border-bottom: 1px solid var(--border-strong); color: var(--text-faint); }
+.rp-lane[data-lane="agents"] .rp-span { background: none; box-shadow: inset 0 0 0 1.5px var(--w3); color: var(--ink); }
+.rp-span.model.open { background: none; border: 1px dashed var(--ink-3); }
 .rp-span.err { background: var(--red); }
-.rp-you { position: absolute; top: 0; bottom: 0; width: 4px; background: var(--you); }
-.rp-span.rp-turn { padding: 0; background: none; color: var(--text-muted); font-size: var(--text-xs); line-height: 14px; }
+.rp-span.rp-turn { padding: 0 3px 0 6px; border-left: 3px solid var(--you); background: none; color: var(--text-muted); font-size: var(--text-xs); line-height: 14px; }
+.rp-span.rp-turn.inj { border-left-color: var(--ink-3); }
 .rp-span.rp-turn:hover { color: var(--text); }
 .rp-span.rp-turn.cur { color: var(--text); font-weight: 700; }
 .rp-lbl, .rp-mk { display: none; }
@@ -407,22 +436,8 @@ body:not(.booted) #views { display: none; }
 #rp-read { position: absolute; top: var(--rp-lh); bottom: 0; width: 2px; margin-left: -1px; display: none; background: var(--here); pointer-events: none; }
 #rp-veil, #rp-handle, #rp-slice, .rp-transport { display: none; }
 
-/* Open: every lane on its own line. */
-:is(.rp-full, .replaying #replay-bar) { padding-top: 6px; padding-bottom: 6px; }
-:is(.rp-full, .replaying) #rp-lanes-body { display: block; }
-:is(.rp-full, .replaying) .rp-lane { height: var(--rp-lh); border: 0; border-top: 1px solid var(--border); }
-:is(.rp-full, .replaying) .rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { top: 1px; bottom: 1px; height: auto !important; padding: 0 3px; }
-:is(.rp-full, .replaying) .rp-lane[data-lane="agents"] .rp-span { color: var(--ink); }
-:is(.rp-full, .replaying) .rp-span.waiting { border-bottom: 1px solid var(--border-strong); color: var(--text-faint); }
-:is(.rp-full, .replaying) .rp-lane[data-lane="you"] { display: none; }
-:is(.rp-full, .replaying) .rp-span.rp-turn { padding-left: 6px; border-left: 3px solid var(--you); }
-:is(.rp-full, .replaying) .rp-span.rp-turn.inj { border-left-color: var(--ink-3); }
-:is(.rp-full, .replaying) .rp-lane[data-lane="turns"] { height: 16px; }
-:is(.rp-full, .replaying) .rp-lane .other { display: block; opacity: 0.3; }
-:is(.rp-full, .replaying) .rp-gl-full { display: block; }
-:is(.rp-full, .replaying) .rp-gl-act { display: none; }
-:is(.rp-full, .replaying) [data-depth="read"] .w24 .rp-lbl.i, :is(.rp-full, .replaying) [data-depth="full"] .w24 .rp-lbl.n { display: inline; }
-:is(.rp-full, .replaying) [data-depth="full"] .w24 .rp-lbl.i { display: none; }
+[data-depth="read"] .w24 .rp-lbl.i, [data-depth="full"] .w24 .rp-lbl.n { display: inline; }
+[data-depth="full"] .w24 .rp-lbl.i { display: none; }
 .replaying #rp-veil { display: block; position: absolute; inset: 0 0 0 auto; background: color-mix(in srgb, var(--rack) 66%, transparent); pointer-events: none; }
 .replaying #rp-handle { display: block; position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
 .replaying #rp-read { display: none !important; }
@@ -441,6 +456,21 @@ body:not(.booted) #views { display: none; }
 #threads { flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 6px 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
 :is(.threads-collapsed, .present) #threads { display: none; }
 #threads-dismiss { display: none; }
+/* What was found takes the outline's place while there are words to find. */
+#finds { display: none; flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 0 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
+.finding #finds { display: block; }
+.finding #threads, .detail-open.view-session #finds { display: none; }
+.finds-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 8px 0 12px; font-size: var(--text-sm); color: var(--text-muted); }
+.fhit { display: block; width: 100%; padding: 6px 12px 7px; text-align: left; color: var(--text-muted); font-size: var(--text-sm); text-decoration: none; }
+.fhit:hover { background: var(--hover); }
+.fhit.cur { background: var(--sheet); box-shadow: inset 3px 0 0 var(--here), 0 -1px var(--border), 0 1px var(--border); }
+.fh-at { display: flex; align-items: baseline; gap: 8px; font-size: var(--text-xs); color: var(--text-faint); }
+.fh-at b { font: 400 var(--text-xs) var(--font-mono); } .fh-at b:empty { display: none; }
+.fhit-you .fh-at { color: var(--you-text); }
+.fh-n { margin-left: auto; font-family: var(--font-mono); }
+.fh-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.45; }
+.fh-text mark { background: var(--here-soft); color: var(--text); border-radius: 2px; }
+::highlight(find) { background-color: var(--here-soft); color: var(--text); }
 #reading { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #session-heading { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 var(--pad) 0 8px; }
 #session-heading .icon-btn, #session-heading .btn, #session-heading .field { height: 24px; }
@@ -645,7 +675,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm);
 .tool-row { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 12px; padding: 3px 0; }
 .tool-name { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .tool-desc { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.find-flash { background: var(--amber-soft); }
 
 /* ---- replay's stage: where the cursor is, above the outline ---- */
 #stage { padding: 6px 12px 10px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); color: var(--text-muted); }
@@ -1045,7 +1074,7 @@ button.cx-mrow:hover { color: var(--accent); }
   .detail-open #thread-jump { max-width: 150px; }
 }
 @media (max-width: 1100px) {
-  #threads { flex-basis: 250px; }
+  #threads, #finds { flex-basis: 250px; }
   #thread-jump { max-width: 170px; }
   #sfind { width: 110px; }
   #convo { padding-left: 12px; padding-right: 16px; }
@@ -1067,7 +1096,7 @@ button.cx-mrow:hover { color: var(--accent); }
   .cx-insp[hidden] { display: none; }
 }
 @media (max-width: 760px) {
-  #tb-find, #replay-toggle span, #threads { display: none !important; }
+  #tb-find, #replay-toggle span, #threads, #finds { display: none !important; }
   #session-main .threads-mobile-open { display: block; }
   .threads-mobile-open #threads { display: block !important; position: absolute; inset: 0 40px 0 0; z-index: 20; background: var(--bg); }
   .threads-mobile-open #threads-dismiss { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(0,0,0,0.4); }
@@ -1183,6 +1212,7 @@ button.cx-mrow:hover { color: var(--accent); }
   <div id="views">
     <section id="session-view" aria-label="Session">
       <div id="replay-bar">
+        <div id="tape" class="tape"></div>
         <div id="rp-lanes" data-depth="map">
           <div id="rp-gut"></div>
           <div id="rp-scroll">
@@ -1258,6 +1288,7 @@ button.cx-mrow:hover { color: var(--accent); }
       <div id="session-main">
         <button id="threads-dismiss" aria-label="Close outline" tabindex="-1"></button>
         <aside id="threads" aria-label="Outline"></aside>
+        <aside id="finds" aria-label="Matches"></aside>
         <div id="reading">
           <div id="session-heading">
             <button class="icon-btn" id="threads-toggle" aria-label="Hide outline" aria-controls="threads" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"
@@ -5780,6 +5811,7 @@ const rpExit = $id('rp-exit');
 const rpLanes = $id('rp-lanes');
 const rpBar = $id('replay-bar');
 const rpGut = $id('rp-gut');
+const rpTape = $id('tape');
 const rpScroll = $id('rp-scroll');
 const rpTrack = $id('rp-lanes-track');
 const rpBody = $id('rp-lanes-body');
@@ -7123,56 +7155,6 @@ function navDetail(step) {
   if (at) convoToTurn(at.vi);
 }
 window.navDetail = navDetail;
-
-// ---- Find in session: fold-aware text search over the conversation ----
-// Hits are top-level conversation nodes containing the query — folded
-// tool bodies included, since folds are <details> already in the DOM.
-// Jumping opens exactly the folds that hold the text, which is the one
-// thing the browser's own Ctrl+F cannot do here.
-const sfindEl = document.getElementById('sfind');
-const sfindCount = document.getElementById('sfind-count');
-let sfindIdx = -1;
-function sfindHits() {
-  const q = (sfindEl.value || '').trim().toLowerCase();
-  const hits = [];
-  if (q) {
-    for (const node of convoEl.children) {
-      if ((node.textContent || '').toLowerCase().includes(q)) hits.push(node);
-    }
-  }
-  return { q, hits };
-}
-function sfindShow(n, total) {
-  sfindCount.textContent = !sfindEl.value.trim() ? ''
-    : !total ? 'no hits'
-    : n ? n + '/' + total
-    : total + ' hit' + (total === 1 ? '' : 's');
-}
-function sfindJump(step) {
-  const { q, hits } = sfindHits();
-  if (!hits.length) { sfindIdx = -1; sfindShow(0, 0); return; }
-  sfindIdx = ((sfindIdx + step) % hits.length + hits.length) % hits.length;
-  const node = hits[sfindIdx];
-  for (const d of node.querySelectorAll('details')) {
-    if (!d.open && (d.textContent || '').toLowerCase().includes(q)) d.open = true;
-  }
-  node.scrollIntoView({ block: 'center' });
-  node.classList.remove('find-flash');
-  void node.offsetWidth; // restart the flash animation
-  node.classList.add('find-flash');
-  sfindShow(sfindIdx + 1, hits.length);
-}
-if (sfindEl) {
-  sfindEl.addEventListener('input', () => { sfindIdx = -1; sfindShow(0, sfindHits().hits.length); });
-  sfindEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { sfindJump(e.shiftKey ? -1 : 1); e.preventDefault(); }
-    else if (e.key === 'Escape') {
-      if (sfindEl.value) { sfindEl.value = ''; sfindIdx = -1; sfindShow(0, 0); }
-      else sfindEl.blur();
-      e.stopPropagation();
-    }
-  });
-}
 
 // ---- Keyboard ----
 // Esc closes the innermost open thing and nothing else: menu, card, drawer,
@@ -8736,9 +8718,9 @@ function turnRows(t) {
     for (let i = hist.length - 1; i >= 0 && !prompt; i--) {
       if (hist[i] && hist[i].role === 'user') prompt = turnSnippet(normalizeTurns([hist[i]])[0].blocks);
     }
-    return orow({ cls: 'orow-sup', href: wireHref(pid), text: prompt ? escapeHtml(prompt.slice(0, 120)) : 'Superseded exchange',
-      state: '<span class="os">superseded</span>',
-      tip: (prompt ? clip(prompt, 400) + '\n---\n' : '') + 'Superseded exchange\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) +
+    return orow({ cls: 'orow-sup', href: wireHref(pid), text: prompt ? escapeHtml(prompt.slice(0, 120)) : 'Left the conversation',
+      state: '<span class="os">taken back</span>',
+      tip: (prompt ? clip(prompt, 400) + '\n---\n' : '') + 'Left the conversation\n' + fmtDateTime(new Date(p.request.timestamp * 1000)) +
         '\nIt left the conversation history: /rewind, an edited message, or an injected exchange. The request is kept.\n---\n> opens the request' });
   };
   const compRow = (c) => {
@@ -9158,6 +9140,165 @@ function sessHeader(sid, g) {
     '<span class="os">' + (t0 === Infinity ? '' : fmtDateTime(new Date(t0 * 1000)).slice(5, 16)) + '</span></summary>';
 }
 
+// ---- Find in session ----
+// While there are words in the field, the outline's place holds what they
+// were found in: one row per part of the conversation, with its address,
+// whose words they are and the words around the match. The reader sees where
+// to go before going. What the client puts into every session (the system
+// prompt, tool descriptions, instructions) matches nearly any word, so it
+// stands last. A jump opens exactly the folds that hold the text, which the
+// browser's own search cannot do.
+const sfindEl = $id('sfind');
+const sfindCount = $id('sfind-count');
+const findsEl = $id('finds');
+let sfindIdx = -1, sfindList = [], sfindTimer = 0;
+
+function sfindWords() { return ((sfindEl && sfindEl.value) || '').trim().toLowerCase(); }
+
+// The text of a part as its reader sees it: no button labels.
+function sfindText(node) {
+  if (!document.createTreeWalker) return node.textContent || '';
+  const walk = document.createTreeWalker(node, 4 /* text */);
+  let out = '';
+  while (walk.nextNode()) {
+    const up = walk.currentNode.parentElement;
+    if (up && !up.closest('button, .addr')) out += walk.currentNode.data + ' ';
+  }
+  return out;
+}
+function sfindKind(node) {
+  const is = (c) => node.classList.contains(c);
+  if (is('is-ask') || is('is-said')) return 'you';
+  if (is('setup')) return 'setup';
+  if (is('turn-assistant')) return is('final') ? 'answer' : '';
+  return 'injected';
+}
+function sfindSearch() {
+  const q = sfindWords();
+  const hits = [];
+  if (q) for (const node of convoEl.children || []) {
+    const text = sfindText(node).replace(/\s+/g, ' ');
+    const low = text.toLowerCase();
+    const at = low.indexOf(q);
+    if (at < 0) continue;
+    let n = 0;
+    for (let i = at; i >= 0; i = low.indexOf(q, i + q.length)) n++;
+    const addr = node.querySelector('.addr');
+    hits.push({ node, kind: sfindKind(node), n, addr: addr ? addr.textContent.trim() : '',
+      before: (at > 36 ? '…' : '') + text.slice(Math.max(0, at - 36), at), match: text.slice(at, at + q.length), after: text.slice(at + q.length, at + q.length + 160) });
+  }
+  const last = (h) => (h.kind === 'setup' || h.kind === 'injected' ? 1 : 0);
+  return hits.map((h, i) => [h, i]).sort((a, b) => last(a[0]) - last(b[0]) || a[1] - b[1]).map(x => x[0]);
+}
+// The other threads are not on the page. Their words are in the session.
+function sfindElsewhere(q) {
+  const out = [];
+  const has = (v, d) => (typeof v === 'string' ? v.toLowerCase().includes(q) : d < 6 && v && typeof v === 'object' && Object.values(v).some(x => has(x, d + 1)));
+  for (const t of getThreads()) {
+    if (t.key === sessionSelKey) continue;
+    const n = (t.turns || []).filter(x => has(x.blocks, 0)).length;
+    if (n) out.push({ t, n });
+  }
+  return out;
+}
+
+function sfindShow() {
+  const total = sfindList.length;
+  sfindCount.textContent = !sfindWords() ? '' : !total ? 'no match' : sfindIdx >= 0 ? (sfindIdx + 1) + ' of ' + total : plural(total, 'place');
+}
+function sfindDraw() {
+  const q = sfindWords();
+  document.body.classList.toggle('finding', !!q);
+  if (!findsEl) return;
+  if (!q) { findsEl.innerHTML = ''; return; }
+  const rows = sfindList.map((h, i) => '<button class="fhit' + (h.kind === 'you' ? ' fhit-you' : '') + (i === sfindIdx ? ' cur' : '') + '" data-hit="' + i + '">' +
+    '<span class="fh-at"><b>' + escapeHtml(h.addr) + '</b>' + (h.kind ? '<span>' + ({ you: 'you', answer: 'answer', setup: 'setup', injected: 'harness' })[h.kind] + '</span>' : '') +
+    (h.n > 1 ? '<span class="fh-n">' + h.n + '×</span>' : '') + '</span>' +
+    '<span class="fh-text">' + escapeHtml(h.before) + '<mark>' + escapeHtml(h.match) + '</mark>' + escapeHtml(h.after) + '</span></button>');
+  const chats = getThreads().filter(t => t.kind === 'chat').length;
+  const others = sfindElsewhere(q).map(o => '<a class="fhit" href="' + threadHash(o.t.key) + '"><span class="fh-at"><span>' + plural(o.n, 'place') + ' in</span></span><span class="fh-text">' + escapeHtml(threadName(o.t, chats)) + '</span></a>');
+  findsEl.innerHTML = '<div class="finds-head"><span>' + (sfindList.length ? plural(sfindList.length, 'place') : 'Not in this thread') + '</span><button class="btn" data-hit="clear">clear</button></div>' +
+    rows.join('') + (others.length ? '<div class="finds-head"><span>Other threads</span></div>' + others.join('') : '');
+}
+// The words themselves are marked in the text, without touching the page.
+function sfindLight() {
+  if (!window.CSS || !CSS.highlights || typeof Highlight === 'undefined') return;
+  CSS.highlights.delete('find');
+  const q = sfindWords();
+  if (!q) return;
+  const ranges = [];
+  const walk = document.createTreeWalker(convoEl, 4 /* text */);
+  while (walk.nextNode() && ranges.length < 2000) {
+    const low = walk.currentNode.data.toLowerCase();
+    for (let i = low.indexOf(q); i >= 0; i = low.indexOf(q, i + q.length)) {
+      const r = new Range();
+      r.setStart(walk.currentNode, i); r.setEnd(walk.currentNode, i + q.length);
+      ranges.push(r);
+    }
+  }
+  CSS.highlights.set('find', new Highlight(...ranges));
+}
+function sfindRun() {
+  clearTimeout(sfindTimer);
+  sfindIdx = -1;
+  sfindList = sfindSearch();
+  sfindShow(); sfindDraw(); sfindLight();
+}
+// The conversation was drawn again: the same words, the new nodes.
+function sfindAgain() {
+  if (!sfindWords()) return;
+  const at = sfindIdx;
+  sfindList = sfindSearch();
+  sfindIdx = Math.min(at, sfindList.length - 1);
+  sfindShow(); sfindDraw(); sfindLight();
+}
+function sfindGo(i) {
+  if (!sfindList.length) return;
+  sfindIdx = (i % sfindList.length + sfindList.length) % sfindList.length;
+  const q = sfindWords();
+  const node = sfindList[sfindIdx].node;
+  for (const d of node.querySelectorAll('details')) if (!d.open && sfindText(d).toLowerCase().includes(q)) d.open = true;
+  for (const box of node.querySelectorAll('.msg-box:not(.open)')) {
+    const more = box.querySelector(':scope > .msg-box-h > .msg-box-x');
+    if (more && sfindText(box).toLowerCase().includes(q)) window.toggleBox(more);
+  }
+  // On the words, not on the top of a long part.
+  let to = node;
+  const walk = document.createTreeWalker(node, 4 /* text */);
+  while (walk.nextNode()) {
+    const up = walk.currentNode.parentElement;
+    if (walk.currentNode.data.toLowerCase().includes(q) && up && up.offsetParent && !up.closest('button, .addr')) { to = up; break; }
+  }
+  to.scrollIntoView({ block: 'center' });
+  sfindShow();
+  if (findsEl) for (const b of findsEl.querySelectorAll('[data-hit]')) {
+    const on = b.dataset.hit === String(sfindIdx);
+    b.classList.toggle('cur', on);
+    if (on) b.scrollIntoView({ block: 'nearest' });
+  }
+}
+function sfindClear() { sfindEl.value = ''; sfindRun(); }
+
+if (sfindEl) {
+  sfindEl.addEventListener('input', () => { clearTimeout(sfindTimer); sfindTimer = setTimeout(sfindRun, 160); });
+  sfindEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      clearTimeout(sfindTimer);
+      if (sfindTimer && sfindIdx < 0) sfindRun();
+      sfindGo(sfindIdx < 0 ? (e.shiftKey ? -1 : 0) : sfindIdx + (e.shiftKey ? -1 : 1));
+      e.preventDefault();
+    } else if (e.key === 'Escape') {
+      if (sfindEl.value) sfindClear(); else sfindEl.blur();
+      e.stopPropagation();
+    }
+  });
+}
+if (findsEl) findsEl.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-hit]');
+  if (!b) return;
+  if (b.dataset.hit === 'clear') sfindClear(); else sfindGo(+b.dataset.hit);
+});
+
 // ---- The conversation ----
 // One grammar for a turn. The human's ask is the only block with a ground:
 // it is the turn's heading. The agent's words sit on the page. The work
@@ -9563,6 +9704,7 @@ function syncOutlineCur() {
     row.classList.remove('cur');
   }
   if (cur) cur.classList.add('cur');
+  tapeSync(vi);
 }
 let rpReadQueued = false;
 function rpSyncRead() {
@@ -9763,7 +9905,7 @@ function renderConvoPane(t) {
           : (c.mode === 'rewrite' ? 'The history was replaced by a continuation summary' : 'Older messages were folded, the recent tail kept') + '. Everything above survives only in that form.'));
     }
     for (const pid of rewoundAt[ti] || []) {
-      parts.push(wide('mark-sup', wire(pid, 'Superseded exchange'), 'An exchange here left the history: /rewind, an edited message, or an injected exchange. Its request is kept.'));
+      parts.push(wide('mark-sup', wire(pid, 'A request that left the conversation'), 'What it said is not in the history any more: /rewind, an edited message, or an exchange the client put in. The request is kept.'));
     }
     if (failedAt[ti]) parts.push(failLine(failedAt[ti]));
     if (turn.toolResultsOnly) return; // results fold into their tool_use
@@ -9823,6 +9965,7 @@ function applyConvoParts(t, rawParts, foldState, sameThread) {
     }
     convoParts = parts;
     tipDetachedGuard();
+    sfindAgain();
     return;
   }
   const n = Math.min(convoParts.length, parts.length);
@@ -9855,6 +9998,7 @@ function applyConvoParts(t, rawParts, foldState, sameThread) {
   while (convoEl.children.length > parts.length) convoEl.removeChild(convoEl.lastElementChild);
   convoParts = parts;
   tipDetachedGuard();
+  sfindAgain();
 }
 
 // ---- Context view ----
@@ -12129,19 +12273,22 @@ function wireCtxOverview(t, steps, addr, cols) {
 // visible subset via the normal buildSession path; playback is a
 // setTimeout ladder over response-end boundaries with idle compression.
 const replay = { active: false, cursor: 0, playing: false, speed: 1, timer: null, sliceA: null, sliceB: null, zoom: 1 };
-// The tape at rest is three lines: the clock, the asks, and one line of
-// activity. The chevron opens the full lanes, replay always does. The choice
+// The full lanes are open or not; replay always opens them. The choice
 // persists.
 let rpFull = false;
 try { rpFull = localStorage.getItem('cctrace-tape') === 'full'; } catch {}
 rpBar.classList.toggle('rp-full', rpFull);
 if (rpGut.addEventListener) rpGut.addEventListener('click', (e) => {
   if (!(e.target && e.target.closest && e.target.closest('.rp-clps'))) return;
-  rpFull = !rpFull;
+  setTape(!rpFull);
+});
+function setTape(full) {
+  rpFull = full;
   rpBar.classList.toggle('rp-full', rpFull);
   try { localStorage.setItem('cctrace-tape', rpFull ? 'full' : 'rest'); } catch {}
   renderReplayStrip(true); // the chevron redraws with the state
-});
+  rpQueueSyncRead();
+}
 const IDLE_CAP_MS = 2000;
 const RP_ZOOM_MAX = 32;    // 1 = the whole axis fits the frame
 const RP_AGENT_ROWS = 4;   // visible agent rows; deeper ones fold into "+k more"
@@ -12416,9 +12563,77 @@ function rpScale(span) {
 // initials and marks, then names. CSS decides off data-depth.
 function rpDepth() { return replay.zoom < 2 ? 'map' : (replay.zoom < 8 ? 'read' : 'full'); }
 
+// ---- The tape at rest ----
+// The same strip ccx draws over a session: an orange cell for each prompt,
+// a cell for each step, as wide as it took and as tall as it touched the
+// world. The clock and the lanes are what Replay needs, and one click away.
+let tapeKey = '';
+function tapeHeight(w, changed) {
+  return w === 4 ? Math.min(60 + 10 * (32 - Math.clz32(Math.max(changed, 1))), 100) : w === 3 ? 48 : w === 2 ? 28 : 12;
+}
+function tapeHtml(t) {
+  const a = threadAddr(t);
+  const acts = {};
+  for (const g of laneData().tools) if (g.pairId) acts[g.pairId] = g;
+  let steps = 0;
+  const html = a.loops.map((L) => {
+    const mine = L.members.filter(v => a.vis[v] && a.vis[v].role === 'assistant' && a.vis[v].pairId && pairOf(a.vis[v].pairId));
+    const start = (v) => pairStartMs(pairOf(a.vis[v].pairId));
+    let cells = L.head != null && !L.injected ? '<i class="u" data-vi="' + L.head + '" data-tip="' + escapeHtml(addrStr(L.ord) + '\n' + clip(L.text, 200)) + '"></i>' : '';
+    let total = 0;
+    mine.forEach((v, i) => {
+      const turn = a.vis[v], p = pairOf(turn.pairId), g = acts[turn.pairId];
+      const end = i + 1 < mine.length ? start(mine[i + 1]) : g ? g.t1 : pairEndMs(p);
+      const took = Math.min(Math.max(end - start(v), 2000), 300000) / 1000;
+      total += took; steps++;
+      const calls = (turn.blocks || []).filter(b => b && b.type === 'tool_use');
+      const spawned = calls.some(b => isSpawnCall(b.name, b.input || {}));
+      const failed = calls.filter(b => b.id && a.results[b.id] && a.results[b.id].is_error).length;
+      const w = g && calls.length ? g.weight : 1;
+      const cls = w === 4 ? 'edit' : spawned ? 'agents' : w === 3 ? 'ran' : w === 2 ? 'look' : 'talk';
+      const at = a.at[v] || {};
+      const words = stepLabel(turn).replace(/<[^>]*>/g, '');
+      cells += '<i class="' + cls + (failed ? ' x' : '') + (a.saidBy[turn.pairId] ? ' s' : '') + '" style="flex-grow:' + Math.round(took) + ';height:' + (cls === 'agents' ? 48 : tapeHeight(w, g ? g.changed : 0)) + '%" data-vi="' + v + '"' +
+        ' data-tip="' + escapeHtml(addrStr(at.ord, at.step)) + '\n' + words.slice(0, 200) + '\n' + escapeHtml(fmtSpan(end - start(v)) + (failed ? ', ' + plural(failed, 'failed call') : '')) + '"></i>';
+    });
+    if (!cells) return '';
+    const n = addrStr(L.ord);
+    return '<div class="tape-turn" style="flex-grow:' + Math.max(2, Math.round(total)) + '" data-vi="' + L.first + '"><span class="tape-n d' + Math.min(n.length, 4) + '">' + n + '</span><span class="tape-cells">' + cells + '</span></div>';
+  }).join('');
+  return steps < 3 ? '' : '<div class="tape-track">' + html + '</div><div class="tape-now" id="tape-now"></div><button class="tape-more" title="Open the clock&#10;Every request, tool and agent against the time of day.">clock</button>';
+}
+function renderTape() {
+  if (!rpTape || replay.active) return;
+  const t = stageThread();
+  const key = t ? sessionRevision + '|' + pairs.length + '|' + t.key : '';
+  if (key === tapeKey) return;
+  tapeKey = key;
+  rpTape.innerHTML = t ? tapeHtml(t) : '';
+  rpTape.classList.toggle('not-you', !!(t && t.agentOf));
+  rpBar.classList.toggle('no-tape', !rpTape.innerHTML);
+}
+// Where the reader is, on the tape: the step at or before turn vi.
+function tapeSync(vi) {
+  const now = $id('tape-now');
+  if (!now || !rpTape.querySelectorAll || rpTape.offsetParent === null) return;
+  let cell = null;
+  for (const c of rpTape.querySelectorAll('.tape-cells i')) { if (+c.dataset.vi > vi) break; cell = c; }
+  for (const x of rpTape.querySelectorAll('.tape-turn.now')) x.classList.remove('now');
+  cell = cell || rpTape.querySelector('.tape-cells i');
+  if (!cell) return;
+  cell.closest('.tape-turn').classList.add('now');
+  now.style.transform = 'translateX(' + (cell.getBoundingClientRect().left - rpTape.getBoundingClientRect().left - 1) + 'px)';
+}
+if (rpTape && rpTape.addEventListener) rpTape.addEventListener('click', (e) => {
+  if (e.target.closest('.tape-more')) { setTape(true); return; }
+  const at = e.target.closest('[data-vi]');
+  if (at) convoToTurn(+at.dataset.vi);
+});
+
 let rpStripKey = '';
 let rpZeroTries = 0;
 function renderReplayStrip(force) {
+  renderTape();
   const span = rpSpan();
   if (!span) {
     rpGut.innerHTML = ''; rpAxis.innerHTML = ''; rpRules.innerHTML = '';
@@ -12470,13 +12685,13 @@ function renderReplayStrip(force) {
     const p = pairOf(pairId);
     return p ? pairEndMs(p) : fallback;
   };
-  const bar = (cls, a, b, seek, tip, li, ln, h) => {
+  const bar = (cls, a, b, seek, tip, li, ln) => {
     const x0 = px(a), x1 = px(b);
     // .w24 gates the labels on REAL pixels: an unmeasured frame says
     // nothing rather than guessing what fits.
     const wide = frameW > 0 && (x1 - x0) / 100 * sc.px >= 24;
     return '<span class="rp-span ' + cls + (wide ? ' w24' : '') +
-      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%' + (h ? ';--h:' + h + '%' : '') + '"' +
+      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%' + '"' +
       ' data-tip="' + escapeHtml(tip) + '">' +
       (li ? '<span class="rp-lbl i">' + escapeHtml(li) + '</span>' : '') +
       (ln ? '<span class="rp-lbl n">' + escapeHtml(ln) + '</span>' : '') + '</span>';
@@ -12613,10 +12828,9 @@ function renderReplayStrip(force) {
     const tip = 'tools \u00b7 ' + g.count + ' call' + (g.count === 1 ? '' : 's') + '\n' + clock(g.t0) +
       '\n' + fmtSpan(g.t1 - g.t0) + (uniq.length ? '\n' + uniq.join(', ') : '') +
       '\n---\n> one gap covers parallel calls: the wire has no per-call time';
-    // One changed thing is a tall cell, more of them taller: ccx's scale.
     const kind = g.weight === 4 ? ' edit' : g.weight === 2 ? ' look' : '';
     tools += bar('tools' + kind + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
-      uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '), g.weight === 4 ? Math.min(60 + 10 * (32 - Math.clz32(g.changed)), 100) : 0);
+      uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '));
   }
   for (const g of L.waiting) {
     if (hidden(g.t0, g.t1)) continue;
@@ -12663,20 +12877,16 @@ function renderReplayStrip(force) {
   // spawn tool reads as zero agents, never as a missing row.
   // The clock cell carries the fold chevron (rev 3): outside replay the
   // lanes collapse to the clock row, which stays the reopen target.
-  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="' + (rpFull ? 'Fold' : 'Open') + ' the tape" title="' + (rpFull ? 'Fold the tape' : 'Open the tape to its full lanes') + '">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
-    '<span class="rp-glbl rp-gl-act">activity</span><span class="rp-glbl rp-gl-full">model</span><span class="rp-glbl rp-gl-full">tools</span>';
-  let you = '';
-  // A prompt often sits exactly where skipped time ends; that edge is shown.
-  const inBreak = (t) => sc.segs.some(s => s.kind === 'break' && t > s.t0 && t < s.t1);
-  for (const x of L.human) if (x.t >= span.t0 && x.t <= span.t1 && !inBreak(x.t)) you += '<i class="rp-you' + oth(x.threadKey) + '" style="left:' + pct(x.t) + '%"></i>';
-  let body = lane('turns', turns) + lane('model', model) + lane('tools', tools) + lane('you', you);
+  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="Fold the clock" title="Fold the clock">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
+    '<span class="rp-glbl">model</span><span class="rp-glbl">tools</span>';
+  let body = lane('turns', turns) + lane('model', model) + lane('tools', tools);
   const nrows = Math.max(1, arows.length);
   for (let i = 0; i < nrows; i++) {
-    gut += '<span class="rp-glbl rp-gl-full">' +
+    gut += '<span class="rp-glbl">' +
       (i === 0 ? 'agents' : (i === RP_AGENT_ROWS ? '+' + folded + ' more' : '')) + '</span>';
     body += lane('agents', arows[i] || '');
   }
-  gut += '<span class="rp-glbl rp-gl-full">harness</span>';
+  gut += '<span class="rp-glbl">harness</span>';
   body += lane('harness', harness);
   rpGut.innerHTML = gut;
   rpAxis.innerHTML = axis;

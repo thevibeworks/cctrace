@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldShape, shapeSvg, shellWeight, toolWeight, type Weight } from "../src/shape";
+import { foldShape, scriptWeight, shapeSvg, shellWeight, toolWeight, type Weight } from "../src/shape";
 
 describe("shape", () => {
   // The same cases as ccx's TestShellWeight: one scale, two programs.
@@ -22,6 +22,23 @@ describe("shape", () => {
       ["", 2],
     ];
     for (const [cmd, want] of cases) expect([cmd, shellWeight(cmd)]).toEqual([cmd, want]);
+  });
+
+  // The same cases as ccx's TestScriptWeight.
+  test("a Codex script weighs the heaviest call in it", () => {
+    const cases: [string, Weight][] = [
+      ["await tools.apply_patch(`*** Begin Patch`)", 4],
+      ["const r = await tools.exec_command({cmd: \"ls -la\\nrg foo src\"}); text(r)", 2],
+      ["await Promise.all([tools.exec_command({cmd:'cat a'}), tools.exec_command({cmd:`make test`, workdir:'x'})])", 3],
+      ["await tools.exec_command({\"cmd\":\"sed -i \\\"s/a/b/\\\" x.go\"})", 4],
+      ["for (const f of files) await tools.exec_command({cmd: \"cat \" + f})", 2],
+      ["await tools.exec_command({cmd: build})", 3],
+      ["await tools.exec_command({cmd:\"ls\"}); await tools.exec_command(opts)", 3],
+      ["await tools.write_stdin({session_id: 3})", 2],
+      ["text(\"hi\")", 3],
+    ];
+    for (const [src, want] of cases) expect([src, scriptWeight(src)]).toEqual([src, want]);
+    expect(toolWeight("exec", { input: cases[0]![0] })).toBe(4);
   });
 
   test("a tool weighs what it does", () => {

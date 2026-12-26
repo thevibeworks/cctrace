@@ -43,7 +43,24 @@ export function shellWeight(command: string): Weight {
   return weight;
 }
 
-/** A call by its tool, and a shell call by its command. */
+/**
+ * A Codex script (its one tool, exec, takes a JavaScript program) by the
+ * heaviest call written in it. A command the script computes counts as run.
+ */
+export function scriptWeight(src: string): Weight {
+  if (/\bapply_patch\s*\(/.test(src)) return 4;
+  let weight = 2;
+  let read = 0;
+  for (const m of src.matchAll(/\bexec_command\(\s*\{[^{}"'`]*?"?cmd"?\s*:\s*("(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`)/g)) {
+    read++;
+    weight = Math.max(weight, shellWeight(m[1]!.slice(1, -1).replace(/\\n/g, "\n").replace(/\\([\s\S])/g, "$1")));
+  }
+  const calls = (src.match(/\btools\s*[.[]/g) || []).length;
+  if (!calls || (src.match(/\bexec_command\b/g) || []).length > read) weight = Math.max(weight, 3);
+  return weight as Weight;
+}
+
+/** A call by its tool, a shell call by its command, a script by its calls. */
 export function toolWeight(name: string, input?: any): Weight {
   if (/^(Edit|Write|MultiEdit|NotebookEdit|ApplyPatch|apply_patch|Create|StrReplaceFile|WriteFile|edit|write|patch)$/.test(name)) return 4;
   if (/^(Read|NotebookRead|view_image|ReadFile|Grep|Glob|LS|LSP|ToolSearch|WebSearch|WebFetch|TodoWrite|UpdatePlan|update_plan|TaskUpdate|TaskList|AskUserQuestion|ExitPlanMode|EnterPlanMode|read|grep|glob|list|webfetch|websearch|web_search|todowrite)$/.test(name)) return 2;
@@ -51,6 +68,7 @@ export function toolWeight(name: string, input?: any): Weight {
   if (typeof cmd === "string") return shellWeight(cmd);
   // codex's `shell` takes an argv: ["bash", "-lc", "..."].
   if (Array.isArray(cmd) && cmd.length) return shellWeight(String(cmd[cmd.length - 1]));
+  if (name === "exec" && input && typeof input.input === "string") return scriptWeight(input.input);
   return 3;
 }
 

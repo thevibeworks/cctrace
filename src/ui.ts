@@ -3,7 +3,7 @@ import { CATEGORIES, categorizeUrl } from "./categorize";
 import { fmtUs, streamRate, originReportedMs, localUs, chunkLabel, timingSection } from "./perf-view";
 import { clientLabel, wireTables } from "./clients";
 import { CCTRACE_FAVICON, CLIENT_ICONS } from "./icons";
-import { shellWeight, toolWeight } from "./shape";
+import { scriptWeight, shellWeight, toolWeight } from "./shape";
 import { UI_ICONS } from "./vendor/ui-icons";
 import { FRAME_CSS, PREFS_SCRIPT, barHtml, promptLine } from "./chrome";
 import {
@@ -220,7 +220,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
   ctxWindowTurns, ctxTurnSig, ctxOriginTurn, ctxCarrySpan, trajectoryRecords, trajectoryAtLevel,
   trajLabel, trajResultPreview, pairStartMs, pairEndMs, isTurnPair, replayEvents,
   replaySpan, visibleAt, nextBoundary, prevBoundary, sliceWindow, anchorAt,
-  shellWeight, toolWeight,
+  shellWeight, scriptWeight, toolWeight,
   nextTick, isSpawnTool, stepOutcome, sessionLanes, soFar, axisTicks,
   mergeBusy, timeScale, scaleX, scaleT, threadExtent, beatAt,
   chaptersOf, firstUserText, threadSig, normalizeTurns, turnContentSig, buildToolResultIndex,

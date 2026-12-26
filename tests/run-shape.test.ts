@@ -34,4 +34,20 @@ describe("the shape of a run", () => {
       call(human("<session>go</session>"), [said], { tools: [] }),
     )).toBe("u60");
   });
+  test("Codex: tools that ride in the input still make it the main conversation", () => {
+    const codex = (tools: number, script: string, input: any[]) => ({
+      id: "c" + n++, client: "codex",
+      request: { timestamp: n, method: "POST", url: "https://chatgpt.com/backend-api/codex/responses", headers: {},
+        body: { model: "m", stream: true, input: [{ type: "additional_tools", tools: Array.from({ length: tools }, (_, i) => ({ name: "t" + i })) }, ...input] } },
+      response: { status: 200, headers: {}, body: { object: "response", status: "completed",
+        output: [{ type: "custom_tool_call", call_id: "x", name: "exec", input: script }] } },
+    }) as unknown as TracePair;
+    const ask = { type: "message", role: "user", content: [{ type: "input_text", text: "fix it" }] };
+    const note = { type: "message", role: "developer", content: [{ type: "input_text", text: "be brief" }] };
+    expect(shape(
+      codex(3, 'await tools.exec_command({cmd:"ls"})', [ask, note]),
+      codex(3, "await tools.apply_patch(p)", [ask, { type: "custom_tool_call_output", call_id: "x", output: "ok" }, note]),
+      codex(1, 'await tools.exec_command({cmd:"make"})', [{ ...ask, content: [{ type: "input_text", text: "name this thread" }] }]),
+    )).toBe("u39");
+  });
 });

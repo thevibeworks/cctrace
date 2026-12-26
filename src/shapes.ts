@@ -14,8 +14,9 @@ import { findTraceCarrier } from "./view";
 // for a bounded time. The rest wait for the next time the page is opened.
 
 const LOCK_STALE_MS = 120_000;
-/** Bigger archives take seconds each; they get a shape when they are viewed. */
-const MAX_CARRIER_BYTES = 64 * 1024 * 1024;
+/** Reading 16 MB of archive takes up to 720 MB of memory and 8 MB up to 500;
+ * a strip of cells is not worth more. Bigger old runs stay hollow. */
+const MAX_CARRIER_BYTES = 8 * 1024 * 1024;
 export const FILL_MS = 60_000;
 
 const missing = (r: InstanceInfo) => r.shape === undefined && !!r.id && !!r.logFile && (r.messages ?? 1) > 0;
@@ -61,7 +62,10 @@ export async function fillShapes(dataDir: string, budgetMs = FILL_MS): Promise<n
           const at = pair.request?.timestamp || 0;
           if (at >= from && !(at > to)) acc.add(pair);
         }
-      } catch { continue; }
+      } catch { continue; } finally {
+        // One run's pairs must not wait in memory for the next one's.
+        Bun.gc(true);
+      }
       if (patchEntry(dataDir, r.id!, { shape: foldShape(acc.acts) })) done++;
     }
   } finally {

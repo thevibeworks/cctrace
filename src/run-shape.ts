@@ -1,5 +1,6 @@
 import type { TracePair } from "./types";
 import { ctxTextCat } from "./context";
+import { openaiTools } from "./dialects/openai";
 import { responseBlocks, threadPrevId, turnSnippet } from "./session";
 import { toolWeight, type Weight } from "./shape";
 
@@ -20,8 +21,8 @@ export function createShapeAcc() {
       if (!body || typeof body !== "object" || !pair.response || pair.response.status >= 400) return;
       const headers = (pair.request.headers || {}) as Record<string, string>;
       if (headers["x-claude-code-agent-id"]) return;
-      const tools = Array.isArray(body.tools) ? body.tools.length : 0;
-      if (tools < 2 && !threadPrevId(pair)) return;
+      // Codex sends its tools as an item of the input, not beside it.
+      if (openaiTools(body).length < 2 && !threadPrevId(pair)) return;
       const ask = humanAsk(body);
       // A retry, or a call that only adds context, sends the same words again.
       if (ask && ask !== lastAsk) acts.push("u");

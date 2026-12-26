@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.57.0
+
+cctrace has a look of its own, and shares it with ccx. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in docs/design/house.md.
+
+- The tape over a session is one strip of cells. A prompt is an orange cell. A step is as tall as it touched the world: talking is low, reading higher, running a command higher still, and changing files is the full height. Shell commands are read for that, so `ls` is low and `sed -i` is high.
+- The runs page shows the shape of every run, so you can recognise one before you read its title. New runs get theirs as they go. Older ones are filled in by a background process at low priority while the page is open.
+- The page has its own typeface, Atkinson Hyperlegible, built in. It adds about 67 KB to a page, and still nothing is loaded from another host.
+- A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.
+- Fixed: text that Claude Code writes in your name was counted and shown as yours: the lists of deferred tools, skills and agent types, the instructions for a compaction, notices from other sessions. `doctor` counts them as injections and `export` does not quote them as a prompt, so "user messages" is a smaller number than before.
+- Fixed: the model call inside the WebSearch tool was shown as a conversation of its own. It is a background call now.
+- Fixed: the mark for a pause on the time axis was an empty box in most fonts.
+
 ## 0.56.2
 
 A security release: please update. Until now the live UI trusted anything that could reach its port.

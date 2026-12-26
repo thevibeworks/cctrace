@@ -963,17 +963,15 @@ describe("rich tool bodies in the session view", () => {
     expect(html).toContain("return ['title', 'usage'];");
   });
 
-  test("the overflow menu runs housekeeping, and a snapshot has none to run", () => {
+  test("the overflow menu downloads and rewrites nothing, and a snapshot has no server to ask", () => {
     const live = bootPage(getLiveHtml({}));
     const ws = live.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")], traceBytes: 5 * 1024 * 1024 }) });
     // the trace-size metric rides the ws frames into the totals' breakdown
     expect(live.els["stats"].dataset.tip).toContain("trace file: 5.0MB");
-    // opening the menu renders runnable housekeeping, not copy-a-command rows
     live.els["actions-toggle"].onclick!({ stopPropagation() {} } as any);
     const menu = live.els["act-run"].innerHTML;
-    expect(menu).toContain("Purge telemetry");
-    expect(menu).toContain('data-compact="plan"');
+    expect(menu).not.toMatch(/purge|compact/i);
     expect(menu).toContain('href="/api/snapshot.html"');
     expect(menu).toContain('href="/api/session.md?sid=');
     expect(menu).not.toContain("click copies");
@@ -1190,7 +1188,7 @@ describe("header trace totals", () => {
   test("the stats rollup sums requests, tokens, and est cost with a breakdown tip", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
     const stats = page.els["stats"]!;
-    expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span><span>2 requests<\/span>$/);
+    expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span>$/);
     expect(String(stats.dataset.tip)).toContain("requests: 2, 2 to a model");
   });
 
@@ -2441,8 +2439,7 @@ describe("context view", () => {
     const cx = page.els["context-view"].innerHTML;
     expect(cx).toContain('class="cx-flame"');
     expect(cx).not.toContain("Request body folded");
-    expect(cx).toContain("Composition estimated from the request that kept this history");
-    expect(cx).toContain("body folded; composition from the request that kept the history");
+    expect(cx).toContain("The parts are sized by their length and add up to");
     expect(page.errors).toEqual([]);
   });
 
@@ -2559,20 +2556,18 @@ describe("context view", () => {
     expect(cx).toContain('data-cxmode="stream"');
     expect(cx).toContain('data-cxmode="events"');
     expect((cx.match(/class="cx-mode active"/g) || []).length).toBe(1);
-    // the margin's balance: the headline, the bar, the reconciliation
-    expect(cx).toContain("cx-bal-n");
-    expect(cx).toContain("of context used");
+    // the answer: how full, whose, what is carried for nothing
+    expect(cx).toMatch(/class="cx-say-n"><b>[^<]+<\/b> (of \S+ tokens, .* full|tokens)<\/div>/);
+    expect(cx).toContain("What you typed is");
     expect(cx).toContain("cx-recon");
     // counts caption the thing they count — never an orphan chips row
     expect(cx).toMatch(/\d+ requests? in \d+ turns?"/);
     // one column per wire request, each addressable by the brush
     expect((cx.match(/data-cxbar=/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(cx).toContain('data-cxc="0"');
-    // the ledger names all six categories, and every line is a zoom
-    for (const label of ["system prompt", "tool schemas", "user messages", "injected context", "assistant replies", "tool results"]) {
+    for (const label of ["system prompt", "tool schemas", "prompts", "injected context", "replies", "tool results"]) {
       expect(cx).toContain(label);
     }
-    expect((cx.match(/class="cx-crow[ "]/g) || []).length).toBe(6);
     expect(cx).toContain('data-cxnode="c:toolResult"');
     expect(fragmentErrors(page)).toEqual([]);
   });
@@ -2794,16 +2789,15 @@ describe("context view", () => {
     expect(cx).toContain("mcp · docs");
     // row 1 is the composition bar's six, in CTX_CATS order
     // Row 1 of the flame is the six in CTX_CATS order — scoped to the
-    // flame, because the margin's ledger emits the same node keys (that
-    // correspondence is the point, and it is asserted next).
+    // flame, because the list under it has the same node keys.
     const flame = cx.slice(cx.indexOf('class="cx-flame"'), cx.indexOf('class="cx-node-list"'));
     const cats = [...flame.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]);
     expect(cats).toEqual(["tools", "user", "assistant", "toolResult"]); // no system block in this fixture
-    // the ledger states all six, always, in the same order — it is the
-    // invariant the chart stops showing the moment you zoom
-    const margin = cx.slice(cx.indexOf('id="cx-margin"'), cx.indexOf('class="cx-canvas'));
-    expect([...margin.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]))
-      .toEqual(["system", "tools", "user", "inject", "assistant", "toolResult"]);
+    // the list under the chart is its legend: the same nodes with their
+    // shares, and there is one such list, not two
+    const list = cx.slice(cx.indexOf('class="cx-node-list"'));
+    expect([...list.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]).sort()).toEqual([...cats].sort());
+    expect(cx.slice(cx.indexOf('id="cx-margin"'), cx.indexOf('class="cx-canvas'))).not.toContain('data-cxnode="c:');
     // a container node zooms, a leaf opens
     expect(cx).toContain('data-cxkids="1"');
     expect(cx).toContain('data-cxkids="0"');
@@ -3010,7 +3004,7 @@ describe("context view", () => {
     const page = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     page.goto("#/context/aaaabbbb");
     expect(page.errors).toEqual([]);
-    expect(page.els["context-view"].innerHTML).toContain("of context used");
+    expect(page.els["context-view"].innerHTML).toContain("full</div>");
   });
 });
 

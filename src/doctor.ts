@@ -17,7 +17,7 @@
 // never the diagnosed window.
 import { createHash } from "crypto";
 import { buildSession, mainThread, harnessNotes, harnessNoteKind, harnessPrompt, pairIndex, threadPrevId } from "./session";
-import { contextItems, contextTimeline, estTokens, ctxSnippet, ctxEffectiveBody } from "./context";
+import { toolIsDeferred, contextItems, contextTimeline, estTokens, ctxSnippet, ctxEffectiveBody } from "./context";
 import { modelWindow } from "./pricing";
 import { costEvents } from "./cost";
 
@@ -344,11 +344,7 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
       if (b && (b.type === "tool_use" || b.type === "server_tool_use") && b.name) calls[b.name] = (calls[b.name] || 0) + 1;
     }
   }
-  // A tool marked defer_loading (Claude Code's MCP tools, and the
-  // DeferredToolPlaceholder that keeps the mechanism on) is not in the
-  // prompt until the model searches for it — its schema is on the wire but
-  // not paid for on every request, so it is never "dead weight".
-  const toolRows = items.cats.tools.map((it: any) => ({ key: it.key, name: it.label, tokens: it.tokens, calls: calls[it.label] || 0, deferred: !!(it.b && it.b.defer_loading) || it.label === "DeferredToolPlaceholder" }));
+  const toolRows = items.cats.tools.map((it: any) => ({ key: it.key, name: it.label, tokens: it.tokens, calls: calls[it.label] || 0, deferred: toolIsDeferred(it.b) }));
   const byOrigin: Record<string, any> = {};
   for (const t of toolRows) {
     const okey = /^mcp__/.test(t.name) ? "mcp:" + t.name.slice(5).split("__")[0] : "builtin";

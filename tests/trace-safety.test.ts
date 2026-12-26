@@ -145,23 +145,6 @@ describe("rewriting a trace a run is appending to", () => {
     expect(ids(path())).toEqual(["a"]);
   });
 
-  test("the page's compact folds its own run's file, not another run's", async () => {
-    const thread = [1, 2, 3].map((n) => line(grown(n))).join("");
-    const mine = path(), theirs = join(dir, "trace-2.jsonl");
-    writeFileSync(mine, thread);
-    writeFileSync(theirs, thread);
-    const data = mkdtempSync(join(tmpdir(), "cctrace-safety-data-"));
-    const entry = { pid: 1, port: 1, project: "p", projectPath: "", mode: "mitm", client: "claude", startedAt: new Date().toISOString() };
-    const runs = [mine, theirs].map((logFile, i) => registerInstance(data, { ...entry, id: `r${i}`, logFile }));
-    const server = createServer({ port: 0, logDir: dir, logFile: mine, dataDir: data, noHistory: true, instanceId: "r0" });
-    try {
-      const res = await (await fetch(`http://127.0.0.1:${server.port}/api/compact`, { method: "POST", body: '{"apply":true}' })).json();
-      expect(res).toMatchObject({ ok: true, rewritten: 1, skipped: 0 });
-      expect(readFileSync(theirs, "utf8")).toBe(thread);
-      expect(ids(mine)).toEqual(["m1", "m2", "m3"]);
-    } finally { server.stop(); for (const r of runs) r.unregister(); rmSync(data, { recursive: true, force: true }); }
-  });
-
   test("purge and compact never plan a file a run is recording", () => {
     writeFileSync(path(), line(pair("a")) + line(pair("t", "https://x/telemetry")));
     const live = new Set([path()]);

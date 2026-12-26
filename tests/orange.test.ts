@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { contextComposition, contextItems, ctxParts, trajectoryRecords } from "../src/context";
+import { contextComposition, contextItems, ctxEnvelope, ctxParts, trajectoryRecords } from "../src/context";
 import { createShapeAcc } from "../src/run-shape";
 import { buildSession, loopTurns, mainThread, midRunWords } from "../src/session";
 import { renderTranscript } from "../src/transcript";
@@ -74,4 +74,9 @@ describe("what is not the human's", () => {
     }
     expect(ctxParts("user", "Fix the [SUGGESTION MODE: text").map((p) => p.cat)).toEqual(["user"]);
   });
+});
+
+test("a tool the model has to search for is not carried for nothing", () => {
+  const { tools } = ctxEnvelope({ tools: [{ name: "Bash" }, { name: "mcp__docs__get", defer_loading: true }] }, "anthropic");
+  expect(tools.map((t: any) => t.deferred)).toEqual([false, true]);
 });

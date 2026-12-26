@@ -194,7 +194,7 @@ applyMask(localStorage.getItem('cctrace-mask') === '1');
 // ---- Keyboard card ----
 const KEYS = [
   ['Anywhere', [['/', 'find or filter'], ['?', 'this card'], ['Esc', 'close the innermost thing']]],
-  ['Session', [['j k', 'next, previous step'], ['u p', 'next, previous ask'], ['g G', 'top, bottom'], ['s', 'system prompt and tools'],
+  ['Session', [['j k', 'next, previous step'], ['J K', 'next, previous ask'], ['g G', 'top, bottom'], ['s', 'system prompt and tools'],
     ['Enter', 'open the request behind this step'], ['[', 'show or hide the outline'], ['{ }', 'newer, older session'], ['f', 'focus on reading']]],
   ['Replay', [['Space', 'play or pause'], ['\u2190 \u2192', 'step through this thread'], ['Shift \u2190 \u2192', 'step every request'],
     ['[ ]', 'previous, next ask'], ['Home End', 'start, end of the tape']]],
@@ -214,20 +214,13 @@ function toggleKeys(on) {
 $id('keys-toggle').onclick = () => { closeMenus(); toggleKeys(true); };
 keysEl.onclick = () => toggleKeys(false);
 
-// ---- Trace actions: the CLI's surface, runnable from the page ----
-// Downloads stream from the server with the CLI's redaction rules.
-// Housekeeping runs here: category purge rides /api/purge (memory + file
-// rewrite + broadcast), compact is plan, confirm, apply against /api/compact.
-// merge and compress stay in the terminal: they sweep the whole log dir,
-// which is more than a page should reach for. A snapshot has no server, so
-// it gets none of this.
-const NOISE_CATS = ['telemetry', 'tokens', 'external'];
+// ---- Downloads ----
+// They stream from the server with the CLI's redaction rules. What rewrites
+// a trace (purge, compact, merge) is in the terminal, where the plan is
+// shown first. A snapshot has no server, so it gets none of this.
 function renderActMenu() {
   const box = $id('act-run');
   if (IS_SNAPSHOT) { box.innerHTML = ''; return; }
-  const counts = {};
-  for (const c of NOISE_CATS) counts[c] = 0;
-  for (const p of pairs) if (counts[p._cat] !== undefined) counts[p._cat]++;
   // One .jsonl (wire pairs, merge format) and one .md (readable transcript)
   // per session on the page, newest first.
   const dumpSids = [];
@@ -243,44 +236,7 @@ function renderActMenu() {
       item('a', 'href="/api/session.md?sid=' + encodeURIComponent(s) + '"', 'Transcript ' + sidOf(s), '.md') +
       item('a', 'href="/api/session.jsonl?sid=' + encodeURIComponent(s) + '"', 'Requests of ' + sidOf(s), '.jsonl')).join('') +
     (dumpSids.length > 4 ? '<div class="mi mi-text"><span class="mi-l">' + (dumpSids.length - 4) + ' older sessions</span><span class="mi-r mono">cctrace merge</span></div>' : '') +
-    item('a', 'href="/api/snapshot.html"', 'This page, offline', '.html') +
-    item('a', 'href="/api/spec.md"', 'Wire spec', '.md') +
-    item('a', 'href="/api/spec.json"', 'Wire spec', '.json') +
-    '<hr><h2>Rewrite this trace</h2>' +
-    NOISE_CATS.map(c => item('button', counts[c] ? 'data-purgecat="' + c + '"' : 'disabled', 'Purge ' + CAT_BY_ID[c].label.toLowerCase(), counts[c] ? counts[c] + ' requests' : 'none')).join('') +
-    item('button', 'data-compact="plan"', 'Compact bodies', 'plan first');
-  box.querySelectorAll('button[data-purgecat]').forEach(btn => {
-    btn.onclick = function() {
-      const cat = btn.dataset.purgecat;
-      const ids = pairs.filter(p => p._cat === cat).map(p => p.id).filter(Boolean);
-      if (!ids.length) return;
-      if (!confirm('Purge ' + ids.length + ' ' + cat + ' request' + (ids.length === 1 ? '' : 's') + ' from the trace?\n\nThis deletes them from the page AND rewrites the .jsonl trace file(s). There is no undo.')) return;
-      fetch('/api/purge', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
-        .then(r => r.json())
-        .then(() => renderActMenu())
-        .catch(() => { btn.querySelector('.mi-r').textContent = 'failed, see the server log'; });
-    };
-  });
-  const cbtn = box.querySelector('button[data-compact]');
-  if (cbtn) cbtn.onclick = function() {
-    const hint = cbtn.querySelector('.mi-r');
-    const post = (body) => fetch('/api/compact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(r => r.json());
-    const failed = () => { hint.textContent = 'failed, see the server log'; };
-    if (cbtn.dataset.compact === 'plan') {
-      hint.textContent = 'planning\u2026';
-      post('{}').then(plan => {
-        if (!plan.stubbed && !plan.collapsed) { hint.textContent = 'nothing to fold'; return; }
-        cbtn.dataset.compact = 'apply';
-        hint.textContent = 'click again: fold ' + (plan.stubbed + plan.collapsed) + ', save ' + fmtBytes(plan.savedBytes);
-      }).catch(failed);
-    } else {
-      hint.textContent = 'applying\u2026';
-      post('{"apply":true}').then(res => {
-        cbtn.dataset.compact = 'plan';
-        hint.textContent = 'saved ' + fmtBytes(res.savedBytes) + (res.skipped ? ', ' + res.skipped + ' skipped (changed mid-flight)' : '');
-      }).catch(failed);
-    }
-  };
+    item('a', 'href="/api/snapshot.html"', 'This page, offline', '.html');
 }
 
 // ---- Identity: what am I looking at ----
@@ -337,7 +293,6 @@ function renderStats() {
     bits.push(fmtCompact(totalIn) + ' in');
     bits.push(fmtCompact(outTok) + ' out');
   }
-  bits.push(pairs.length + ' request' + (pairs.length === 1 ? '' : 's'));
   const tip = ['This run'];
   tip.push('requests: ' + pairs.length + ', ' + calls + ' to a model' + (errs ? ', ' + errs + ' failed' : ''));
   if (calls) {

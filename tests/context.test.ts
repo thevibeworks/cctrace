@@ -661,7 +661,7 @@ describe("filterCatalog carries context windows", () => {
 
 describe("CTX_CATS", () => {
   test("six categories in stacking order", () => {
-    expect(CTX_CATS.map((c) => c.id)).toEqual(["system", "tools", "user", "inject", "assistant", "toolResult"]);
+    expect(CTX_CATS.map((c) => c.id)).toEqual(["system", "tools", "inject", "user", "assistant", "toolResult"]);
   });
 });
 

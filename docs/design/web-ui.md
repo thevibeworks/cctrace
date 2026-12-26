@@ -44,14 +44,14 @@ Left to right:
   runs, then "All runs".
 - **Tabs**: Session, Context, Requests, Runs. The identity has a fixed share
   of the width so the tabs do not move between views.
-- **Totals**: cost, tokens in, tokens out, requests; the breakdown, time span
-  and file size are the hover. Figures that do not fit drop whole.
+- **Totals**: cost, tokens in, tokens out, of the whole run; requests, the
+  breakdown, time span and file size are the hover. A thread says which part
+  of it is its own ("$1.20 of $1.74"). Figures that do not fit drop whole.
 - **Find** and **Replay**, in Session.
 - **The overflow menu**: theme, mask, focus, keyboard; on served pages the
-  downloads (`/api/session.md` and `.jsonl` per session, `/api/snapshot.html`,
-  `/api/spec.md`, `/api/spec.json`) and what rewrites the trace (purge a noise
-  category, compact bodies: plan first, second click applies); version and
-  update notice.
+  downloads (`/api/session.md` and `.jsonl` per session,
+  `/api/snapshot.html`); version and update notice. Nothing in it changes the
+  trace: purge, compact and merge are commands.
 
 Mask blurs `data-mask` values (`title`, `sid`, `usage`) for screen sharing;
 hover reveals one. `sid` is off by default. It is display only: capture-time

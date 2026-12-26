@@ -513,6 +513,7 @@ function notesLabel() {
   return convoNudges + ' harness note' + (convoNudges === 1 ? '' : 's') + (document.body.classList.contains('show-notes') ? ' shown, hide' : ' hidden, show');
 }
 
+function threadsCost() { let sum = 0; for (const p of pairs) if (p._cat === 'messages') { const c = stepCost(p); if (c) sum += c.total; } return sum; }
 // What this thread is, in one line: who answered, what it came to, what went
 // wrong. Each figure's breakdown is its hover.
 function threadFacts(t) {
@@ -523,7 +524,10 @@ function threadFacts(t) {
   const wf = threadWireFacts(t, t.model);
   out.push(fact(escapeHtml(shortModel(t.model || '?')) + (extra ? ' +' + extra : '') + effortHtml(wf.effs.join(' / ')),
     'model\n' + (modelTitle(t) || 'id: ' + (t.model || '?')) + (wf.effs.length ? '\neffort requested: ' + wf.effs.join(' / ') : '') + (wf.ctx1m ? '\ncontext: 1m (anthropic-beta context-1m)' : ''), 'fact-model'));
-  if (u.cost) out.push(fact(escapeHtml(fmtCost(u.cost)), 'cost\nEstimated at list price over this thread\u2019s requests'));
+  if (u.cost) {
+    const all = threadsCost();
+    out.push(fact(escapeHtml(fmtCost(u.cost)) + (all > u.cost * 1.005 ? ' of ' + escapeHtml(fmtCost(all)) : ''), 'cost\nEstimated at list price over this thread\u2019s requests' + (all > u.cost * 1.005 ? '\nThe rest is subagents, other threads and the client\u2019s background calls' : '')));
+  }
   out.push(fact(u.requests + ' request' + (u.requests === 1 ? '' : 's')));
   const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
   out.push(fact(fmtCompact(prompt) + ' in' + (u.cacheRead ? ', ' + Math.round(u.cacheRead / prompt * 100) + '% cached' : ''),
@@ -544,6 +548,7 @@ function threadFacts(t) {
 }
 
 function renderConvoPane(t) {
+  convoEl.classList.toggle('not-you', !!(t && t.agentOf));
   const sameThread = convoKey === t.key;
   const stick = sameThread && convoAtBottom();
   const prevTop = convoEl.scrollTop;

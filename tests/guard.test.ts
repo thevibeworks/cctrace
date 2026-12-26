@@ -64,7 +64,7 @@ describe("requests from another site", () => {
   });
 
   test("cannot act, with or without a preflight", async () => {
-    for (const path of ["/api/purge", "/api/compact", "/api/shutdown", "/api/instances/stop", "/api/store/archive", "/api/pair"]) {
+    for (const path of ["/api/purge", "/api/shutdown", "/api/instances/stop", "/api/store/archive", "/api/pair"]) {
       const r = await ask(path, { Host: here(), Origin: "http://any-website.example", "Content-Type": "text/plain" }, "POST");
       expect([path, r.status, r.body]).toEqual([path, 403, '{"error":"refused: the request comes from another site"}']);
       expect((await ask(path, { Host: here(), "Sec-Fetch-Site": "cross-site" }, "POST")).status).toBe(403);

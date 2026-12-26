@@ -29,16 +29,15 @@ import {
 
 /**
  * The six context categories, in stacking order (envelope first, then the
- * conversation surface). Colors are data colors (same rule as
- * src/categorize.ts CATEGORIES): fixed hex, readable on both themes, one
- * each of the six hues CDS ships for git status.
+ * conversation surface). The color says whose it is: three inks for what
+ * the client sets up, orange for the human, green for the work done.
  */
 export const CTX_CATS = [
   { id: "system", label: "system prompt", color: "var(--d-slate)" },
   { id: "tools", label: "tool schemas", color: "var(--d-steel)" },
-  { id: "user", label: "user messages", color: "var(--you)" },
-  { id: "inject", label: "injected context", color: "var(--d-plum)" },
-  { id: "assistant", label: "assistant replies", color: "var(--d-blue)" },
+  { id: "inject", label: "injected context", color: "var(--d-mist)" },
+  { id: "user", label: "prompts", color: "var(--you)" },
+  { id: "assistant", label: "replies", color: "var(--d-pine)" },
   { id: "toolResult", label: "tool results", color: "var(--d-teal)" },
 ] as const;
 
@@ -109,6 +108,16 @@ export function ctxParts(role: any, text: any): any[] {
   return [{ cat: ctxTextCat(s), text: s }];
 }
 
+/**
+ * A tool marked defer_loading (Claude Code's MCP tools, and the
+ * DeferredToolPlaceholder that keeps the mechanism on) is not in the prompt
+ * until the model searches for it: its schema is on the wire but not paid
+ * for on every request, so it is never dead weight.
+ */
+export function toolIsDeferred(def: any): boolean {
+  return !!def && (!!def.defer_loading || def.name === "DeferredToolPlaceholder");
+}
+
 /** Estimated tokens of one normalized content block. */
 export function ctxBlockTokens(b: any): number {
   if (!b) return 0;
@@ -141,7 +150,7 @@ export function ctxBlockTokens(b: any): number {
 /**
  * System prompt + tool schemas of a request body, per dialect — the request
  * ENVELOPE (everything that isn't the conversation surface). Returns
- * { systemChars, tools: [{name, tokens}] } — tool entries keep their own
+ * { systemChars, tools: [{name, tokens, deferred}] } — tool entries keep their own
  * estimate so "top tool schemas" can rank them.
  */
 export function ctxEnvelope(body: any, dialect: string): any {
@@ -160,7 +169,7 @@ export function ctxEnvelope(body: any, dialect: string): any {
   for (const t of tools) {
     let s = "";
     try { s = JSON.stringify(t) || ""; } catch { s = ""; }
-    toolList.push({ name: (t && (t.name || t.type)) || "?", tokens: estTokens(s.length) });
+    toolList.push({ name: (t && (t.name || t.type)) || "?", tokens: estTokens(s.length), deferred: toolIsDeferred(t) });
   }
   return { systemChars, tools: toolList };
 }

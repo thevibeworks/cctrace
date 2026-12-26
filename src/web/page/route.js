@@ -363,7 +363,7 @@ function rowCursor() {
 }
 
 function keySession(e) {
-  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', p: 'uprev', u: 'unext' };
+  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', K: 'uprev', J: 'unext', p: 'uprev', u: 'unext' };
   if (jumps[e.key]) { convoJump(jumps[e.key]); return; }
   if (e.key === 'f' || e.key === 'F') { setFocus(!document.body.classList.contains('present')); return; }
   if (e.key === '{' || e.key === '}') { switchSession(e.key === '}' ? 1 : -1); return; }

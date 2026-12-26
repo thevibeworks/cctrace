@@ -4,7 +4,7 @@
 
 .mono, pre, code, kbd, .addr, .oa, .w-meta, .receipt, .rq-n, .rq-addr, .rq-model, .rq-meta, .fact, .hdr-k, .hdr-v,
 .tool-name, .msg-box-n, .rp-lbl, .rp-tick, .rp-bk, #rp-time, .fold-stat, .kv > span, .tip-v {
-  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em;
 }
 .model-effort { color: var(--text-faint); }
 .empty { padding: 48px 24px; text-align: center; color: var(--text-muted); }

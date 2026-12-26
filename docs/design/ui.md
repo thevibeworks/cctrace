@@ -5,15 +5,13 @@ a reader at 01:00 asking why the last turn cost $2.40. Every rule here serves
 that reader. What each view does is `web-ui.md`; what we tried and rejected,
 and why, is `TASTE.md`.
 
-The material is the Claude Design System, measured off claude.ai on
-2026-09-02 and adopted whole. The token block at the top of
-`src/web/frame.css` names the CDS token behind every value. Provenance and
-the audit are in `docs/design/proposals/claude-cds/`. Judgement is spent on
-what CDS leaves undecided: row density, and the data colors a tracer needs.
+The material (color, type, the mark, the tape) is the house's, shared with
+ccx: `house.md` says what it means and `src/web/house.css` holds it. This
+page is what cctrace adds.
 
 ## The frame
 
-- One bar, 44px: the mark, `project / title` with the client's glyph and the
+- One bar, 46px: the mark, `project / title` with the client's glyph and the
   live state, the tabs as text, then totals, find, replay and one overflow
   menu. The trace page and the runs page wear the same bar with the tabs in
   the same place. There is no navigation rail.
@@ -56,43 +54,39 @@ what CDS leaves undecided: row density, and the data colors a tracer needs.
   numbers. A column that is empty for most rows is not a column.
 - An outline row says WHICH step: an address, words, and at the right edge a
   state only when there is one to report. No numbers; they are in the hover.
-- The human's ask is the only block with a ground (`--surface-2`). The
+- The human's ask is the heading of its turn: an orange key in the margin, a
+  hairline of ink above. A long ask is set as text, not as a heading. The
   agent's words sit on the page. Work is one line per step: what it did, then
   the numbers that are not zero. The final answer is never folded or boxed.
-- Harness text is faint. It never gets the ask's ground, and it never opens a
-  turn unless the model answered it.
+- Harness text is faint. It never gets an orange key, and it never opens a
+  turn unless the model answered it. That includes what a client posts in the
+  user's name: lists of tools and skills, compaction instructions, the query
+  of a web search.
 
 ## Color
 
-- Blue is interactive or selected. Clay is identity: the mark, and a screen's
-  one primary action. Green, amber and red are state, written as words. Violet
-  is another agent's work (subagents, skills, MCP). Aqua is memory. Nothing
-  else has color.
+- `house.md` decides: orange is the human, ink the machine, blue the reader,
+  red a failure. A caution (a cut context, a quota at 75%) is ink and words.
 - No colored left borders and no tinted bubbles. Red is a word.
-- Data hues (request categories, the six window categories, the tape's lanes)
-  are one hex per meaning in both themes. A magnitude split into parts (cost,
-  storage) is one ramp off the brand ink, so it can't be read as a second set
-  of categories.
-- Both themes come from one `light-dark()` line per token. Never inline a hex
-  in a rule; the exceptions are data hues in `src/categorize.ts` and
-  `src/context.ts`.
+- Who had the clock: the model is grey, its tools are ink, waiting is a rule.
+  A magnitude split into parts (cost, storage) is one ramp of ink, so it can't
+  be read as a second set of categories.
+- The six window categories use the `--d-*` inks, and "user messages" is
+  orange because it is the human's words and only those (`ctxTextCat`).
+- Both themes come from one `light-dark()` line per token. Never write a color
+  in a rule or a script; name a token.
 
 ## Type and geometry
 
-- Sans reads. Mono is what a machine wrote, and every column of numbers. No
-  webfonts: the page is one file.
-- Six sizes: 11, 12, 13, 14, 15, and 22 for the one display number a view may
-  have. Weights 400, 500, 600.
-- Radius 8 (blocks, menus), 5 (controls), 0 (rows). Rules are 1px at 10% ink,
-  20% under a table header. Shadows on menus only.
+- Seven sizes: 11, 13, 14, 15, 16, 17 for an ask, and 24 for the one display
+  number a view may have.
 - Request rows are 26px, run rows 30px, outline rows 24px, asks in the
   outline 30px. Under 760px everything tappable is at least 40px.
 
 ## Motion
 
-The live dot. Everything else is instant: jumps, folds, arrivals. While
-replaying, the playhead moves because time does. `prefers-reduced-motion`
-stops the dot.
+The cursor of a live run. Everything else is instant: jumps, folds, arrivals.
+While replaying, the playhead moves because time does.
 
 ## Live
 
@@ -124,6 +118,7 @@ faster way to something the pointer can also reach.
 Does it help someone read a trace faster? Can it be words on an existing line
 instead of a new element? Does it work in a snapshot with no server, in both
 themes, at 390px, from the keyboard? If any answer is no, redesign it first.
-The styles are three files under `src/web/`: `frame.css` (shared),
-`page.css`, `dashboard.css`. Change the rule; don't add a later one that
+The styles are four files under `src/web/`: `house.css` (shared with ccx,
+never edited here alone), `frame.css` (shared by the two pages), `page.css`,
+`dashboard.css`. Change the rule; don't add a later one that
 overrides it.

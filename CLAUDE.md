@@ -142,21 +142,21 @@ src/
 │                   #   are the official site assets (assets/agents/, provenance
 │                   #   in its README), embedded base64 so snapshots stay
 │                   #   self-contained and make no third-party requests
-├── chrome.ts       # The shared page frame: CHROME_CSS (the CDS token block +
-│                   #   the destination rail, collapsible to an icon strip on
-│                   #   desktop / a bottom bar under 760px), NAV_SCRIPT and
-│                   #   PREFS_SCRIPT (theme + collapse prefs), the .runid run
-│                   #   card (mark + project + client label / title or first
-│                   #   prompt / sid8 + time) and the live dot — the trace view
-│                   #   and the dashboard are the same material because they
-│                   #   share this one module
-├── ui.ts           # The whole web UI: a destination RAIL (mark, run card,
-│                   #   Requests / Sessions / Context / Runs, page chrome)
-│                   #   beside the work column. The material is the Claude
-│                   #   Design System, measured off claude.ai 2026-09-02 and
-│                   #   adopted whole (docs/design/ui.md; the token block
-│                   #   names the CDS token behind every value). Requests
-│                   #   list + detail panel + Sessions + Context. Context is a
+├── shape.ts        # How much an act touched the world (said/looked/ran/changed; shell
+│                   #   commands are read for it), the fold to 40 cells and the strip's
+│                   #   svg. The tape's height and the runs page's strip. ccx has the
+│                   #   same scale in Go (parser/shape.go): change both or neither
+├── run-shape.ts    # The acts of a run off its model calls, main conversation only
+├── shapes.ts       # Runs recorded before 0.57: one `cctrace __shapes` child per server,
+│                   #   lowest priority, a minute at a time, patches the registry entry
+├── guard.ts        # Who may talk to the UI server: Host, Origin, bind address
+├── chrome.ts       # The shared page frame: FRAME_CSS (the two faces as data URIs +
+│                   #   house.css + frame.css), the one bar (barHtml), PREFS_SCRIPT
+│                   #   (theme before first paint) and promptLine
+├── ui.ts           # The whole web UI: one bar with text tabs over Session /
+│                   #   Context / Requests. The material is the house's, shared
+│                   #   with ccx (docs/design/house.md, src/web/house.css);
+│                   #   what cctrace adds is docs/design/ui.md. Context is a
 │                   #   DevTools-shaped shell: an interactive overview
 │                   #   (two tracks, one brush) driving three decks —
 │                   #   window / stream / events — and ONE inspector: a

@@ -1,30 +1,18 @@
+/* The landing page. The material is house.css beside this file, a copy of
+   src/web/house.css that docs/demo/build.ts refreshes. */
+@font-face { font-family: "Atkinson Hyperlegible Next"; src: url(sans.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible Mono"; src: url(mono.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
 :root {
   color-scheme: dark;
-  --bg: #171715;
-  --surface: #1e1e1b;
-  --raised: #252521;
-  --ink: #eeece2;
-  --muted: #aaa99e;
-  --faint: #848478;
-  --line: #383831;
-  --accent: #8cb9e7;
-  --clay: #d28b6b;
-  --grid: rgba(238, 236, 226, 0.045);
-  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bg: var(--rack);
+  --surface: var(--sheet);
+  --muted: var(--ink-2);
+  --faint: var(--ink-3);
+  --accent: var(--here);
+  --grid: color-mix(in oklab, var(--ink) 5%, transparent);
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f3eb;
-  --surface: #eceae1;
-  --raised: #e4e2d8;
-  --ink: #262722;
-  --muted: #626459;
-  --faint: #6c6e61;
-  --line: #cecec0;
-  --accent: #235d93;
-  --clay: #9e5033;
-  --grid: rgba(38, 39, 34, 0.065);
 }
 * {
   box-sizing: border-box;
@@ -94,12 +82,12 @@ button:focus-visible,
   gap: 6px;
   letter-spacing: -1px;
 }
-.wordmark img {
-  margin-right: 5px;
+.wordmark .mark {
+  font-size: 24px;
 }
-.wordmark-cursor {
-  color: var(--clay);
-  margin-left: -5px;
+.wordmark .mark i {
+  width: 11px;
+  height: 24px;
 }
 .masthead nav {
   display: flex;
@@ -143,18 +131,18 @@ button:focus-visible,
 .signal-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--clay);
+  background: var(--you);
 }
 h1 {
   font-size: clamp(48px, 5.6vw, 78px);
   line-height: 1.03;
-  letter-spacing: -4.2px;
-  font-weight: 560;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  text-wrap: balance;
   margin: 0 0 24px;
 }
 h1 span {
-  color: var(--clay);
+  color: var(--ink-3);
 }
 .intro {
   font-size: 17px;
@@ -178,8 +166,8 @@ h1 span {
   border-radius: 3px;
 }
 .primary {
-  background: var(--clay);
-  color: var(--bg);
+  background: var(--ink);
+  color: var(--rack);
 }
 .primary:hover {
   color: var(--bg);
@@ -209,7 +197,7 @@ h1 span {
   color: var(--muted);
 }
 .scope-mark {
-  color: var(--clay);
+  color: var(--ink-3);
 }
 .scope-readout {
   display: flex;
@@ -289,7 +277,7 @@ h1 span {
 .scope-bar.cut::before {
   content: "↘";
   font: 15px var(--mono);
-  color: var(--clay);
+  color: var(--ink-3);
   position: absolute;
   top: 3px;
   left: 3px;
@@ -429,7 +417,7 @@ h2 {
   border: 1px solid var(--line);
   position: relative;
   overflow: hidden;
-  background: #1f1e1d;
+  background: var(--sheet);
 }
 .product-shot img {
   display: block;
@@ -574,7 +562,7 @@ h2 {
   color: var(--faint);
 }
 .terminal-prompt {
-  color: var(--clay);
+  color: var(--you-text);
 }
 .terminal > p {
   margin: 0;

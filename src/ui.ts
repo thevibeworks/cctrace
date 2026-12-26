@@ -298,6 +298,7 @@ function shellHtml(): string {
   <div id="views">
     <section id="session-view" aria-label="Session">
       <div id="replay-bar">
+        <div id="tape" class="tape"></div>
         <div id="rp-lanes" data-depth="map">
           <div id="rp-gut"></div>
           <div id="rp-scroll">

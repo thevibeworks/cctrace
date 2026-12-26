@@ -4,7 +4,7 @@
 
 cctrace has a look of its own, and shares it with ccx. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in docs/design/house.md.
 
-- The tape over a session is one strip of cells. A prompt is an orange cell. A step is as tall as it touched the world: talking is low, reading higher, running a command higher still, and changing files is the full height. Shell commands are read for that, so `ls` is low and `sed -i` is high.
+- The tape over a session is one strip of cells, the same as in ccx. The clock and the lanes of requests, tools and agents are one click away, and always there in Replay. A prompt is an orange cell. A step is as tall as it touched the world: talking is low, reading higher, running a command higher still, and changing files is the full height. Shell commands are read for that, so `ls` is low and `sed -i` is high.
 - The runs page shows the shape of every run, so you can recognise one before you read its title. New runs get theirs as they go. Older ones are filled in by a background process at low priority while the page is open.
 - The page has its own typeface, Atkinson Hyperlegible, built in. It adds about 67 KB to a page, and still nothing is loaded from another host.
 - A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.

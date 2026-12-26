@@ -84,13 +84,15 @@ toward the ask it was sent under.
 
 ## Session
 
-**The tape** (`#replay-bar`). At rest three lines: the clock, one block per
-ask (numbered where it fits), and one line where model, tools and waiting lie
-end to end. The chevron opens every lane (asks, model, tools, agents,
-harness) and is remembered in `cctrace-tape`; replay always shows them. The
-axis is the selected thread's own time, idle gaps over two minutes folded to a
-hatched break that says how long. Click goes there, wheel zooms, a marker
-follows the reading position. Engine and lane rules: `replay-stage.md`.
+**The tape** (`#replay-bar`). At rest it is the strip ccx draws over a
+session (`renderTape`, styled in `house.css`): an orange cell per ask, a cell
+per step, as wide as it took (2 seconds to 5 minutes) and as tall as it
+touched the world. A click goes to the step, the blue cursor is the reader.
+"clock" opens the ruler and the full lanes (asks, model, tools, agents,
+harness), which is remembered in `cctrace-tape`; replay always shows them. There
+the axis is the selected thread's own time, idle gaps over two minutes folded
+to a hatched break that says how long, and the wheel zooms. Engine and lane
+rules: `replay-stage.md`.
 
 **The outline** (`#threads`). One row grammar, `orow()`: address, words,
 state. Asks, their steps, the final answer, subagents under the step that

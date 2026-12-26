@@ -1893,9 +1893,18 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(page.body.classList.contains("replaying")).toBe(false);
     const body = page.els["rp-lanes-body"].innerHTML as string;
     for (const l of ["turns", "model", "tools", "agents", "harness"]) expect(body).toContain('data-lane="' + l + '"');
-    // at rest it is three lines, and the clock cell's chevron opens the rest
+    // At rest it is ccx's tape: a cell per step under the outline's
+    // addresses, orange for a prompt, and the clock one click away.
+    const tape = page.els["tape"].innerHTML as string;
+    const steps = [...tape.matchAll(/data-tip="(\d+\.\d+)/g)].map((m) => m[1]!);
+    expect(steps.length).toBeGreaterThan(2);
+    expect(new Set(steps).size).toBe(steps.length);
+    const outline = page.els["threads"].innerHTML as string;
+    for (const at of steps) expect(outline).toContain(">" + at + "<");
+    expect(tape).toContain('<i class="u"');
+    expect(tape).toContain('class="tape-more"');
     expect(page.els["replay-bar"].classList.contains("rp-full")).toBe(false);
-    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps" aria-expanded="false" aria-label="Open the tape"');
+    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps" aria-expanded="false" aria-label="Fold the clock"');
     expect(page.els["replay-bar"].classList.contains("rp-empty")).toBe(false);
     expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
@@ -1932,7 +1941,7 @@ describe("the trajectory strip (#rp-lanes)", () => {
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
     expect(bar.classList.contains("rp-full")).toBe(true);
     // the chevron redrew with its state
-    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="true" aria-label="Fold the tape"');
+    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="true" aria-label="Fold the clock"');
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
     expect(bar.classList.contains("rp-full")).toBe(false);
     expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="false"');

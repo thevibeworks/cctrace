@@ -403,6 +403,7 @@ function syncOutlineCur() {
     row.classList.remove('cur');
   }
   if (cur) cur.classList.add('cur');
+  tapeSync(vi);
 }
 let rpReadQueued = false;
 function rpSyncRead() {

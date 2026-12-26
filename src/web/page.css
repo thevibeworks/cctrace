@@ -53,11 +53,18 @@ body:not(.booted) #views { display: none; }
 /* ==== Session ==== */
 
 /* ---- the tape: the run against time ----
-   At rest it is the tape ccx draws: a prompt is an orange cell, and work is
-   as tall as it touched the world, the model's own words lowest. The clock
-   runs above it. The chevron and replay open every lane. */
-#replay-bar { flex: none; padding: 2px var(--pad) 4px; background: var(--rack); border-bottom: 1px solid var(--border-strong); }
+   At rest it is the tape ccx draws (house.css). "clock" and replay put the
+   ruler and the lanes in its place. */
+#replay-bar { flex: none; padding: 0 var(--pad) 4px; background: var(--rack); border-bottom: 1px solid var(--border-strong); }
 #replay-bar.rp-empty { display: none; }
+#replay-bar:not(.rp-full) #rp-lanes { display: none; }
+.replaying #replay-bar #rp-lanes { display: flex; }
+:is(.rp-full, .replaying #replay-bar) > .tape { display: none; }
+:is(.rp-full, .replaying #replay-bar) { padding-top: 6px; padding-bottom: 6px; }
+#replay-bar > .tape { padding: 2px 52px 0 0; border: 0; overflow: visible; height: 46px; }
+.tape-more { position: absolute; right: 0; bottom: 5px; font-size: var(--text-xs); color: var(--text-faint); }
+.tape-more:hover { color: var(--text); }
+body:not(.replaying) #replay-bar.no-tape:not(.rp-full) { display: none; }
 #rp-lanes { --rp-lh: 13px; display: flex; gap: 8px; }
 #rp-gut { flex: 0 0 52px; }
 .rp-glbl { display: block; height: var(--rp-lh); line-height: var(--rp-lh); font-size: var(--text-xs); color: var(--text-faint); white-space: nowrap; overflow: hidden; }
@@ -77,26 +84,22 @@ body:not(.booted) #views { display: none; }
 #rp-rules, #rp-breaks { position: absolute; inset: var(--rp-lh) 0 0; pointer-events: none; }
 .rp-rule { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }
 .rp-break { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--border-strong) 0 1px, var(--rack) 1px 5px); }
-#rp-lanes-body { display: grid; grid-template: 16px 24px / 100%; }
-.rp-lane { position: relative; overflow: hidden; grid-area: 2 / 1; }
-.rp-lane[data-lane="model"] { border-bottom: 1px solid var(--border-strong); }
-.rp-lane[data-lane="turns"] { grid-area: 1 / 1; }
-.rp-lane .other { display: none; }
-.rp-gl-full { display: none; }
-.rp-gl-act { height: 24px; line-height: 26px; }
+.rp-lane { position: relative; overflow: hidden; height: var(--rp-lh); border-top: 1px solid var(--border); }
+.rp-lane[data-lane="turns"] { height: 16px; }
+.rp-lane .other { opacity: 0.3; }
 #rp-gut .rp-glbl:nth-child(2) { height: 16px; line-height: 16px; }
 .rp-span { position: absolute; top: 1px; bottom: 1px; min-width: 2px; border-radius: 1px; overflow: hidden; padding: 0 3px; font-size: 10px; line-height: calc(var(--rp-lh) - 3px); color: var(--lane-ink); white-space: nowrap; }
-.rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { top: auto; bottom: 0; border-radius: 0; padding: 0; }
-.rp-span.model { height: var(--h1); background: var(--w1); }
-.rp-span.tools { height: var(--h3); background: var(--w3); }
-.rp-span.tools.look { height: var(--h2); background: var(--w2); }
-.rp-span.tools.edit { height: var(--h, 78%); background: var(--w4); }
-.rp-span.waiting { height: 1px !important; background: none; }
-.rp-lane[data-lane="agents"] .rp-span { height: var(--h3); background: none; box-shadow: inset 0 0 0 1.5px var(--w3); }
-.rp-span.model.open { height: var(--h3); background: none; border: 1px dashed var(--ink-3); }
+.rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { border-radius: 0; }
+.rp-span.model { background: var(--w1); }
+.rp-span.tools { background: var(--w3); }
+.rp-span.tools.look { background: var(--w2); }
+.rp-span.tools.edit { background: var(--w4); }
+.rp-span.waiting { background: none; border-bottom: 1px solid var(--border-strong); color: var(--text-faint); }
+.rp-lane[data-lane="agents"] .rp-span { background: none; box-shadow: inset 0 0 0 1.5px var(--w3); color: var(--ink); }
+.rp-span.model.open { background: none; border: 1px dashed var(--ink-3); }
 .rp-span.err { background: var(--red); }
-.rp-you { position: absolute; top: 0; bottom: 0; width: 4px; background: var(--you); }
-.rp-span.rp-turn { padding: 0; background: none; color: var(--text-muted); font-size: var(--text-xs); line-height: 14px; }
+.rp-span.rp-turn { padding: 0 3px 0 6px; border-left: 3px solid var(--you); background: none; color: var(--text-muted); font-size: var(--text-xs); line-height: 14px; }
+.rp-span.rp-turn.inj { border-left-color: var(--ink-3); }
 .rp-span.rp-turn:hover { color: var(--text); }
 .rp-span.rp-turn.cur { color: var(--text); font-weight: 700; }
 .rp-lbl, .rp-mk { display: none; }
@@ -107,22 +110,8 @@ body:not(.booted) #views { display: none; }
 #rp-read { position: absolute; top: var(--rp-lh); bottom: 0; width: 2px; margin-left: -1px; display: none; background: var(--here); pointer-events: none; }
 #rp-veil, #rp-handle, #rp-slice, .rp-transport { display: none; }
 
-/* Open: every lane on its own line. */
-:is(.rp-full, .replaying #replay-bar) { padding-top: 6px; padding-bottom: 6px; }
-:is(.rp-full, .replaying) #rp-lanes-body { display: block; }
-:is(.rp-full, .replaying) .rp-lane { height: var(--rp-lh); border: 0; border-top: 1px solid var(--border); }
-:is(.rp-full, .replaying) .rp-lane:is([data-lane="model"], [data-lane="tools"], [data-lane="agents"]) .rp-span { top: 1px; bottom: 1px; height: auto !important; padding: 0 3px; }
-:is(.rp-full, .replaying) .rp-lane[data-lane="agents"] .rp-span { color: var(--ink); }
-:is(.rp-full, .replaying) .rp-span.waiting { border-bottom: 1px solid var(--border-strong); color: var(--text-faint); }
-:is(.rp-full, .replaying) .rp-lane[data-lane="you"] { display: none; }
-:is(.rp-full, .replaying) .rp-span.rp-turn { padding-left: 6px; border-left: 3px solid var(--you); }
-:is(.rp-full, .replaying) .rp-span.rp-turn.inj { border-left-color: var(--ink-3); }
-:is(.rp-full, .replaying) .rp-lane[data-lane="turns"] { height: 16px; }
-:is(.rp-full, .replaying) .rp-lane .other { display: block; opacity: 0.3; }
-:is(.rp-full, .replaying) .rp-gl-full { display: block; }
-:is(.rp-full, .replaying) .rp-gl-act { display: none; }
-:is(.rp-full, .replaying) [data-depth="read"] .w24 .rp-lbl.i, :is(.rp-full, .replaying) [data-depth="full"] .w24 .rp-lbl.n { display: inline; }
-:is(.rp-full, .replaying) [data-depth="full"] .w24 .rp-lbl.i { display: none; }
+[data-depth="read"] .w24 .rp-lbl.i, [data-depth="full"] .w24 .rp-lbl.n { display: inline; }
+[data-depth="full"] .w24 .rp-lbl.i { display: none; }
 .replaying #rp-veil { display: block; position: absolute; inset: 0 0 0 auto; background: color-mix(in srgb, var(--rack) 66%, transparent); pointer-events: none; }
 .replaying #rp-handle { display: block; position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
 .replaying #rp-read { display: none !important; }

@@ -23,6 +23,7 @@ const rpExit = $id('rp-exit');
 const rpLanes = $id('rp-lanes');
 const rpBar = $id('replay-bar');
 const rpGut = $id('rp-gut');
+const rpTape = $id('tape');
 const rpScroll = $id('rp-scroll');
 const rpTrack = $id('rp-lanes-track');
 const rpBody = $id('rp-lanes-body');

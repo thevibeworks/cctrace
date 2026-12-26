@@ -10,6 +10,8 @@ cctrace has a look of its own, and shares it with ccx. One rule carries it: oran
 - A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.
 - Fixed: text that Claude Code writes in your name was counted and shown as yours: the lists of deferred tools, skills and agent types, the instructions for a compaction, notices from other sessions. `doctor` counts them as injections and `export` does not quote them as a prompt, so "user messages" is a smaller number than before.
 - Fixed: the model call inside the WebSearch tool was shown as a conversation of its own. It is a background call now.
+- Fixed: Codex calls with more than 272,000 input tokens were priced at the short rate; OpenAI charges twice the input and 1.5 times the output price for them.
+- Fixed: without a price list (offline on the first run) Opus 5.6 was priced as Opus 5, and the cache reads of Sonnet 5.6 as those of Sonnet 5.
 - Fixed: the mark for a pause on the time axis was an empty box in most fonts.
 
 ## 0.56.2

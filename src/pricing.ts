@@ -73,8 +73,8 @@ export function modelPricing(model: unknown, catalog?: any): any {
   let io: number[] | null = null;
   // Cache reads are 0.1x input everywhere except Fable 5.1 / Mythos 5.1
   // (0.025x — $0.25 on $10 input; Fable 5 / Mythos 5 stay at $1), Fable 5.2
-  // / Mythos 5.2 (0.025x — $0.20 on $8), Opus 5.5 (0.05x — $0.20 on $4) and
-  // Sonnet 5.5 (0.05x — $0.10 on $2).
+  // / Mythos 5.2 (0.025x — $0.20 on $8), Opus 5.5 / 5.6 (0.05x — $0.20 on $4)
+  // and Sonnet 5.5 / 5.6 (0.05x — $0.10 on $2).
   let readX = 0.1;
   if (/(fable|mythos)-5-2(?!\d)/.test(m)) { io = [8, 40]; readX = 0.025; } // 5.2: cheaper than 5.1, not a family-wide cut
   else if (/fable|mythos/.test(m)) {
@@ -82,9 +82,9 @@ export function modelPricing(model: unknown, catalog?: any): any {
     if (/(fable|mythos)-5-1(?!\d)/.test(m)) readX = 0.025;
   }
   else if (/^opus-(3|4|4-0|4-1)$/.test(m)) io = [15, 75]; // opus 3 / 4.0 / 4.1
-  else if (/^opus-5-5(?!\d)/.test(m)) { io = [4, 20]; readX = 0.05; } // opus 5.5: cheaper than 5, not a family-wide cut
+  else if (/^opus-5-[56](?!\d)/.test(m)) { io = [4, 20]; readX = 0.05; } // opus 5.5, 5.6: cheaper than 5, not a family-wide cut
   else if (/opus/.test(m)) io = [5, 25]; // opus 4.5 through 5
-  else if (/^sonnet-5-5(?!\d)/.test(m)) { io = [2, 10]; readX = 0.05; } // sonnet 5.5: same sticker as 5, half the cache read
+  else if (/^sonnet-5-[56](?!\d)/.test(m)) { io = [2, 10]; readX = 0.05; } // sonnet 5.5, 5.6: same sticker as 5, half the cache read
   else if (/^sonnet-5(?!\d)/.test(m)) io = [2, 10]; // sonnet 5: the launch price is the standard price
   else if (/sonnet/.test(m)) io = [3, 15];
   else if (/^haiku-5-5(?!\d)/.test(m)) io = [0.1, 0.5]; // haiku 5.5; its >100K tier lives in pairRates
@@ -119,6 +119,9 @@ export function modelPricing(model: unknown, catalog?: any): any {
  *     read $0.05, write $0.625 (5m) / $1 (1h). This is the table's own entry,
  *     applied whether or not the catalog priced the model: models.dev has
  *     no tier field, so a catalog rate would under-price these calls 5x.
+ *   - OpenAI's long rates: over 272K input tokens, cached ones included, the
+ *     whole request costs 2x on input and 1.5x on output (gpt-5.4 and later,
+ *     not mini or nano). Same reason: the catalog has no field for it.
  * `mods` names the modifiers applied, for the cost tooltip. Null when the
  * model has no price.
  */
@@ -131,6 +134,10 @@ export function pairRates(m: any): any {
   if (/haiku-5-5(?!\d)/.test(String(m.model).toLowerCase()) && prompt > 100000) {
     p = { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.625, cacheWrite1h: 1 };
     mods.push("prompt over 100K");
+  }
+  if (/^gpt-(5\.[4-9]|[6-9])(?!.*(mini|nano))/.test(String(m.model).toLowerCase()) && prompt > 272000) {
+    p = { input: p.input * 2, output: p.output * 1.5, cacheRead: p.cacheRead * 2, cacheWrite5m: p.cacheWrite5m * 2, cacheWrite1h: p.cacheWrite1h * 2 };
+    mods.push("prompt over 272K");
   }
   if (m && m.fast) { f *= 2; mods.push("fast mode"); }
   if (m && m.geoUs) { f *= 1.1; mods.push("us inference"); }

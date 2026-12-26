@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.56.1
+
+Side effects of 0.56.0 on what was there before it, found by running 0.55.1 and 0.56.0 on the same traffic and the same traces.
+
+- Fixed: the speed of calls with hidden thinking read far too low, on old traces most of all (49 tokens per second for calls of a model that does 155). It is the 0.55 figure again, and is left out only for a reply that arrived within 250 ms of its first token.
+- Fixed: "first token" meant something else in traces recorded by 0.56.0, the first visible output instead of the first delta, so it could not be compared with older traces. It means the first delta again. The Timing section has the first output, under its own name. Traces recorded with 0.56.0 keep the later figure.
+- Fixed: a call whose first output was one event of more than 64 KB had no first token.
+- Everything else compared the same: 25 kinds of traffic through both capture modes, 34 traces through every command that reads or rewrites them, 352 screens of the page.
+
 ## 0.56.0
 
 - cctrace starts in 27 ms instead of 1,365 ms and peaks at 37 MB instead of 1,023 MB (medians of 6 starts, Linux arm64). It read the whole Claude binary as text to see whether it was a shell wrapper; it reads 12 bytes now.

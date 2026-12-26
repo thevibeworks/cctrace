@@ -124,8 +124,13 @@ function messagesChips(pair) {
         : 'time from request start to the first response body byte (no token event seen)') +
       (lat.pct != null ? ' \u2014 ' + lat.pct + '% of ' + fmtMs(lat.totalMs) + ' wall-clock' : ''));
   }
-  const rate = streamRate(pair, m);
-  if (rate != null) row2 += kv('speed', (rate >= 10 ? Math.round(rate) : rate.toFixed(1)) + ' tok/s', '', 'output tokens / time from first output to the end of the stream. Thinking that was not shown is left out: it was over before the first output');
+  if (m.output > 0 && pair.duration > 400) {
+    const streamed = lat && lat.isToken && pair.duration > lat.ttftMs;
+    const tps = streamed ? streamRate(pair, m) : m.output / (pair.duration / 1000);
+    if (tps != null) row2 += kv('speed', (tps >= 10 ? Math.round(tps) : tps.toFixed(1)) + ' tok/s', '', streamed
+      ? 'output tokens / streaming time after the first token (' + fmtMs(pair.duration - lat.ttftMs) + ')'
+      : 'output tokens / wall-clock duration (includes time-to-first-token)');
+  }
   const cost = pairCost(m);
   if (cost && cost.total > 0) row2 += kv('cost', fmtCost(cost.total), '', costTitle(cost));
   return '<div class="kvs">' + row1 + row2 + '</div>';

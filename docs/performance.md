@@ -11,7 +11,8 @@ Open a model call (click its number in Session, or its row in Requests). Its
 - **before fetch**: reading the client's request and decoding the trace's copy
 - **to headers**: the network, the proxy and the provider, up to the response headers
 - **to first output**: up to the first text, shown thinking or tool input.
-  Thinking the provider does not show happens in here
+  Thinking the provider does not show happens in here, so this can be later than
+  the "first token" among the facts, which is the first delta of any kind
 - **streaming**: from there to the end
 
 and **in cctrace**: the time before fetch, plus what every chunk spent between
@@ -33,20 +34,28 @@ cctrace perf --chunks > c.csv     # one row per chunk, numbers only
 ```
 
 The table is per model. Failed, cut short and cancelled calls are counted and
-left out. Calls recorded before 0.56 have first output, duration, speed and
-sizes, and no chunk figures.
+left out. Calls recorded before 0.56 have no chunk figures, and their "first
+output" is the first token.
 
 The last line, `cctrace itself`, is what the capture process used over the run:
 CPU, peak memory, bytes written. It shows for a finished run whose trace is
 complete, not for a session across runs or for a copied file.
 
-**Tokens per second** is output tokens over the time from first output to the
-end. Two things would make it lie, so they are left out: thinking that was
-billed but never shown (it was over before the first output), and replies that arrived within 250ms of their first output (a buffer
-being emptied, not a speed). A provider that holds a longer reply back and then
-sends it at once still shows as a high p99, so read the median. Codex calls that
-show a summary of their reasoning have no speed: nothing on the wire says when
-the reasoning ended.
+**Tokens per second** is output tokens over the time from the first token to the
+end, for traces of any age. The first token is the first delta of any kind, an
+empty one included, so the clock mostly runs while the model thinks and thinking
+is in the count. Checked against calls of the same models that did no thinking:
+
+| Model | No thinking | Hidden thinking, counted | Hidden thinking, left out |
+| --- | ---: | ---: | ---: |
+| opus-5-6 | 155 | 114 | 49 |
+| opus-5-5 | 150 | 125 | 53 |
+| sonnet-5-6 | 146 | 177 | 18 |
+| gpt-6.3-astra | 71 | 78 | 68 |
+
+A reply that arrived within 250ms of its first token has no speed: that is a
+buffer being emptied. A provider that holds a longer reply back and then sends it
+at once still shows as a high p99, so read the median.
 
 To compare two runs, keep the input size, cache state, effort, output length and
 route the same, and look at the number of calls before the percentiles.

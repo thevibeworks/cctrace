@@ -90,7 +90,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   // boundaries still matches; after that the scan is a no-op.
   let firstByteAt: number | undefined;
   let firstTokenAt: number | undefined;
-  const scanDecoder = !meter && new TextDecoder(); // non-fatal: binary yields no marker
+  const scanDecoder = new TextDecoder(); // non-fatal: binary yields no marker
   let scanCarry = "";
   const sawChunk = (chunk: Uint8Array) => {
     bytes += chunk.length;
@@ -98,8 +98,13 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
       overCap = true;
       chunks.length = 0;
     } else if (!overCap) chunks.push(chunk);
-    if (!scanDecoder) return;
-    if (firstByteAt === undefined) firstByteAt = Date.now();
+    const at = Date.now();
+    if (firstByteAt === undefined) firstByteAt = at;
+    return at;
+  };
+  // Looks at a chunk that arrived at `at`. On a metered call it runs after the
+  // chunk was handed on: finding the marker must not hold the client up.
+  const markToken = (chunk: Uint8Array, at: number) => {
     if (firstTokenAt !== undefined) return;
     const text = scanCarry + scanDecoder.decode(chunk, { stream: true });
     if (isTokenChunk(text)) firstTokenAt = Date.now();
@@ -137,7 +142,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
-            sawChunk(value);
+            markToken(value, sawChunk(value));
             if (meter) meter.drained++;
           }
         }
@@ -159,17 +164,20 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
           return;
         }
         const arrival = meter ? Bun.nanoseconds() : 0;
-        sawChunk(r.value);
+        const at = sawChunk(r.value);
+        if (!meter) markToken(r.value, at);
         try {
           controller.enqueue(r.value);
         } catch {
-          if (meter) { meter.cancelled = true; meter.drained++; }
+          if (meter) { meter.cancelled = true; meter.drained++; markToken(r.value, at); }
           drainRest();
           return;
         }
         if (meter) {
           meter.sent(pull, arrival, Bun.nanoseconds(), r.value.byteLength);
-          if (scan && meter.firstTokenUs === undefined) meter.scanned(Bun.nanoseconds(), scan(r.value));
+          const scanAt = Bun.nanoseconds();
+          markToken(r.value, at);
+          if (scan && meter.firstTokenUs === undefined) meter.scanned(scanAt, scan(r.value));
         }
       } catch (err) {
         finish(false);
@@ -185,15 +193,14 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   return { stream, captured };
 }
 
-/** Preserve the existing integer millisecond fields for old readers. */
+/** firstByteMs and firstTokenMs mean what they always have, so a run compares
+ * with one recorded before 0.56: firstTokenMs is the first delta of any kind,
+ * an empty "still thinking" one too. perf.firstTokenUs is the first output. */
 export function bodyTimings(start: number, meter?: StreamMeter, firstByteAt?: number, firstTokenAt?: number) {
-  const perf = meter?.finish();
   return {
-    ...(perf ? { perf } : {}),
-    ...(perf?.firstByteUs != null ? { firstByteMs: Math.round(perf.firstByteUs / 1000) }
-      : firstByteAt != null ? { firstByteMs: firstByteAt - start } : {}),
-    ...(perf?.firstTokenUs != null ? { firstTokenMs: Math.round(perf.firstTokenUs / 1000) }
-      : firstTokenAt != null ? { firstTokenMs: firstTokenAt - start } : {}),
+    ...(meter ? { perf: meter.finish() } : {}),
+    ...(firstByteAt != null ? { firstByteMs: firstByteAt - start } : {}),
+    ...(firstTokenAt != null ? { firstTokenMs: firstTokenAt - start } : {}),
   };
 }
 

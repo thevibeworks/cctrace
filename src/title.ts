@@ -97,7 +97,7 @@ export function sessionSpine(pairs: TracePair[], wire?: any): { sid: string; loo
       // A loop headed by an automated notification or a continuation
       // summary has no human words — its final answer still counts.
       const headHuman = loop.head != null && !loop.headInjected && !continuationSummaryTurn(vis[loop.head].blocks);
-      const user = headHuman ? turnSnippet(vis[loop.head].blocks) : "";
+      const user = [headHuman ? turnSnippet(vis[loop.head].blocks) : "", ...Object.values(loop.said)].filter(Boolean).join("\n\n");
       const final = loop.final != null ? turnSnippet(vis[loop.final].blocks) : "";
       if (!user && !final) continue;
       loops.push({ user, final });

@@ -200,7 +200,7 @@ function turnRows(t) {
     text: escapeHtml(shortModel(e.model) || '?') + effortHtml(threadWireFacts({ turns: vis.slice(e.from, e.to + 1) }, e.model).effs.join(' / ')),
     state: '<span class="os">model</span>',
     tip: 'Model changed to ' + (e.model || 'unknown') + '\nA /model switch: same conversation, a different model from here.' });
-  const spoken = (v) => vis[v] && (vis[v].role === 'user' || vis[v].role === 'assistant');
+  const spoken = (v) => vis[v] && (vis[v].role === 'user' || vis[v].role === 'assistant' || (a.at[v] || {}).said);
   const marksAt = (vi) => (compAt[vi] || []).map(compRow).join('') + (supAt[vi] || []).map(supRow).join('') + (errAt[vi] ? errRow(errAt[vi]) : '');
   let html = '';
   for (let vi = 0; vi < vis.length; vi++) {
@@ -243,6 +243,11 @@ function turnRows(t) {
         cls: (place.kind === 'final' ? 'orow-final' : 'orow-step') + (isHead ? ' orow-ask' : '') + (turn.pairId && turn.pairId === stepId ? ' picked' : ''),
         pair: turn.pairId, text: stepLabel(turn) || 'Thinking', state: state + foldCtl, tip }));
       if (!folded) html += agentRows(turn, vi);
+      continue;
+    }
+    if (place.said) {
+      html += orow(Object.assign(base, { cls: 'orow-said', text: escapeHtml(promptLine(place.said).slice(0, 160)), state: '<span class="os">you</span>',
+        tip: clip(place.said, 600) + '\n---\nyou stepped in while turn ' + addrStr(place.ord) + ' ran' }));
       continue;
     }
     // A user-role message. The harness writes some of these itself. The ones

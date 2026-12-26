@@ -1,7 +1,7 @@
 import type { TracePair } from "./types";
 import { ctxTextCat } from "./context";
 import { openaiTools } from "./dialects/openai";
-import { responseBlocks, threadPrevId, turnSnippet } from "./session";
+import { midRunSaid, responseBlocks, threadPrevId, turnSnippet } from "./session";
 import { toolWeight, type Weight } from "./shape";
 
 // The acts of a run, one model call at a time, for the strip the runs page
@@ -42,9 +42,16 @@ function humanAsk(body: any): string {
   const list = Array.isArray(body.messages) ? body.messages : Array.isArray(body.input) ? body.input : [];
   for (let i = list.length - 1; i >= 0; i--) {
     const m = list[i];
-    if (!m || m.role === "system" || m.role === "developer") continue;
+    if (!m) continue;
+    if (m.role === "system" || m.role === "developer") {
+      const said = midRunSaid(typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content);
+      if (said) return said;
+      continue;
+    }
     if (m.role !== "user" || m.type === "function_call_output") return "";
     const blocks = typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? m.content : [];
+    const typed = midRunSaid(blocks);
+    if (typed) return typed;
     if (blocks.some((b: any) => b?.type === "tool_result")) return "";
     const own = blocks.filter((b: any) => typeof b?.text === "string" && ctxTextCat(b.text) === "user").map((b: any) => ({ type: "text", text: b.text }));
     const said = own.length ? turnSnippet(own) : "";

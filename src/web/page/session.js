@@ -34,22 +34,25 @@ function threadAddr(t) {
   const vis = (t.turns || []).filter(x => !x.toolResultsOnly);
   const ts = turnTimes(vis);
   const results = buildToolResultIndex(t.turns || []);
-  const byPair = {}, at = [], loops = [], ids = {};
+  const byPair = {}, at = [], loops = [], ids = {}, saidBy = {};
   const raw = loopTurns(vis);
   for (let li = 0; li < raw.length; li++) {
     const L = raw[li];
     const first = L.head != null ? L.head : L.members[0];
     let cost = 0, calls = 0, errors = 0, t0 = 0, t1 = 0;
     if (L.head != null) at[L.head] = { ord: li, step: 0, kind: 'ask', injected: L.headInjected || '' };
+    let said = '';
     for (const v of L.members) {
       const turn = vis[v];
+      if (L.said[v]) said = L.said[v];
       const step = (L.steps && L.steps[v]) || 0;
-      at[v] = { ord: li, step, kind: v === L.final ? 'final' : 'mid', injected: L.injected[v] || '' };
+      at[v] = { ord: li, step, kind: v === L.final ? 'final' : 'mid', injected: L.injected[v] || '', said: L.said[v] || '' };
       if (!turn || turn.role !== 'assistant') continue;
       for (const b of turn.blocks || []) if (b && b.type === 'tool_use') { calls++; if (b.id) ids[b.id] = 1; if (b.id && results[b.id] && results[b.id].is_error) errors++; }
       const p = turn.pairId ? pairOf(turn.pairId) : null;
       if (!p) continue;
       byPair[turn.pairId] = { ord: li, step, vi: v };
+      if (said) { saidBy[turn.pairId] = said; said = ''; } // the request that took the words along
       const sc = stepCost(p);
       if (sc) cost += sc.total;
       if (!t0) t0 = pairStartMs(p);
@@ -77,7 +80,7 @@ function threadAddr(t) {
     L.t0 = Math.min(L.t0 || Infinity, pairStartMs(p));
     L.t1 = Math.max(L.t1, pairEndMs(p));
   }
-  const out = { key, vis, ts, at, byPair, loops, results, calls: ids };
+  const out = { key, vis, ts, at, byPair, saidBy, loops, results, calls: ids };
   addrCache.delete(t.key);
   addrCache.set(t.key, out);
   while (addrCache.size > ADDR_KEEP) addrCache.delete(addrCache.keys().next().value);

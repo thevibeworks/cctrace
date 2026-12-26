@@ -287,6 +287,17 @@ export function sessionLanes(threads: any[], pairOf: any): any {
           label: label(turnSnippet((vis[L.head] || {}).blocks || [])), pairId: headPair.id,
         });
       }
+      // What the human typed while the loop ran reached the wire with the
+      // next request.
+      let said = "";
+      for (const v of L.members) {
+        if (L.said[v]) { said = L.said[v]; continue; }
+        const turn = vis[v];
+        const p = said && turn && turn.role === "assistant" && turn.pairId ? pairOf(turn.pairId) : null;
+        if (!p || t.agentOf) continue;
+        out.human.push({ t: pairStartMs(p), threadKey: t.key, ord: li, label: label(said), pairId: p.id, midRun: true });
+        said = "";
+      }
       // The TURN: the working loop as one block, from the instant the
       // prompt hit the wire (its first request's start) to its last
       // reply's end — the strip's clickable unit. A harness-started loop

@@ -256,9 +256,23 @@ function renderAsk(t, turn, vi, place, ts, opts) {
     noteLine(notes) + '</div></div>';
 }
 
+// Typed while the agent worked. It belongs to the ask that was running, so
+// it has the ask's color and no number.
+function renderSaid(turn, vi, place, ts, opts) {
+  const notes = [], rest = [];
+  for (const b of turn.blocks || []) {
+    if (b && b.type === 'text') { for (const p of ctxParts(turn.role, b.text)) if (p.cat === 'inject') notes.push(p.text); }
+    else if (b && !shownWithCall(b, opts.calls)) rest.push(b);
+  }
+  return '<div class="turn is-said" data-vi="' + vi + '"' + (ts ? ' data-ts="' + (ts * 1000) + '"' : '') + '><span class="addr"></span><div class="step"><div class="said"><div class="said-h">You stepped in</div>' +
+    renderBlockS({ type: 'text', text: place.said }, opts.results, false) + '</div>' + noteLine(notes) +
+    renderBlockRun(rest, (b) => renderBlockS(b, opts.results, false)) + '</div></div>';
+}
+
 function renderSessionTurn(t, turn, vi, a, opts) {
   const place = a.at[vi] || {};
   const ts = a.ts[vi] || 0;
+  if (place.said) return renderSaid(turn, vi, place, ts, opts);
   if (turn.role === 'user') return renderAsk(t, turn, vi, place, ts, opts);
   const attrs = ' data-vi="' + vi + '"' + (ts ? ' data-ts="' + (ts * 1000) + '"' : '');
   if (turn.role !== 'assistant') {

@@ -72,18 +72,19 @@ let placeCache = { key: '', at: {}, marks: [] };
 function places() {
   const key = sessionRevision + ':' + pairs.length;
   if (placeCache.key === key) return placeCache;
-  const at = {}, marks = [];
+  const at = {}, marks = [], said = {};
   for (const t of fullThreads()) {
     const addr = threadAddr(t);
     // A side request has no place in the conversation, so no address.
     for (const id of t.pairIds || []) at[id] = Object.assign({ thread: t }, t.kind === 'utility' ? {} : addr.byPair[id] || {});
     if (t.kind !== 'chat') continue;
+    Object.assign(said, addr.saidBy);
     for (const L of addr.loops) if (L.t0) marks.push({ t: L.t0, key: t.key, head: L.head, ord: L.ord, text: L.text, injected: L.injected, steps: L.steps, cost: L.cost });
   }
   marks.sort((a, b) => a.t - b.t);
   const markOf = {};
   marks.forEach((m, i) => { markOf[m.key + '#' + m.ord] = i; });
-  placeCache = { key, at, marks, markOf };
+  placeCache = { key, at, marks, markOf, said };
   return placeCache;
 }
 function markAt(ms) {
@@ -266,11 +267,22 @@ function appendMark(i) {
   pairsEl.appendChild(div);
 }
 
+// The words typed mid-run stand above the request that took them along.
+function appendSaid(id) {
+  const pl = places().at[id];
+  const div = document.createElement('div');
+  div.className = 'rq-turn said';
+  div.innerHTML = '<a href="' + threadHash(pl.thread.key) + '/~' + addrStr(pl.ord, pl.step) + '" title="Read it in Session"><span class="rq-addr"><b></b></span><span class="rq-ask">' +
+    escapeHtml(promptLine(places().said[id])) + '</span></a><span class="rq-meta">you stepped in</span>';
+  pairsEl.appendChild(div);
+}
+
 function appendRow(p) {
   const start = (p.request.timestamp || 0) * 1000;
   if (lastRowEnd && start > lastRowEnd) appendGap(start - lastRowEnd);
   lastRowEnd = Math.max(lastRowEnd, start + (p.duration || 0));
   appendMark(markFor(p, start));
+  if (places().said[p.id]) appendSaid(p.id);
   appendPair(p);
 }
 function appendLive(p) {

@@ -1,5 +1,5 @@
 import { extractCallInfo } from "./summarize";
-import { harnessPrompt, harnessNoteKind, turnContentSig, loopTurns, buildToolResultIndex, responseBlocks, threadPrevId } from "./session";
+import { harnessPrompt, harnessNoteKind, midRunWords, turnContentSig, loopTurns, buildToolResultIndex, responseBlocks, threadPrevId } from "./session";
 import {
   wireDialect,
   openaiInput,
@@ -89,8 +89,24 @@ export function ctxTextCat(text: any): string {
   // Lists the client posts as plain user text: the deferred tools, the
   // skills, the agent types. On a real trace the first was 11.7k of the
   // 11.9k tokens counted as the human's words.
-  if (/^(deferred tools|skills|agent types|attribution|model note|session context|project instructions|output style|idle nudge|terminal caveat|tokens left|notification|file changed)$/.test(harnessNoteKind(s))) return "inject";
+  // The client's echo of a command is output; the command is the human's.
+  if (/^<(local-command-caveat|local-command-stdout)>/.test(s)) return "inject";
+  if (/^(environment|deferred tools|skills|agent types|attribution|model note|session context|project instructions|output style|idle nudge|terminal caveat|tokens left|notification|file changed)$/.test(harnessNoteKind(s))) return "inject";
   return "user";
+}
+
+/**
+ * One text of a message, split by whose it is: [{ cat: "user"|"inject",
+ * text }]. Every count and every list goes through here, so they agree.
+ * Only the role "user" can hold the human's words, except for what they
+ * typed while the agent worked, which rides in the harness's own text.
+ */
+export function ctxParts(role: any, text: any): any[] {
+  const s = String(text || "");
+  const said = midRunWords(s);
+  if (said) return [{ cat: "user", text: said }, { cat: "inject", text: s.replace(said, "") }];
+  if (role && role !== "user") return [{ cat: "inject", text: s }];
+  return [{ cat: ctxTextCat(s), text: s }];
 }
 
 /** Estimated tokens of one normalized content block. */
@@ -341,7 +357,7 @@ export function ctxSumTurns(turns: any[], sums: any): number {
       const tok = ctxBlockTokens(b);
       if (turn.role === "assistant") sums.assistant += tok;
       else if (b.type === "tool_result") sums.toolResult += tok;
-      else if (b.type === "text") sums[ctxTextCat(b.text)] += tok;
+      else if (b.type === "text") for (const p of ctxParts(turn.role, b.text)) sums[p.cat] += estTokens(p.text.length);
       else sums.user += tok;
     }
   }
@@ -576,13 +592,15 @@ export function contextItems(pair: any, pairOf?: any): any {
           tokens, ti, kind: "tool_result", err: !!b.is_error, toolName: name, b,
         });
       } else if (b.type === "text") {
-        const cat = ctxTextCat(b.text);
-        const item: any = { label: ctxSnippet(b.text, 110), tokens, ti, kind: "text", b };
         // Injected text carries its PRODUCER (the same vocabulary the events
         // list speaks) — that is what the graph groups by: "which injector
         // is eating my window", not "which of the 90 reminder blocks".
-        if (cat === "inject") item.src = ctxInjectLabel(b.text);
-        cats[cat].push(item);
+        const parts = ctxParts(turn.role, b.text);
+        for (const p of parts) {
+          const item: any = { label: ctxSnippet(p.text, 110), tokens: estTokens(p.text.length), ti, kind: "text", b: parts.length > 1 ? { type: "text", text: p.text } : b };
+          if (p.cat === "inject") item.src = ctxInjectLabel(p.text);
+          cats[p.cat].push(item);
+        }
       } else if (b.type === "image") {
         cats.user.push({ label: "[image]", tokens, ti, kind: "image", b });
       } else {
@@ -982,11 +1000,10 @@ export function contextTimeline(threadPairs: any[], compactions?: any[], pairOf?
           if (!turn || turn.role === "assistant") continue;
           for (const b of turn.blocks || []) {
             if (!b || b.type !== "text") continue;
-            if (ctxTextCat(b.text) !== "inject") continue;
-            events.push({
+            for (const part of ctxParts(turn.role, b.text)) if (part.cat === "inject") events.push({
               kind: "inject", t: step.t, pairId: p.id,
-              label: ctxInjectLabel(b.text),
-              tokens: ctxBlockTokens(b),
+              label: ctxInjectLabel(part.text),
+              tokens: estTokens(part.text.length),
             });
           }
         }
@@ -1268,20 +1285,24 @@ export function trajectoryRecords(t: any): any[] {
     const role = turn.role;
     for (const b of turn.blocks || []) {
       if (!b) continue;
-      if (role === "user") {
-        // Split the human's words from the harness's injections IN ORDER.
-        const text = b.type === "text" ? String(b.text || "") : "";
-        if (b.type === "text") {
-          const inject = ctxTextCat(text) === "inject";
+      // Split the human's words from the harness's injections IN ORDER.
+      if (b.type === "text" && role !== "assistant") {
+        const parts = ctxParts(role, b.text);
+        for (const { cat, text } of parts) {
+          const inject = cat === "inject";
           out.push({
             kind: inject ? "context" : "user",
             ord: a.ord, step: a.step,
             label: inject ? ctxInjectLabel(text) : ctxSnippet(text, 200),
             detail: inject ? ctxSnippet(text, 200) : "",
             tokens: estTokens(text.length), pairId, t: 0, err: false,
-            block: b, result: null, toolName: "",
+            block: parts.length > 1 ? { type: "text", text } : b, result: null, toolName: "",
           });
-        } else if (b.type === "image") {
+        }
+        continue;
+      }
+      if (role === "user") {
+        if (b.type === "image") {
           out.push({ kind: "user", ord: a.ord, step: a.step, label: "[image]", detail: "", tokens: CTX_IMG_EST, pairId, t: 0, err: false, block: b, result: null, toolName: "" });
         }
         // tool_result blocks that ride a user turn are handled via the
@@ -1308,12 +1329,6 @@ export function trajectoryRecords(t: any): any[] {
             pairId, t: 0, err: false, block: b, result: null, toolName: "",
           });
         }
-        continue;
-      }
-      // A neither-user-nor-assistant turn (Claude Code sends nudges as role
-      // "system"): harness-authored context by definition.
-      if (b.type === "text") {
-        out.push({ kind: "context", ord: a.ord, step: a.step, label: ctxInjectLabel(b.text), detail: ctxSnippet(b.text, 200), tokens: estTokens(String(b.text || "").length), pairId, t: 0, err: false, block: b, result: null, toolName: "" });
       }
     }
   }

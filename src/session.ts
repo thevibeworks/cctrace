@@ -703,6 +703,10 @@ export function buildSession(pairs: any[], wire?: any): any {
     }
     const compactGate = lastCompactIdx >= 0 && spineIdx >= lastCompactIdx;
     const claimed: Record<number, number> = {};
+    const callAt: Record<string, number> = {}; // tool call id -> its turn
+    t.turns.forEach((x: any, i: number) => {
+      if (x && x.role === "assistant") for (const b of x.blocks || []) if (b && b.type === "tool_use" && b.id) callAt[b.id] = i;
+    });
     t.rewound = [];
     t.unattributed = [];
     t.failed = [];
@@ -735,7 +739,14 @@ export function buildSession(pairs: any[], wire?: any): any {
         if (landing && landing.role === "assistant" && (claimed[idx] || 0) < 2) attach(idx, 1);
         continue;
       }
-      if (landing && landing.role === "assistant" && turnContentSig(landing.blocks) === rsig) {
+      // A tool call carries its id into the history, whatever the client made
+      // of its input or of the words around it.
+      const byId = responseBlocks(p).map((b: any) => (b && b.type === "tool_use" && b.id ? callAt[b.id] : undefined)).find((i: any) => i !== undefined);
+      if (byId !== undefined) {
+        if ((claimed[byId] || 0) < 3) attach(byId, 3); // no likeness outranks it
+        continue;
+      }
+      if (landing && landing.role === "assistant" && (claimed[idx] || 0) < 3 && turnContentSig(landing.blocks) === rsig) {
         attach(idx, 2);
         continue;
       }
@@ -745,7 +756,7 @@ export function buildSession(pairs: any[], wire?: any): any {
       let foundCost = Infinity;
       for (let i = 0; i < t.turns.length; i++) {
         const tt = t.turns[i];
-        if (!tt || tt.role !== "assistant") continue;
+        if (!tt || tt.role !== "assistant" || claimed[i] === 3) continue;
         if (turnContentSig(tt.blocks) !== rsig) continue;
         const cost = Math.abs(i - idx) + (claimed[i] ? 1000 : 0);
         if (cost < foundCost) {
@@ -1263,6 +1274,7 @@ export function cwdFromText(s: any): string {
  *                    Also "[Cross-session delivery notice]"
  *   "compaction"   — the instructions Claude Code sends to have a long
  *                    conversation summarized
+ *   "suggestion"   — the request for a next prompt to offer
  * Continuation summaries are NOT listed: they open a resumed thread and
  * are tagged separately. Returns the kind or "".
  */
@@ -1273,8 +1285,35 @@ export function harnessPrompt(text: any): string {
   if (t.lastIndexOf("[SYSTEM NOTIFICATION", 0) === 0) return "notification";
   if (t.lastIndexOf("[Cross-session delivery notice]", 0) === 0) return "notification";
   if (t.lastIndexOf("The task tools haven't been used recently", 0) === 0) return "reminder";
+  if (t.lastIndexOf("[SUGGESTION MODE:", 0) === 0) return "suggestion";
   if (/^CRITICAL: Respond with TEXT ONLY\. Do NOT call any tools\./.test(t)) return "compaction";
   return "";
+}
+
+/**
+ * What the human typed while the agent worked. Claude Code does not send it
+ * as a message of its own: it wraps the words in a sentence to the model,
+ * inside a <system-reminder> of a role:"system" message or as a bare text
+ * beside the tool results. The words are the human's, the wrapper is not.
+ * "" when there are none. ccx reads the same messages from the transcript.
+ */
+export function midRunWords(text: any): string {
+  const t = String(text || "");
+  if (t.indexOf("The user sent a new message while you were working:") === -1) return "";
+  const re = /(?:^|<system-reminder>)\s*The user sent a new message while you were working:\s*([\s\S]*?)\s*(?=\n\nThis is how Claude Code surfaces messages|\n\nIMPORTANT: After completing your current task|<\/system-reminder>|$)/g;
+  const said: string[] = [];
+  for (let m = re.exec(t); m; m = re.exec(t)) if (m[1] && !harnessPrompt(m[1])) said.push(m[1]);
+  return said.join("\n\n");
+}
+
+/** midRunWords over a turn's blocks. */
+export function midRunSaid(blocks: any[]): string {
+  const said: string[] = [];
+  for (const b of blocks || []) {
+    const words = b && b.type === "text" ? midRunWords(b.text) : "";
+    if (words) said.push(words);
+  }
+  return said.join("\n\n");
 }
 
 /**
@@ -1330,6 +1369,7 @@ export function harnessNoteKind(text: any): string {
   if (t.lastIndexOf("The user hasn't heard from you in a while", 0) === 0) return "idle nudge";
   if (t.lastIndexOf("<total_tokens>", 0) === 0) return "tokens left";
   if (t.lastIndexOf("Proactive output style is active", 0) === 0) return "output style";
+  if (t.lastIndexOf("The user sent a new message while you were working", 0) === 0 || t.lastIndexOf("This is how Claude Code surfaces messages", 0) === 0) return "mid-run message";
   if (t.lastIndexOf("Today's date is", 0) === 0 || t.lastIndexOf("<current_time_reminder>", 0) === 0) return "date";
   if (t.lastIndexOf("[SYSTEM NOTIFICATION", 0) === 0) return "notification";
   if (t.lastIndexOf("Note: ", 0) === 0 && t.indexOf("changed on disk since you last read it") !== -1) return "file changed";
@@ -1375,6 +1415,7 @@ export function harnessNotes(text: any): any {
   // than naming one at a time. Everything else is an injection.
   const recurring: Record<string, number> = {
     "terminal caveat": 1, "idle nudge": 1, "tokens left": 1, "output style": 1, "date": 1,
+    "mid-run message": 1, // the sentence around the human's words, which are shown as theirs
   };
   const t = String(text || "");
   const parts = t.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
@@ -1476,8 +1517,10 @@ export function isSpawnTool(name: any): boolean {
  * results that answer it). Steps number 1-based within their loop; the
  * final response is the loop's last step.
  * Returns [{head: idx|null, headInjected: kind|"", members: [idx...],
- * final: idx|null, injected: {idx: kind}, steps: {idx: n}, stepCount}]
- * over the input array's indices.
+ * final: idx|null, injected: {idx: kind}, said: {idx: words}, steps:
+ * {idx: n}, stepCount}] over the input array's indices. "said" is what the
+ * human typed while the loop ran: theirs, but not a turn of its own, so an
+ * address means the same step here and in ccx.
  */
 export function loopTurns(vis: any[]): any[] {
   const loops: any[] = [];
@@ -1485,6 +1528,12 @@ export function loopTurns(vis: any[]): any[] {
   for (let i = 0; i < (vis || []).length; i++) {
     const turn = vis[i];
     if (!turn) continue;
+    const said = turn.role === "assistant" ? "" : midRunSaid(turn.blocks);
+    if (said && cur) {
+      cur.said[i] = said;
+      cur.members.push(i);
+      continue;
+    }
     if (turn.role === "user") {
       const kind = harnessTurnKind(turn.blocks);
       if (!kind || kind === "notification") {
@@ -1495,16 +1544,16 @@ export function loopTurns(vis: any[]): any[] {
           cur.headInjected = kind;
           continue;
         }
-        cur = { head: i, headInjected: kind, members: [], final: null, injected: {}, steps: {}, stepCount: 0 };
+        cur = { head: i, headInjected: kind, members: [], final: null, injected: {}, said: {}, steps: {}, stepCount: 0 };
         loops.push(cur);
         continue;
       }
-      if (!cur) { cur = { head: null, headInjected: "", members: [], final: null, injected: {}, steps: {}, stepCount: 0 }; loops.push(cur); }
+      if (!cur) { cur = { head: null, headInjected: "", members: [], final: null, injected: {}, said: {}, steps: {}, stepCount: 0 }; loops.push(cur); }
       cur.injected[i] = kind;
       cur.members.push(i);
       continue;
     }
-    if (!cur) { cur = { head: null, headInjected: "", members: [], final: null, injected: {}, steps: {}, stepCount: 0 }; loops.push(cur); }
+    if (!cur) { cur = { head: null, headInjected: "", members: [], final: null, injected: {}, said: {}, steps: {}, stepCount: 0 }; loops.push(cur); }
     cur.members.push(i);
     if (turn.role === "assistant") { cur.final = i; cur.steps[i] = ++cur.stepCount; }
     // A role that is neither user nor assistant (Claude Code sends its

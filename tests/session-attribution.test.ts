@@ -24,6 +24,9 @@ const REWOUND_ORIG = "1784270145971_4e";   // the pre-rewind original reply
 // strictly harsher and classifies both as unattributed.
 const EDITED_REPLIES = ["1784266008784_1k", "1784266062530_1u"];
 
+const calls = (blocks: any[]) => blocks.filter((b) => b.type === "tool_use").map((b) => b.id);
+const sharesCall = (a: any[], b: any[]) => calls(a).some((id) => calls(b).includes(id));
+
 describe("multi-model session attribution (devlog 2026-07-17)", () => {
   const { threads } = buildSession(pairs, wireTables());
   const main = mainThread(threads);
@@ -44,15 +47,15 @@ describe("multi-model session attribution (devlog 2026-07-17)", () => {
     expect(main.models["claude-opus-4-6"].output).toBe(33);
   });
 
-  test("every assistant turn is attributed except the client-side-edited replies", () => {
+  test("every assistant turn is attributed, a reply the client edited by its call id", () => {
     const holes = main.turns
       .map((t: any, i: number) => ({ t, i }))
       .filter(({ t }: any) => t.role === "assistant" && !t.pairId);
-    // the only holes are the client-side-edited replies — no wire pair
-    // matches those packed turns, and saying "unattributed" is the truthful
-    // answer. Everything else, across five models and repacked histories,
-    // is attributed.
-    expect(holes.length).toBe(EDITED_REPLIES.length);
+    expect(holes).toEqual([]);
+    for (const id of EDITED_REPLIES) {
+      const t = main.turns.find((x: any) => x.pairId === id);
+      expect(sharesCall(t.blocks, responseBlocks(byId.get(id)))).toBe(true);
+    }
   });
 
   test("model switches and repacked notice turns attribute despite index drift", () => {
@@ -71,6 +74,7 @@ describe("multi-model session attribution (devlog 2026-07-17)", () => {
       if (t.role !== "assistant" || !t.pairId) continue;
       const rsig = turnContentSig(responseBlocks(byId.get(t.pairId)));
       if (!rsig) continue; // unverifiable pair — index attribution allowed
+      if (sharesCall(t.blocks, responseBlocks(byId.get(t.pairId)))) continue;
       expect(turnContentSig(t.blocks)).toBe(rsig);
     }
   });
@@ -86,9 +90,25 @@ describe("multi-model session attribution (devlog 2026-07-17)", () => {
     expect(main.pairIds).toContain(REWOUND_OKAY);
   });
 
-  test("the edited-reply pairs classify unattributed, not rewound", () => {
-    expect(main.unattributed.sort()).toEqual([...EDITED_REPLIES].sort());
-    expect(main.usage.unattributed).toBe(EDITED_REPLIES.length);
+  test("nothing is left over, and an edited reply is not rewound", () => {
+    expect(main.unattributed).toEqual([]);
+    expect(main.usage.unattributed).toBe(0);
+    for (const id of EDITED_REPLIES) expect(main.rewound.some((r: any) => r.pairId === id)).toBe(false);
+  });
+
+  test("a reply that only looks the same does not take a turn from the one with its call id", () => {
+    const say = (id: string, call?: string) => ({ role: "assistant", content: [{ type: "text", text: "Next." }, ...(call ? [{ type: "tool_use", id: call, name: "Bash", input: { command: id } }] : [])] });
+    const pair = (id: string, at: number, messages: any[], reply: any) => ({
+      id, request: { timestamp: at, method: "POST", url: "https://api.anthropic.com/v1/messages", headers: {}, body: { model: "claude-opus-5-6", tools: [{ name: "Bash" }], messages } },
+      response: { timestamp: at + 1, status: 200, headers: {}, body: { ...reply, model: "claude-opus-5-6", usage: { input_tokens: 1, output_tokens: 1 } } },
+    });
+    const ask = { role: "user", content: "go" };
+    const done = (call: string) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: call, content: "ok" }] });
+    const first = pair("first", 1, [ask], say("a", "c1"));
+    const twin = pair("twin", 2, [ask], say("b")); // the same words, retried, no call
+    const last = pair("last", 3, [ask, say("a", "c1"), done("c1")], say("c", "c2"));
+    const main = mainThread(buildSession([first, twin, last] as any, wireTables()).threads);
+    expect(main.turns.filter((t: any) => t.role === "assistant").map((t: any) => t.pairId)).toEqual(["first", "last"]);
   });
 
   test("usage totals aggregate across all models into one thread", () => {

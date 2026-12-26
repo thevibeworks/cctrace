@@ -230,6 +230,7 @@ function appendGap(ms) {
 // The ask a run of rows served, as the table's own section head: its number
 // and words on the left, what it came to on the right.
 let lastMark = null;
+let shownMarks = new Set();
 function markMeta(m) {
   return m.steps + ' step' + (m.steps === 1 ? '' : 's') + (m.cost > 0 ? ' \u00b7 ' + columnCost(m.cost) : '');
 }
@@ -254,9 +255,13 @@ function appendMark(i) {
   const m = i >= 0 ? places().marks[i] : null;
   if (!m) return; // before the first ask there is nothing to file a row under
   const div = document.createElement('div');
-  div.className = 'rq-turn' + (m.injected ? ' inj' : '');
+  // Two conversations at once take turns on the wire. An ask that comes back
+  // is one thin line that says where the rows belong, not its heading again.
+  const again = shownMarks.has(i);
+  shownMarks.add(i);
+  div.className = 'rq-turn' + (m.injected ? ' inj' : '') + (again ? ' again' : '');
   div.dataset.mark = String(i);
-  div.innerHTML = '<a href="' + threadHash(m.key) + '/~' + addrStr(m.ord) + '" title="Read this ask in Session"><span class="rq-addr">' + addrStr(m.ord) + '</span>' +
+  div.innerHTML = '<a href="' + threadHash(m.key) + '/~' + addrStr(m.ord) + '" title="Read this ask in Session"><span class="rq-addr"><b>' + addrStr(m.ord) + '</b></span>' +
     '<span class="rq-ask">' + escapeHtml(promptLine(m.text) || (m.head == null ? 'The prompt is not in this trace' : 'No text')) + '</span></a><span class="rq-meta">' + escapeHtml(markMeta(m)) + '</span>';
   pairsEl.appendChild(div);
 }
@@ -284,6 +289,7 @@ function render() {
   requestsDirty = false;
   lastRowEnd = 0;
   lastMark = null;
+  shownMarks = new Set();
   if (pairs.length === 0) {
     pairsEl.innerHTML = '<div class="empty">Waiting for the first request</div>';
     return;

@@ -1,81 +1,41 @@
-/* The shared frame: the material, the bar, the menus. The trace page and the
-   runs page both load this file and nothing else is shared between them.
-
-   The material is the Claude Design System, measured off claude.ai on
-   2026-09-02 and adopted whole (docs/design/ui.md); the --cds token behind a
-   value is named on its line. One line per token, both themes on it:
-   light-dark(light, dark) follows color-scheme, which follows the OS until
-   the reader picks a theme. */
+/* The shared frame: the bar, the menus, the controls. The trace page and the
+   runs page both load this file, after house.css, which holds the material
+   (docs/design/house.md). This block gives the material the names the two
+   pages use. */
 :root {
-  color-scheme: light dark;
-  --bg: light-dark(#fcfcfb, #0b0b0b);              /* page-bg */
-  --bg-surface: light-dark(#f5f5f2, #151515);      /* surface-1, one step firmer on paper */
-  --surface-2: light-dark(#f0efeb, #1a1a19);       /* the ask's ground */
-  --overlay: light-dark(#ffffff, #20201f);         /* surface-3: menus, tips */
-  --hover: light-dark(rgba(11,11,11,0.04), rgba(255,255,255,0.05));
-  --field: light-dark(#ffffff, #151515);
-  --text: light-dark(#0b0b0b, #f0efec);            /* text-primary */
-  --text-muted: light-dark(#52514e, #c3c2b7);      /* text-secondary */
-  --text-faint: light-dark(rgba(11,11,11,0.60), rgba(240,239,236,0.62));
-  --border: light-dark(rgba(11,11,11,0.10), rgba(255,255,255,0.10));
-  --border-strong: light-dark(rgba(11,11,11,0.20), rgba(255,255,255,0.20));
+  --bg: var(--sheet); --bg-surface: var(--inset); --surface-2: var(--inset); --overlay: var(--raised); --field: var(--sheet);
+  --hover: color-mix(in oklab, var(--ink) 5%, transparent);
+  --text: var(--ink); --text-muted: var(--ink-2); --text-faint: var(--ink-3);
+  --border: var(--line); --border-strong: var(--line-2);
+  /* Where the reader is and what the reader can press. */
+  --accent: var(--here); --accent-soft: var(--here-soft); --accent-line: var(--here);
+  --green: var(--good); --red: var(--bad); --red-soft: var(--bad-soft);
+  /* A caution is not a failure and not a person: it is ink. */
+  --amber: var(--ink); --amber-soft: var(--here-soft);
+  --purple: var(--ink); --memory: var(--ink);
 
-  /* Clay is identity: the mark, and a screen's one primary action. */
-  --clay: #d97757;
-  --clay-strong: #c6613f;
-  --clay-text: light-dark(#9e4e33, #d97757);
-  /* Blue is interactive or selected, and nothing else is blue. */
-  --accent: light-dark(#184f95, #6da7ec);
-  --accent-soft: light-dark(#dceafb, #0b2747);
-  --accent-line: light-dark(#86b6ef, #184f95);
-  /* State. CDS ships these as fills; as text each needs its own step. */
-  --green: light-dark(#176b2b, #4cc46a);
-  --red: light-dark(#8e2626, #ec7e7e);
-  --red-soft: light-dark(#fad6d6, #3c0e0e);
-  --amber: light-dark(#6e5d1a, #cba43c);
-  --amber-soft: light-dark(#f9dca4, #311a00);
-  --purple: light-dark(#694fa2, #a78bea);
-  --memory: light-dark(#2b7066, #5bbcaa);
+  /* Who had the clock: the model, its tools, or nobody. */
+  --lane-model: var(--w2); --lane-tools: var(--w4); --lane-waiting: var(--line-2); --lane-agents: var(--w3); --lane-ink: var(--sheet);
+  /* What was paid for, and what the store holds: one ramp of ink each. */
+  --cost-read: color-mix(in oklab, var(--ink) 22%, var(--sheet)); --cost-write: color-mix(in oklab, var(--ink) 42%, var(--sheet));
+  --cost-input: color-mix(in oklab, var(--ink) 66%, var(--sheet)); --cost-output: var(--ink);
+  --store-zst: color-mix(in oklab, var(--ink) 20%, var(--sheet)); --store-live: color-mix(in oklab, var(--ink) 42%, var(--sheet));
+  --store-gz: color-mix(in oklab, var(--ink) 64%, var(--sheet)); --store-plain: var(--ink);
 
-  /* Data hues: where wall-clock went. The same ink in both themes, because
-     a wire fact is not a chrome decision. */
-  --lane-model: #4a8fdb; --lane-tools: #1baf7a; --lane-waiting: #c39b2b;
-  --lane-agents: #8e6bd9; --lane-ink: #0b0b0b;
-  /* Where the money went, and what the store holds: one ramp off the brand
-     ink each, so neither can be read as a second set of categories. */
-  --cost-read: color-mix(in srgb, #d97757 29%, var(--bg));
-  --cost-write: color-mix(in srgb, #d97757 51%, var(--bg));
-  --cost-input: color-mix(in srgb, #d97757 74%, var(--bg));
-  --cost-output: light-dark(#c6613f, #d97757);
-  --store-zst: color-mix(in srgb, #d97757 26%, var(--bg));
-  --store-live: color-mix(in srgb, #d97757 47%, var(--bg));
-  --store-gz: color-mix(in srgb, #d97757 69%, var(--bg));
-  --store-plain: light-dark(#c6613f, #d97757);
-
-  /* Two faces, one job each: sans reads, mono is what a machine wrote and
-     every column of numbers. No webfonts; the page is one file. */
-  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
-  --text-xs: 11px; --text-sm: 12px; --text-code: 13px;
-  --text-body: 14px; --text-heading: 15px; --text-title: 22px;
-  --radius: 8px; --radius-sm: 5px; --radius-full: 999px;
-  --shadow: 0 2px 4px light-dark(rgba(11,11,11,0.07), rgba(0,0,0,0.45)),
-            0 8px 24px light-dark(rgba(11,11,11,0.12), rgba(0,0,0,0.45));
-  --bar: 44px;
+  --font-body: var(--sans); --font-mono: var(--mono);
+  --text-xs: 11px; --text-sm: 13px; --text-code: 14px;
+  --text-body: 15px; --text-heading: 16px; --text-title: 24px;
+  --radius: var(--r); --radius-sm: 3px; --radius-full: 999px;
   --pad: 16px;
 }
-[data-theme="light"] { color-scheme: light; }
-[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
 :root { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
-::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 body {
   display: flex; flex-direction: column;
   height: 100vh; height: 100dvh; overflow: hidden;
-  background: var(--bg); color: var(--text);
+  background: var(--rack); color: var(--text);
   font: var(--text-body)/1.5 var(--font-body);
 }
 button, input, select { font: inherit; color: inherit; }
@@ -91,10 +51,9 @@ b, strong { font-weight: 600; }
 #bar {
   flex: none; display: flex; align-items: center; gap: 4px;
   height: var(--bar); padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-strong);
 }
-.mark { display: flex; align-items: center; height: 32px; padding: 0 4px; border-radius: var(--radius-sm); }
-.logo { width: 24px; height: 24px; color: var(--clay); }
+#bar .mark { height: 32px; padding: 0 6px 0 4px; }
 /* A fixed share, so the tabs stay put whatever the run is called and
    whichever tools the view brings. */
 .who { position: relative; min-width: 0; flex: 0 0 33%; }
@@ -109,24 +68,30 @@ b, strong { font-weight: 600; }
 .runid-mark svg { width: 16px; height: 16px; border-radius: 4px; }
 .runid-name { flex: none; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .runid-sep { flex: none; color: var(--text-faint); }
-.runid-title { min-width: 0; max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-/* The live dot: the one thing on the page that moves by itself. */
-.status { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-sm); color: var(--text-faint); }
-.status::before { content: ''; width: 7px; height: 7px; border-radius: var(--radius-full); background: currentColor; }
-.status.connected { color: var(--green); }
-.status.connected::before { animation: heartbeat 2.4s ease-in-out infinite; }
+.runid-title { min-width: 0; max-width: 44ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+/* A live run is a cursor, waiting: the one thing on the page that moves by itself. */
+.status { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--text-faint); }
+.status::before { content: ''; width: 6px; height: 12px; background: currentColor; }
+.status.connected { color: var(--text-muted); }
+.status.connected::before { background: var(--ink); animation: cursor 1.1s steps(1) infinite; }
 .status.disconnected { color: var(--red); }
+.status.disconnected::before { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
 .status.snapshot::before { display: none; }
-@keyframes heartbeat { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
 
 .tabs { display: flex; align-self: stretch; flex: none; gap: 2px; margin-left: 10px; }
 .tab {
   display: inline-flex; align-items: center; height: 100%; padding: 0 10px;
-  color: var(--text-muted); text-decoration: none; border-bottom: 2px solid transparent; border-top: 2px solid transparent;
+  color: var(--text-muted); text-decoration: none; margin-bottom: -1px; border-bottom: 1px solid transparent;
 }
 .tab:hover { color: var(--text); }
-.tab.active { color: var(--text); font-weight: 500; border-bottom-color: var(--accent); }
+/* The open view is the sheet below it: the frame gives way under its name. */
+.tab.active {
+  height: calc(100% - 6px); margin-top: 7px; padding: 0 9px; color: var(--text); font-weight: 600; background: var(--sheet);
+  border: 1px solid var(--border-strong); border-bottom-color: var(--sheet); border-radius: var(--r) var(--r) 0 0;
+}
+/* On the Session view the bar sits on the tape, which is frame too. */
+.view-session .tab.active { background: var(--rack); border-bottom-color: var(--rack); }
 .bar-gap { flex: 1 1 0; min-width: 8px; }
 /* A figure that does not fit wraps to a second line nobody sees, so the bar
    drops figures whole, last one first, and never cuts one in half. */
@@ -145,16 +110,16 @@ b, strong { font-weight: 600; }
 .icon-btn { width: 28px; }
 .btn { padding: 0 9px; font-size: var(--text-sm); }
 .icon-btn:hover, .btn:hover { color: var(--text); background: var(--hover); }
-.icon-btn[aria-pressed="true"], .btn.active, .btn[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.icon-btn[aria-pressed="true"], .btn.active, .btn[aria-pressed="true"] { color: var(--sheet); background: var(--ink); }
 .icon-btn:disabled, .btn:disabled { opacity: 0.4; cursor: default; background: none; }
 .btn .n { font: var(--text-xs)/1 var(--font-mono); color: var(--text-faint); }
 .btn.active .n, .btn[aria-pressed="true"] .n { color: inherit; }
 .field {
   height: 28px; min-width: 0; padding: 0 9px; font-size: var(--text-sm);
-  background: var(--field); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--field); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
 }
-.field:hover { border-color: var(--border-strong); }
-.field:focus { outline: 0; border-color: var(--accent); }
+.field:hover { border-color: var(--ink-3); }
+.field:focus { outline: 0; border-color: var(--here); box-shadow: 0 0 0 1px var(--here); }
 .field::placeholder { color: var(--text-faint); }
 select.field { padding: 0 4px 0 7px; }
 .band {
@@ -189,7 +154,7 @@ select.field { padding: 0 4px 0 7px; }
 .mi.copied .mi-r { color: var(--green); }
 .menu-foot { display: flex; align-items: center; gap: 10px; padding: 4px 8px; font-size: var(--text-xs); color: var(--text-faint); }
 .menu-foot a { color: var(--text-muted); }
-.live-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--green); flex: none; }
+.live-dot { width: 6px; height: 12px; background: var(--ink); flex: none; }
 
 /* ---- narrow ---- */
 @media (max-width: 1100px) {
@@ -201,10 +166,10 @@ select.field { padding: 0 4px 0 7px; }
   .tabs {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; gap: 0;
     height: calc(48px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
-    background: var(--bg); border-top: 1px solid var(--border);
+    background: var(--rack); border-top: 1px solid var(--border-strong);
   }
-  .tab { flex: 1; justify-content: center; padding: 0; border-bottom: 0; }
-  .tab.active { border-top-color: var(--accent); }
+  .tab { flex: 1; justify-content: center; padding: 0; margin: 0; border-bottom: 0; border-top: 3px solid transparent; }
+  .tab.active, .view-session .tab.active { height: auto; margin: 0; border: 0; border-top: 3px solid var(--ink); border-radius: 0; background: var(--sheet); }
   body { padding-bottom: calc(48px + env(safe-area-inset-bottom)); }
   .who { flex: 1 1 0; }
   .runid-name, .runid-sep { display: none; }

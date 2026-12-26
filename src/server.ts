@@ -15,6 +15,7 @@ import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, 
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
 import { getDashboardHtml } from "./dashboard";
 import { defaultBind, harden, refuse } from "./guard";
+import { fillShapesOnce } from "./shapes";
 import { resolveView, findTraceCarrier, traceSizes, VIEW_BYTES } from "./view";
 import { titleLookup } from "./title";
 import { createLiveBodies } from "./live-bodies";
@@ -622,6 +623,7 @@ export function createServer(config: ServerConfig) {
         // carrier's stat also carries the current on-disk size (post-
         // merge/compress, so fresher than anything stamped at exit).
         const list = config.dataDir ? listPastRuns(config.dataDir) : [];
+        if (config.dataDir) fillShapesOnce(config.dataDir, list);
         const titleOf = config.dataDir ? titleLookup(config.dataDir) : () => "";
         const partsOf = partsOnce();
         return Response.json(list.map((i) => {

@@ -34,12 +34,12 @@ import {
  * each of the six hues CDS ships for git status.
  */
 export const CTX_CATS = [
-  { id: "system", label: "system prompt", color: "#8e6bd9" },
-  { id: "tools", label: "tool schemas", color: "#c39b2b" },
-  { id: "user", label: "user messages", color: "#1e9e3c" },
-  { id: "inject", label: "injected context", color: "#c5621b" },
-  { id: "assistant", label: "assistant replies", color: "#4a8fdb" },
-  { id: "toolResult", label: "tool results", color: "#1baf7a" },
+  { id: "system", label: "system prompt", color: "var(--d-slate)" },
+  { id: "tools", label: "tool schemas", color: "var(--d-steel)" },
+  { id: "user", label: "user messages", color: "var(--you)" },
+  { id: "inject", label: "injected context", color: "var(--d-plum)" },
+  { id: "assistant", label: "assistant replies", color: "var(--d-blue)" },
+  { id: "toolResult", label: "tool results", color: "var(--d-teal)" },
 ] as const;
 
 /**
@@ -86,6 +86,10 @@ export function ctxTextCat(text: any): string {
   // Measured 2026-09-11: three 11k copies of one CLAUDE.md read as the
   // human's words until this line.
   if (/^Contents of \/\S+/.test(s)) return "inject";
+  // Lists the client posts as plain user text: the deferred tools, the
+  // skills, the agent types. On a real trace the first was 11.7k of the
+  // 11.9k tokens counted as the human's words.
+  if (/^(deferred tools|skills|agent types|attribution|model note|session context|project instructions|output style|idle nudge|terminal caveat|tokens left|notification|file changed)$/.test(harnessNoteKind(s))) return "inject";
   return "user";
 }
 

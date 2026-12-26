@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import sansAsset from "../assets/fonts/sans.woff2" with { type: "file" };
+import monoAsset from "../assets/fonts/mono.woff2" with { type: "file" };
+import houseCss from "./web/house.css" with { type: "text" };
 import frameCss from "./web/frame.css" with { type: "text" };
 import { CCTRACE_MARK } from "./icons";
 import { UI_ICONS } from "./vendor/ui-icons";
@@ -5,7 +9,13 @@ import { UI_ICONS } from "./vendor/ui-icons";
 // The frame the trace page and the runs page share: one stylesheet
 // (tokens, bar, controls, menus), one bar, one theme preference.
 
-export const FRAME_CSS = frameCss;
+/** Both faces are variable and hold Latin; other scripts fall through to the
+ * system's. Inline, because a page is one file wherever it is opened. */
+const face = (family: string, asset: string) =>
+  `@font-face { font-family: "Atkinson Hyperlegible ${family}"; font-weight: 200 800; font-display: block; ` +
+  `src: url(data:font/woff2;base64,${readFileSync(asset).toString("base64")}) format("woff2"); }\n`;
+
+export const FRAME_CSS = face("Next", sansAsset) + face("Mono", monoAsset) + houseCss + frameCss;
 
 /** Runs in <head>, before first paint: a remembered theme must not flash. */
 export const PREFS_SCRIPT = `(function () {

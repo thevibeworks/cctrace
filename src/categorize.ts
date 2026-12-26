@@ -15,15 +15,15 @@ export interface CatMeta {
  * noise the grays.
  */
 export const CATEGORIES: CatMeta[] = [
-  { id: "messages", label: "Messages", color: "#4a8fdb" },
-  { id: "tokens", label: "Count Tokens", color: "#86b6ef" },
-  { id: "usage", label: "Usage/Credits", color: "#c39b2b" },
-  { id: "oauth", label: "OAuth", color: "#8e6bd9" },
-  { id: "mcp", label: "MCP", color: "#1baf7a" },
-  { id: "bootstrap", label: "Bootstrap", color: "#3f9d8f" },
-  { id: "telemetry", label: "Telemetry", color: "#737373" },
-  { id: "external", label: "External", color: "#c5621b" },
-  { id: "other", label: "Other", color: "#8a8a83" },
+  { id: "messages", label: "Messages", color: "var(--ink)" },
+  { id: "tokens", label: "Count Tokens", color: "var(--d-steel)" },
+  { id: "usage", label: "Usage/Credits", color: "var(--d-slate)" },
+  { id: "oauth", label: "OAuth", color: "var(--d-plum)" },
+  { id: "mcp", label: "MCP", color: "var(--d-teal)" },
+  { id: "bootstrap", label: "Bootstrap", color: "var(--d-blue)" },
+  { id: "telemetry", label: "Telemetry", color: "var(--line-2)" },
+  { id: "external", label: "External", color: "var(--w2)" },
+  { id: "other", label: "Other", color: "var(--w1)" },
 ];
 
 /**

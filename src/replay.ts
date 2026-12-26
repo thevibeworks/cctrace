@@ -1,3 +1,4 @@
+import { toolWeight } from "./shape";
 import {
   loopTurns,
   threadTimeSplit,
@@ -257,8 +258,17 @@ export function sessionLanes(threads: any[], pairOf: any): any {
         const g = split.byPair[p.id];
         if (g && g.tools != null) {
           const names: string[] = [];
-          for (const c of oc.calls) names.push(c.name);
-          out.tools.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id, names, count: names.length });
+          // The heaviest call says how much the gap touched the world, and
+          // how many of them changed something says how far (src/shape.ts).
+          let weight = 0;
+          let changed = 0;
+          for (const c of oc.calls) {
+            names.push(c.name);
+            const w = toolWeight(c.name, c.input);
+            if (w > weight) weight = w;
+            if (w === 4) changed++;
+          }
+          out.tools.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id, names, count: names.length, weight, changed });
           mark(g.t0, g.t1);
         } else if (g && g.waiting != null) {
           out.waiting.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id });

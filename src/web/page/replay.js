@@ -336,13 +336,13 @@ function renderReplayStrip(force) {
     const p = pairOf(pairId);
     return p ? pairEndMs(p) : fallback;
   };
-  const bar = (cls, a, b, seek, tip, li, ln) => {
+  const bar = (cls, a, b, seek, tip, li, ln, h) => {
     const x0 = px(a), x1 = px(b);
     // .w24 gates the labels on REAL pixels: an unmeasured frame says
     // nothing rather than guessing what fits.
     const wide = frameW > 0 && (x1 - x0) / 100 * sc.px >= 24;
     return '<span class="rp-span ' + cls + (wide ? ' w24' : '') +
-      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%"' +
+      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%' + (h ? ';--h:' + h + '%' : '') + '"' +
       ' data-tip="' + escapeHtml(tip) + '">' +
       (li ? '<span class="rp-lbl i">' + escapeHtml(li) + '</span>' : '') +
       (ln ? '<span class="rp-lbl n">' + escapeHtml(ln) + '</span>' : '') + '</span>';
@@ -367,13 +367,13 @@ function renderReplayStrip(force) {
   // is minutes and hours, never seconds). The label is ANCHORED inside
   // the track: a break against either edge (the cursor sitting hours
   // past the thread's last pair puts one there) would otherwise centre
-  // its label half off screen and read as "\u29f8\u29f8 8h 2".
+  // its label half off screen.
   const skipBoxes = [];
   for (const s of sc.segs) {
     if (s.kind !== 'break') continue;
     const l = s.x0 / sc.px * 100, w = (s.x1 - s.x0) / sc.px * 100;
     const skipped = fmtSpanCoarse(s.t1 - s.t0);
-    const lw = ('\u29f8\u29f8 ' + skipped).length * 6 + 4;   // 10px monospace
+    const lw = skipped.length * 6 + 4;   // 10px monospace
     let cls = '', at = (s.x0 + s.x1) / 2, lo = at - lw / 2;
     if (sc.px - s.x1 <= 40) { cls = ' at-end'; at = s.x1; lo = at - lw; }
     else if (s.x0 <= 40) { cls = ' at-start'; at = s.x0; lo = at; }
@@ -385,7 +385,7 @@ function renderReplayStrip(force) {
     if (room) axis += '<span class="rp-bk' + cls + '" style="left:' + (at / sc.px * 100).toFixed(3) + '%"' +
       ' data-tip="' + escapeHtml('idle \u00b7 ' + skipped + '\n' + clock(s.t0) + ' \u2013 ' + fmtTime(new Date(s.t1)) +
         '\n---\n> nothing on this thread\u2019s wire; the axis skips it') + '">' +
-      '\u29f8\u29f8 ' + escapeHtml(skipped) + '</span>';
+      escapeHtml(skipped) + '</span>';
   }
   // The ruler is stepped PER BUSY SEGMENT, over that segment's own time
   // and its own pixels: stepping it over the whole extent would pick the
@@ -479,8 +479,10 @@ function renderReplayStrip(force) {
     const tip = 'tools \u00b7 ' + g.count + ' call' + (g.count === 1 ? '' : 's') + '\n' + clock(g.t0) +
       '\n' + fmtSpan(g.t1 - g.t0) + (uniq.length ? '\n' + uniq.join(', ') : '') +
       '\n---\n> one gap covers parallel calls: the wire has no per-call time';
-    tools += bar('tools' + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
-      uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '));
+    // One changed thing is a tall cell, more of them taller: ccx's scale.
+    const kind = g.weight === 4 ? ' edit' : g.weight === 2 ? ' look' : '';
+    tools += bar('tools' + kind + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
+      uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '), g.weight === 4 ? Math.min(60 + 10 * (32 - Math.clz32(g.changed)), 100) : 0);
   }
   for (const g of L.waiting) {
     if (hidden(g.t0, g.t1)) continue;
@@ -529,7 +531,11 @@ function renderReplayStrip(force) {
   // lanes collapse to the clock row, which stays the reopen target.
   let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="' + (rpFull ? 'Fold' : 'Open') + ' the tape" title="' + (rpFull ? 'Fold the tape' : 'Open the tape to its full lanes') + '">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
     '<span class="rp-glbl rp-gl-act">activity</span><span class="rp-glbl rp-gl-full">model</span><span class="rp-glbl rp-gl-full">tools</span>';
-  let body = lane('turns', turns) + lane('model', model) + lane('tools', tools);
+  let you = '';
+  // A prompt often sits exactly where skipped time ends; that edge is shown.
+  const inBreak = (t) => sc.segs.some(s => s.kind === 'break' && t > s.t0 && t < s.t1);
+  for (const x of L.human) if (x.t >= span.t0 && x.t <= span.t1 && !inBreak(x.t)) you += '<i class="rp-you' + oth(x.threadKey) + '" style="left:' + pct(x.t) + '%"></i>';
+  let body = lane('turns', turns) + lane('model', model) + lane('tools', tools) + lane('you', you);
   const nrows = Math.max(1, arows.length);
   for (let i = 0; i < nrows; i++) {
     gut += '<span class="rp-glbl rp-gl-full">' +

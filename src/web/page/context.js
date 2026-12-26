@@ -176,7 +176,7 @@ let tjPage = 0;
 let tjPageKey = '';
 const TJ_PAGE_SIZE = 200;
 // The record kinds wear the inks of the categories they become in the window.
-const TJ_KIND_COLOR = { system: '#8e6bd9', user: '#1e9e3c', context: '#c5621b', assistant: '#4a8fdb', tool: '#1baf7a' };
+const TJ_KIND_COLOR = { system: 'var(--d-slate)', user: 'var(--you)', context: 'var(--d-plum)', assistant: 'var(--d-blue)', tool: 'var(--d-teal)' };
 const TJ_KINDS = ['all', 'user', 'context', 'assistant', 'tool'];
 
 function tjBadge(r) {

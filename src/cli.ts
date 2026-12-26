@@ -5,6 +5,7 @@ import { mkdirSync, existsSync, unlinkSync, writeFileSync, statSync, readFileSyn
 import { spawn, type ChildProcess } from "child_process";
 import { createServer, renderSnapshot, verifySnapshot } from "./server";
 import { bindOptions, bindTo, type BindOptions } from "./guard";
+import { fillShapes } from "./shapes";
 import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type Capturer } from "./capture";
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
@@ -83,7 +84,7 @@ const SUBCOMMANDS = new Set(["view", "clean", "merge", "compress", "purge", "com
 const SUBCOMMAND = SUBCOMMANDS.has(ARGV_HEAD) ? ARGV_HEAD : null;
 // Internal detached helpers (`cctrace __seal <job>`, `__seal-part <file>`):
 // skip client/flag parsing entirely — a run spawns them, nobody types them.
-const IS_SEAL = ARGV_HEAD === "__seal" || ARGV_HEAD === "__seal-part";
+const IS_SEAL = ARGV_HEAD === "__seal" || ARGV_HEAD === "__seal-part" || ARGV_HEAD === "__shapes";
 // A leading client word picks who gets traced: `cctrace codex -- exec ...`.
 // Omitted (or "claude") keeps the original grammar; the rest parses the same.
 const CLIENT_SELECTED = !SUBCOMMAND && ARGV_HEAD in CLIENTS;
@@ -1788,6 +1789,7 @@ interface RunOpts {
 
 interface LogSink {
   meter?: RunMeter;
+  shapeTo?: (fn: (shape: string) => void) => void;
   onPair: (pair: TracePair) => void;
   /** A forwarded model call with no response yet — live state only. */
   onStart: (start: TraceStart) => void;
@@ -1849,9 +1851,12 @@ function makeLogSink(
   // dies leaves the part plain, and the exit seal picks it up.
   const traceLog = createTraceLog(logFile, { meter, onPart: (part) => { if (!opts.noCompress) spawnDetached(["__seal-part", resolve(part)]); } });
   const summary = createTraceSummary({ wire: wireTables(), pricing: pricingCatalog(DATA_DIR) });
+  let onShape: ((shape: string) => void) | undefined;
 
   return {
     meter,
+    /** Who hears the run's shape as it grows (its registry entry). */
+    shapeTo: (fn: (shape: string) => void) => { onShape = fn; },
     onPair: (pair: TracePair) => {
       // Label who produced this traffic — the one choke point every pair
       // passes through, so the file and the live UI can't disagree.
@@ -1860,6 +1865,7 @@ function makeLogSink(
       catch (err) { summary.miss(err); throw err; }
       const start = meter ? Bun.nanoseconds() : 0;
       summary.add(pair);
+      onShape?.(summary.shape());
       if (!opts.liveMode) collected.push(pair);
       ingest?.(pair);
       meter?.published(start);
@@ -2483,6 +2489,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
 
   const sink = makeLogSink(opts, logFile, htmlFile, ingest, ingestStart);
   ownLog = sink.log;
+  sink.shapeTo?.((shape) => liveInstance?.note({ shape }));
   const targetHost = process.env.ANTHROPIC_BASE_URL
     ? new URL(process.env.ANTHROPIC_BASE_URL).host
     : "api.anthropic.com";
@@ -2702,6 +2709,10 @@ async function main() {
   // exits.
   if (ARGV_HEAD === "__seal") {
     await runSealJobs(RAW_ARGV.slice(1));
+    process.exit(0);
+  }
+  if (ARGV_HEAD === "__shapes") {
+    await fillShapes(DATA_DIR);
     process.exit(0);
   }
   if (ARGV_HEAD === "__seal-part") {

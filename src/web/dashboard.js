@@ -227,7 +227,7 @@ function copyButton(path) {
 
 // One grid for the header and every row, so a column is a column. The
 // project column goes when the group already says it.
-var COLUMNS = [['', 'r-mark'], ['Run', 'r-title'], ['Project', 'r-proj'], ['Ran', 'r-num r-ran'], ['Requests', 'r-num r-req'],
+var COLUMNS = [['', 'r-mark'], ['Shape', 'r-shape'], ['Run', 'r-title'], ['Project', 'r-proj'], ['Ran', 'r-num r-ran'], ['Requests', 'r-num r-req'],
   ['Tokens', 'r-num r-tok'], ['Cost', 'r-num r-cost'], ['Size', 'r-num r-size'], ['Ended', 'r-num r-when'], ['', 'r-act']];
 function headRow() {
   var row = el('div', 'run run-head');
@@ -246,6 +246,9 @@ function runRow(i) {
     return c;
   };
   row.appendChild(clientMark(i.client)).className = 'runid-mark r-mark';
+  // Digits and 'u' in, geometry out: the one cell that is markup. Never
+  // measured is a hollow cell; measured and empty (no model call) is blank.
+  cell('r-shape').innerHTML = isViewer(i) || i.shape === '' ? '' : shapeSvg(i.shape || '');
   var name = runTitle(i);
   cell('r-title' + (name ? '' : ' r-none'), name || traceName(i) || 'No prompt recorded');
   cell('r-proj', projectName(i), projectParts(i).full);

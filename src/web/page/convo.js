@@ -249,7 +249,10 @@ function renderAsk(t, turn, vi, place, ts, opts) {
   const notes = opts.hoisted ? [] : parts.notes;
   const body = (parts.cmd ? '<div class="ask-cmd mono">' + escapeHtml(parts.cmd) + '</div>' : '') +
     renderBlockRun(parts.blocks, (b) => renderBlockS(b, opts.results, false));
-  return open + (body ? '<div class="ask">' + (ts ? '<time class="mono" title="' + fmtDateTime(new Date(ts * 1000)) + '">' + fmtTime(new Date(ts * 1000)).slice(0, 5) + '</time>' : '') + body + '</div>' : '') +
+  // A sentence is a heading; a page of instructions is text.
+  const words = parts.blocks.reduce((s, b) => s + (b && b.text || ''), '');
+  const long = words.length > 220 || words.trim().split('\n').length > 3;
+  return open + (body ? '<div class="ask' + (long ? ' long' : '') + '">' + (ts ? '<time class="mono" title="' + fmtDateTime(new Date(ts * 1000)) + '">' + fmtTime(new Date(ts * 1000)).slice(0, 5) + '</time>' : '') + body + '</div>' : '') +
     noteLine(notes) + '</div></div>';
 }
 

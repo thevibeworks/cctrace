@@ -878,6 +878,11 @@ export function buildSession(pairs: any[], wire?: any): any {
       } else if (!t.tools.length && t.turns.length <= 2 && /concise[^.]*title|naming a coding session/i.test(sysText)) {
         t.kind = "utility";
         t.label = "title generation";
+      } else if (t.tools.length === 1 && t.turns.length <= 2 && /performing a web search tool use/.test(sysText)) {
+        // The WebSearch tool is a model call of its own, whose "prompt" the
+        // client writes. It is work of the step that searched, not an ask.
+        t.kind = "utility";
+        t.label = "web search";
       } else if (auxOnly) {
         t.kind = "utility";
         t.label = hdr(spine, "x-claude-1p-request-class") === "summary-extraction" ? "summary extraction" : "side query";
@@ -1254,7 +1259,10 @@ export function cwdFromText(s: any): string {
  *                    just continues its current work
  *   "notification" — "[SYSTEM NOTIFICATION - NOT USER INPUT]" automated
  *                    wakeups (task done, scheduled); these START real
- *                    agent work, so they head a turn — a CLI-authored one
+ *                    agent work, so they head a turn — a CLI-authored one.
+ *                    Also "[Cross-session delivery notice]"
+ *   "compaction"   — the instructions Claude Code sends to have a long
+ *                    conversation summarized
  * Continuation summaries are NOT listed: they open a resumed thread and
  * are tagged separately. Returns the kind or "".
  */
@@ -1263,7 +1271,9 @@ export function harnessPrompt(text: any): string {
   if (t.lastIndexOf("The user stepped away and is coming back.", 0) === 0) return "recap";
   if (t.lastIndexOf("Tool loaded", 0) === 0) return "tool-load";
   if (t.lastIndexOf("[SYSTEM NOTIFICATION", 0) === 0) return "notification";
+  if (t.lastIndexOf("[Cross-session delivery notice]", 0) === 0) return "notification";
   if (t.lastIndexOf("The task tools haven't been used recently", 0) === 0) return "reminder";
+  if (/^CRITICAL: Respond with TEXT ONLY\. Do NOT call any tools\./.test(t)) return "compaction";
   return "";
 }
 

@@ -787,7 +787,7 @@ describe("the session rail's spine", () => {
   test("the outline lights the turn under the reading position", () => {
     const html = getLiveHtml({});
     expect(html).toContain("function syncOutlineCur()");
-    expect(html).toContain(".orow.cur {");
+    expect(html).toContain(".orow.cur, .orow.picked {");
   });
 });
 
@@ -1101,7 +1101,7 @@ describe("the bar", () => {
     const dashTabs = [...dashBar.matchAll(/class="tab[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1]);
     expect(dashTabs.slice(0, 4)).toEqual(["Session", "Context", "Requests", "Runs"]);
     // both pages read the same frame stylesheet
-    const token = "--bar: 44px;";
+    const token = "--rack:";
     expect(html).toContain(token);
     expect(dash).toContain(token);
   });
@@ -1132,7 +1132,7 @@ describe("the recorded request row", () => {
     expect(html).toContain('class="pen"');
     expect(html).toContain("drawn on a 30s scale"); // the scale is stated once, in the header
     // grouped under the ask it served, which links to it
-    expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr">1<\/span><span class="rq-ask">hi</);
+    expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr"><b>1<\/b><\/span><span class="rq-ask">hi</);
   });
 
   test("two conversations that ran at once are never filed under each other", () => {
@@ -1980,7 +1980,8 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(breaks).toContain("width:2.000%"); // 28px of 1400
     // the clock row names what was skipped, coarsely — a break is minutes
     const axis = page.els["rp-axis"].innerHTML as string;
-    expect(axis).toContain("⧸⧸ 10m");
+    // no glyph beside it: ⧸⧸ is an empty box in most fonts, and the hatch says it
+    expect(axis).toContain(">10m</span>");
     // ...and the WORK is still ruled at the step its own width earns: the
     // ladder is picked per busy segment (two 2s stretches), never over the
     // 10-minute extent — which would rule the whole strip with two ticks.

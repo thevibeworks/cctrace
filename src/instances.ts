@@ -56,12 +56,17 @@ export interface InstanceInfo {
   tokensIn?: number;
   tokensOut?: number;
   costUsd?: number;
+  /** The run at a glance, on live entries too (src/shape.ts). Absent = never
+   * measured; "" = no model call. */
+  shape?: string;
   performance?: import("./perf-run").RunPerformance;
 }
 
 export interface InstanceHandle {
   /** Merge fields into the registry entry (e.g. sessionId once known). */
   update(patch: Partial<InstanceInfo>): void;
+  /** Merge fields that can wait for the next heartbeat to be written. */
+  note(patch: Partial<InstanceInfo>): void;
   /** The entry as currently written — served at /api/self. */
   snapshot(): InstanceInfo;
   unregister(): void;
@@ -132,6 +137,7 @@ export function registerInstance(
       current = { ...current, ...patch };
       write();
     },
+    note(patch) { current = { ...current, ...patch }; },
     snapshot: () => ({ ...current }),
     unregister() {
       clearInterval(beat);

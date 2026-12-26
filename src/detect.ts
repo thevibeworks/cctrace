@@ -25,11 +25,14 @@ export function isNativeBinary(filePath: string): boolean {
 
 export function resolveClaudeBashWrapper(claudePath: string): string | null {
   try {
-    const content = readFileSync(claudePath, "utf-8");
-    if (content.startsWith("#!/bin/bash") || content.startsWith("#!/bin/sh")) {
-      const execMatch = content.match(/exec\s+"([^"]+)"/);
-      if (execMatch?.[1]) return execMatch[1];
-    }
+    // A native Claude can be hundreds of MB. Check the shebang before
+    // allocating a string for it (even when --mode was explicitly set).
+    const fd = openSync(claudePath, "r");
+    const prefix = Buffer.alloc(12);
+    try { readSync(fd, prefix, 0, prefix.length, 0); }
+    finally { closeSync(fd); }
+    if (!/^#!\/bin\/(?:ba)?sh\b/.test(prefix.toString())) return null;
+    return readFileSync(claudePath, "utf-8").match(/exec\s+"([^"]+)"/)?.[1] ?? null;
   } catch { /* not a text file */ }
   return null;
 }

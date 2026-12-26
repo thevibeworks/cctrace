@@ -28,7 +28,36 @@ export function classifyUpstreamError(error: unknown): Pick<TransportFailure, "k
   return { kind, code, message: MESSAGES[kind] };
 }
 
+/** Optional pin for environments where an implicit route is unsafe.
+ * Validate before the client starts. Never print a malformed URL. */
+export function requiredProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env.CCTRACE_REQUIRED_PROXY;
+  if (raw === undefined) return;
+  try {
+    const p = new URL(raw);
+    if (p.protocol === "http:" && p.hostname && p.pathname === "/" && !p.username && !p.password && !p.search && !p.hash)
+      return p.origin;
+  } catch {}
+  throw new Error("CCTRACE_REQUIRED_PROXY must be an HTTP proxy address without credentials, like http://127.0.0.1:7890");
+}
+
+/** The environment a pinned run gives itself. NO_PROXY stays empty here: Bun
+ * applies it even to an explicit fetch({ proxy }) and matches more than the
+ * names in it (llm.localhost, "localhost."), so any entry is a way out. */
+export function pinnedEnv(pin: string): Record<string, string> {
+  const env: Record<string, string> = { NO_PROXY: "", no_proxy: "" };
+  for (const key of ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]) env[key] = env[key.toLowerCase()] = pin;
+  return env;
+}
+
+/** What the traced client gets on top: its own loopback stays direct. That
+ * never leaves the machine, and a dev server on localhost is not on the
+ * proxy's localhost. */
+export const PINNED_CLIENT_ENV = { NO_PROXY: "localhost,127.0.0.1,::1", no_proxy: "localhost,127.0.0.1,::1" };
+
 export function upstreamRoute(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  const pin = requiredProxy(env);
+  if (pin) return pin;
   const target = new URL(url);
   const bypass = (env.NO_PROXY || env.no_proxy || "").split(",").map((s) => s.trim().toLowerCase());
   if (bypass.some((s) => s === "*" || s === target.hostname || s === target.host ||
@@ -64,6 +93,7 @@ export function createUpstream(opts: {
   sleep?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
   report?: (line: string) => void;
 } = {}) {
+  const pin = requiredProxy();
   // Bun gives up on a server that is silent for 5 minutes. How long to wait
   // for a model is the client's call: it hangs up when it has had enough.
   const send = opts.fetch ?? ((url, init) => fetch(url, { ...init, timeout: false } as RequestInit));
@@ -74,19 +104,26 @@ export function createUpstream(opts: {
   let recorderFailed = false;
 
   return {
-    async fetch(url: string, init: RequestInit, modelCall: boolean): Promise<Response> {
+    async fetch(url: string, init: RequestInit, modelCall: boolean, timing?: { attempts: number }): Promise<Response> {
       const start = now();
-      const via = upstreamRoute(url);
+      const via = pin ?? upstreamRoute(url);
       const route = `${new URL(url).host} via ${via}`;
       let attempts = 0;
       for (;;) {
         attempts++;
+        if (timing) timing.attempts = attempts;
         const controller = new AbortController();
         const abort = () => controller.abort(init.signal?.reason);
         init.signal?.addEventListener("abort", abort, { once: true });
         try {
           init.signal?.throwIfAborted();
-          const response = await send(url, { ...init, signal: controller.signal, ...(attempts > 1 ? { keepalive: false } : {}) });
+          // A library caller or a later env change must not defeat the pin.
+          if (pin && (process.env.NO_PROXY || process.env.no_proxy)) {
+            throw Object.assign(new Error("Proxy bypass is disabled"), { code: "CCTRACE_NO_PROXY" });
+          }
+          const response = await send(url, { ...init, signal: controller.signal,
+            ...(pin ? { proxy: pin, redirect: "manual" as const } : {}),
+            ...(attempts > 1 ? { keepalive: false } : {}) });
           // Once streaming starts, captureTee owns disconnect/drain behavior.
           init.signal?.removeEventListener("abort", abort);
           const streak = failures.get(route);

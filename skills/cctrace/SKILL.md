@@ -40,6 +40,7 @@ cctrace --no-compress            # leave the trace plain .jsonl at exit (default
 cctrace --live-bodies full       # keep every request body in the live server (default: folded)
 cctrace --live-body-mb 128       # live request-body budget in MB (default: 64)
 cctrace --upstream-retry 0       # disable the 30s retry window for pre-send model failures
+cctrace --perf summary           # stream timings per call, without the per-chunk list (default: chunks)
 cctrace --version                # print version (+ newer version if known)
 cctrace --no-update-check        # skip the daily npm version check / prompt
 cctrace codex -- exec "..."      # trace the OpenAI Codex CLI instead
@@ -47,6 +48,11 @@ cctrace grok -- -p "..."         # trace the Grok CLI
 cctrace kimi                     # trace the Kimi Code CLI (all non-Claude use mitm)
 cctrace opencode -- run "..."    # trace opencode across all its providers
 ```
+
+To answer "why was this slow" or "is it the tracer", run `cctrace perf [target] --json`:
+per model, first output, tokens per second, gaps between chunks and the time spent in
+cctrace, no content. `--chunks` gives one CSV row per chunk. `CCTRACE_REQUIRED_PROXY=http://host:port`
+makes a run fail rather than leave that proxy. Fields and limits: [performance](https://github.com/thevibeworks/cctrace/blob/main/docs/performance.md).
 
 A traced session tells its child processes where the capture lives: the
 spawned CLI (and its statuslines, hooks, and nested agents) sees

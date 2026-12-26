@@ -20,6 +20,8 @@ export interface ResponseData {
   firstByteMs?: number;
   /** ms from request arrival to the first streamed token event (model calls). */
   firstTokenMs?: number;
+  /** Monotonic model-call timings, present only on instrumented captures. */
+  perf?: import("./performance").StreamPerformance;
   /** The upstream stream errored before finishing; body holds what arrived. */
   truncated?: boolean;
 }

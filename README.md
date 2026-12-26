@@ -23,6 +23,7 @@ opencode**; [capture coverage varies by client](docs/clients.md).
 - **What filled the context?** Inspect instructions, tool schemas, and tool results over time. See what compaction changed.
 - **Where did the tokens go?** Check cache behavior and estimated cost, within a session or across runs.
 - **What actually went out?** Open captured requests and responses, including first-party traffic beyond model calls.
+- **Where did the time go?** See each call's [wait, stream, pauses and the share that was cctrace](docs/performance.md).
 
 ## Quick start
 
@@ -41,6 +42,7 @@ cctrace codex                        # also: grok, kimi, opencode
 cctrace view                         # reopen a saved session
 cctrace doctor                       # diagnose the current or latest context
 cctrace insights --scan              # inspect usage and caching across runs
+cctrace perf                         # how fast the calls were, and what tracing them cost
 cctrace export                       # export a session as Markdown
 ```
 

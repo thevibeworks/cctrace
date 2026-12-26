@@ -1,7 +1,8 @@
 import { categorizeUrl } from "./categorize";
-import { redactPair } from "./redact";
+import { redactCapture } from "./redact";
+import { StreamMeter, type PerfMode } from "./performance";
 import { extractEffort } from "./summarize";
-import { captureTee, decodeBodyForTrace } from "./stream";
+import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream } from "./stream";
 import { createUpstream, UpstreamError } from "./upstream";
 import type { TracePair, TraceStart } from "./types";
 
@@ -18,6 +19,7 @@ export interface ProxyConfig {
   onStart?: (start: TraceStart) => void;
   logAll?: boolean;
   retryMs?: number;
+  perf?: PerfMode;
 }
 
 export interface ProxyServer {
@@ -36,7 +38,7 @@ export function startProxy(config: ProxyConfig): ProxyServer {
 
   // Single redaction choke point — no pair reaches a sink unredacted.
   const forward = createUpstream({ retryMs: config.retryMs });
-  const onPair = (pair: TracePair) => forward.record(() => config.onPair(redactPair(pair)));
+  const onPair = (pair: TracePair) => forward.record(() => config.onPair(redactCapture(pair)));
 
   // Live state, not a pair: only a MESSAGES-category request is a "the model
   // is thinking" moment (a count_tokens probe is not). Same predicate the
@@ -61,10 +63,13 @@ export function startProxy(config: ProxyConfig): ProxyServer {
     error: (err) => new Response(`cctrace capture error: ${err.message}`, { status: 502 }),
 
     async fetch(req) {
+      const startNs = Bun.nanoseconds();
       const url = new URL(req.url);
       const targetUrl = `${scheme}://${targetHost}${url.pathname}${url.search}`;
       const shouldLog = logAll || url.pathname.includes("/v1/messages");
       const startTime = Date.now();
+      const modelCall = categorizeUrl(targetUrl) === "messages";
+      const meter = shouldLog && modelCall && config.perf !== "off" ? new StreamMeter(startNs, config.perf ?? "chunks") : undefined;
       // Minted before the forward so the live `start` event and the pair that
       // eventually lands carry the SAME id (see mitm.ts).
       let captureId = "";
@@ -83,8 +88,14 @@ export function startProxy(config: ProxyConfig): ProxyServer {
       if (req.body && req.method !== "GET" && req.method !== "HEAD") {
         // Raw bytes for the upstream, decoded copy for the trace — a text
         // round trip corrupts compressed request bodies (see mitm.ts).
+        const readAt = meter?.us() ?? 0;
         fwdBody = new Uint8Array(await req.arrayBuffer());
+        const decodeAt = meter?.us() ?? 0;
         if (shouldLog) reqBody = decodeBodyForTrace(fwdBody, reqHeaders["content-encoding"]);
+        if (meter) {
+          meter.bodyReadUs = decodeAt - readAt;
+          meter.decodeUs = meter.us() - decodeAt;
+        }
       }
       const reqBytes = fwdBody && fwdBody.length ? { bodyBytes: fwdBody.length } : {};
 
@@ -94,13 +105,15 @@ export function startProxy(config: ProxyConfig): ProxyServer {
       let upstreamRes: Response;
       if (shouldLog) emitStart(captureId, req.method, targetUrl, startTime / 1000, reqBody);
       try {
+        if (meter) meter.dispatchUs = meter.us();
         upstreamRes = await forward.fetch(targetUrl, {
           method: req.method,
           headers: fetchHeaders,
           body: fwdBody,
           redirect: "follow",
           signal: req.signal,
-        }, categorizeUrl(targetUrl) === "messages");
+        }, modelCall, meter);
+        if (meter) meter.headersUs = meter.us();
       } catch (err) {
         if (shouldLog) {
           onPair({
@@ -164,7 +177,7 @@ export function startProxy(config: ProxyConfig): ProxyServer {
         });
       }
 
-      const { stream: clientStream, captured } = captureTee(upstreamRes.body);
+      const { stream: clientStream, captured } = captureTee(upstreamRes.body, { meter });
       const resStatus = upstreamRes.status;
       const resHeaders = Object.fromEntries(fwdHeaders.entries());
       const ct = upstreamRes.headers.get("content-type") || "";
@@ -200,15 +213,14 @@ export function startProxy(config: ProxyConfig): ProxyServer {
             ...(resBody !== undefined ? { body: resBody } : {}),
             ...(resBodyRaw !== undefined ? { bodyRaw: resBodyRaw } : {}),
             ...(bytes > 0 ? { bodyBytes: bytes } : {}),
-            ...(firstByteAt !== undefined ? { firstByteMs: firstByteAt - startTime } : {}),
-            ...(firstTokenAt !== undefined ? { firstTokenMs: firstTokenAt - startTime } : {}),
+            ...bodyTimings(startTime, meter, firstByteAt, firstTokenAt),
             ...(complete ? {} : { truncated: true }),
           },
-          duration: Date.now() - startTime,
+          duration: meter ? meter.durationMs() : Date.now() - startTime,
           loggedAt: new Date().toISOString(),
         };
 
-        onPair(pair);
+        return recordAfterStream(pair, modelCall && pending.size <= 16, onPair);
       }).catch(() => {}).finally(() => {
         pending.delete(capture);
       });

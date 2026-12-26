@@ -1,5 +1,6 @@
 import type { TracePair } from "./types";
 import { CATEGORIES, categorizeUrl } from "./categorize";
+import { fmtUs, streamRate, originReportedMs, localUs, chunkLabel, timingSection } from "./perf-view";
 import { clientLabel, wireTables } from "./clients";
 import { CLIENT_ICONS } from "./icons";
 import { UI_ICONS } from "./vendor/ui-icons";
@@ -209,6 +210,7 @@ export interface PageMeta {
 // page files in src/web/page/ call them by name.
 const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
   parseSse, fmtCompact, fmtBytes, fmtMs, extractLatency, extractSizes,
+  fmtUs, streamRate, originReportedMs, localUs, chunkLabel, timingSection,
   shortModel, extractMessageInfo, extractCallInfo, extractSessionId, wireDialect, openaiInput,
   openaiCompleted, openaiBlocks, normalizeOpenaiTurns, openaiSystemText, openaiTools, openaiFirstUserText,
   extractOpenaiInfo, extractTokenCount, extractUsageInfo, assembleAssistant, hasCacheControl, summarizeCache,

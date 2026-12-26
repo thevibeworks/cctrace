@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.56.0
+
+- cctrace starts in 27 ms instead of 1,365 ms and peaks at 37 MB instead of 1,023 MB (medians of 6 starts, Linux arm64). It read the whole Claude binary as text to see whether it was a shell wrapper; it reads 12 bytes now.
+- A call's request panel has a Timing section: the wait for headers, the wait for the first output, the streaming, and how much of it was cctrace. Its chunk line counts the gaps of 250 ms or more and opens to a plot of every chunk's gap, with a slider.
+- `cctrace perf [target]` says how fast a run's model calls were, per model: first output, tokens per second, gaps between chunks, time in cctrace, and what tracing the run cost in CPU, memory and disk. `--json` has every metric, `--chunks` one CSV row per chunk. It reads old traces too, without the chunk figures.
+- `--perf chunks|summary|off` (or `CCTRACE_PERF`) sets what a run records. The default, chunks, adds 0.6 to 1.3% to a live trace and 1.8 to 2.9% to its archive (four real traces). Timings are numbers only.
+- The last event of a reply reaches the client sooner: the stream is closed before the call is redacted and written to the trace. Median delay 1.03 -> 0.23 ms on 8 KiB requests and 2.98 -> 0.19 ms on 3 MiB ones. Tracing adds 1 to 2 ms to an ordinary call and about 7 ms to a 3 MiB one (36 paired rounds offline, docs/performance.md).
+- Fixed: the speed of a call counted thinking that was not shown, and replies that arrived in one burst. The fastest call of one real Claude trace read 159,667 tokens per second and now reads 855. Codex calls that show a reasoning summary have no speed, because nothing says when the reasoning ended.
+- `CCTRACE_REQUIRED_PROXY=http://host:port` sends everything a run forwards through that proxy or fails. `NO_PROXY` opens no way around it, and `--bypass-host` and `--mode node` are refused. The agent's own tools still reach `localhost` directly.
+- Fixed: a request opened in the moment its part of a long run was being archived read as missing (1 in 9 staged runs, since 0.55).
+- Fixed: with an IPv6 upstream proxy (`http://[::1]:7890`) every tunnel failed.
+- Fixed: a call whose request body was folded said "stream no".
+- A client named after a flag (`cctrace --no-open codex`) is told where it goes instead of to pass it to Claude.
+
 ## 0.55.1
 
 - Fixed: two cctrace processes archiving the same trace could delete it. One that saw the file grow removed the archive the other had just finished, after the other had removed the original (seen in up to 2 of 5 staged runs, since 0.41). An archive is now checked before it takes its name, and never replaces one it did not read.

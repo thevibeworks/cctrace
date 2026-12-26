@@ -4,10 +4,11 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { isInterceptHost, hostInSet, generateHostCert } from "./certs";
 import { categorizeUrl, isModelCallPath } from "./categorize";
-import { redactPair } from "./redact";
+import { redactCapture } from "./redact";
+import { StreamMeter, type PerfMode } from "./performance";
 import { extractEffort } from "./summarize";
-import { captureTee, decodeBodyForTrace } from "./stream";
-import { createUpstream, UpstreamError } from "./upstream";
+import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream } from "./stream";
+import { createUpstream, requiredProxy, UpstreamError } from "./upstream";
 import type { TracePair, TraceStart } from "./types";
 
 export interface MitmConfig {
@@ -29,6 +30,7 @@ export interface MitmConfig {
   /** MITM every host (the pre-0.16 behavior) — --capture-external. */
   captureExternal?: boolean;
   retryMs?: number;
+  perf?: PerfMode;
 }
 
 export interface MitmServer {
@@ -69,7 +71,7 @@ export function externalBodyStub(droppedBytes: number, contentType?: string): un
  * when the URL carries credentials.
  */
 export function parseUpstreamProxy(): { host: string; port: number; auth?: string } | null {
-  const raw = process.env.HTTPS_PROXY || process.env.https_proxy ||
+  const raw = requiredProxy() || process.env.HTTPS_PROXY || process.env.https_proxy ||
     process.env.HTTP_PROXY || process.env.http_proxy || "";
   if (!raw) return null;
   try {
@@ -79,7 +81,7 @@ export function parseUpstreamProxy(): { host: string; port: number; auth?: strin
     const auth = u.username
       ? "Basic " + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64")
       : undefined;
-    return { host: u.hostname, port, ...(auth ? { auth } : {}) };
+    return { host: u.hostname.replace(/^\[|\]$/g, ""), port, ...(auth ? { auth } : {}) };
   } catch {
     return null;
   }
@@ -132,7 +134,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
   const logAll = config.logAll ?? true;
 
   const forward = createUpstream({ retryMs: config.retryMs });
-  const onPair = (pair: TracePair) => forward.record(() => config.onPair(redactPair(pair)));
+  const onPair = (pair: TracePair) => forward.record(() => config.onPair(redactCapture(pair)));
 
   // Live state, not a pair: only a MESSAGES-category request is a "the model
   // is thinking" moment (a count_tokens probe, oauth or telemetry is not).
@@ -173,9 +175,12 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
   // proxies fall through to a direct connect (unchanged pre-existing
   // behavior). NO_PROXY hosts always connect directly.
   const upstreamProxy = parseUpstreamProxy();
+  const pinned = requiredProxy();
+  if (pinned && !upstreamProxy) throw new Error("Required upstream proxy is unavailable");
   const noProxy = (process.env.NO_PROXY || process.env.no_proxy || "")
     .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const bypassProxy = (host: string) => {
+    if (pinned) return false;
     if (!upstreamProxy) return true;
     const h = host.toLowerCase();
     return noProxy.some((e) => e === "*" || h === e || h === e.replace(/^\./, "") || h.endsWith("." + e.replace(/^\./, "")));
@@ -184,6 +189,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
   // Shared fetch handler — used by both the static Anthropic TLS server
   // and dynamically created per-host TLS servers.
   function interceptFetch(req: Request): Response | Promise<Response> {
+    const startNs = Bun.nanoseconds();
     const hostHeader = req.headers.get("host") || "unknown";
     const parsedHost = parseConnectTarget(hostHeader, 0); // 0 = no port in the header
     const targetHost = parsedHost.host || "unknown";
@@ -231,6 +237,8 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
     }
 
     const doCapture = async (): Promise<Response> => {
+      const modelCall = categorizeUrl(targetUrl) === "messages";
+      const meter = shouldLog && modelCall && config.perf !== "off" ? new StreamMeter(startNs, config.perf ?? "chunks") : undefined;
       // The pair id is minted BEFORE the forward, so the live `start` event
       // and the pair that eventually lands carry the SAME id (the page drops
       // the open start when the pair arrives). pairCount counts the requests
@@ -246,10 +254,16 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
       if (req.body && req.method !== "GET" && req.method !== "HEAD") {
         // Raw bytes for the upstream, decoded copy for the trace — codex
         // zstd-compresses request JSON; a text round trip would corrupt it.
+        const readAt = meter?.us() ?? 0;
         fwdBody = new Uint8Array(await req.arrayBuffer());
+        const decodeAt = meter?.us() ?? 0;
         reqBody = !shouldLog ? null : enrolled || fwdBody.length <= EXTERNAL_BODY_CAP
           ? decodeBodyForTrace(fwdBody, reqHeaders["content-encoding"])
           : externalBodyStub(fwdBody.length, reqHeaders["content-type"]);
+        if (meter) {
+          meter.bodyReadUs = decodeAt - readAt;
+          meter.decodeUs = meter.us() - decodeAt;
+        }
       }
       const reqBytes = fwdBody && fwdBody.length ? { bodyBytes: fwdBody.length } : {};
 
@@ -261,13 +275,15 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
       let upstream: Response;
       if (shouldLog) emitStart(captureId, req.method, targetUrl, startTime / 1000, reqBody);
       try {
+        if (meter) meter.dispatchUs = meter.us();
         upstream = await forward.fetch(targetUrl, {
           method: req.method,
           headers: fetchHeaders,
           body: fwdBody,
           redirect: "manual",
           signal: req.signal,
-        }, categorizeUrl(targetUrl) === "messages");
+        }, modelCall, meter);
+        if (meter) meter.headersUs = meter.us();
       } catch (err) {
         if (shouldLog) {
           onPair({
@@ -306,7 +322,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
         return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: fwdHeaders });
       }
 
-      const { stream: clientStream, captured } = captureTee(upstream.body, enrolled ? {} : { maxBytes: EXTERNAL_BODY_CAP });
+      const { stream: clientStream, captured } = captureTee(upstream.body, { meter, maxBytes: enrolled ? undefined : EXTERNAL_BODY_CAP });
       const resStatus = upstream.status;
       const resHeaders: Record<string, string> = {};
       fwdHeaders.forEach((v, k) => { resHeaders[k] = v; });
@@ -324,7 +340,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
           } catch { resBodyRaw = text; }
         }
 
-        onPair({
+        const pair: TracePair = {
           id: captureId,
           request: { timestamp: startTime / 1000, method: req.method, url: targetUrl, headers: reqHeaders, body: reqBody, ...reqBytes },
           response: {
@@ -334,13 +350,13 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
             ...(resBody !== undefined ? { body: resBody } : {}),
             ...(resBodyRaw !== undefined ? { bodyRaw: resBodyRaw } : {}),
             ...(bytes > 0 ? { bodyBytes: bytes } : {}),
-            ...(firstByteAt !== undefined ? { firstByteMs: firstByteAt - startTime } : {}),
-            ...(firstTokenAt !== undefined ? { firstTokenMs: firstTokenAt - startTime } : {}),
+            ...bodyTimings(startTime, meter, firstByteAt, firstTokenAt),
             ...(complete ? {} : { truncated: true }),
           },
-          duration: Date.now() - startTime,
+          duration: meter ? meter.durationMs() : Date.now() - startTime,
           loggedAt: new Date().toISOString(),
-        });
+        };
+        return recordAfterStream(pair, modelCall && pending.size <= 16, onPair);
       }).catch(() => {}).finally(() => { pending.delete(cap); });
       pending.add(cap);
 

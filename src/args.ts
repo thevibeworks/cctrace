@@ -1,4 +1,6 @@
+import { CLIENTS } from "./clients";
 import { parseArgs } from "util";
+import type { PerfMode } from "./performance";
 
 // CLI argument handling, split from cli.ts so it stays a pure, testable unit.
 //
@@ -15,6 +17,7 @@ export const CLI_OPTIONS = {
   static: { type: "boolean", short: "s" },
   mode: { type: "string" }, // auto | mitm | base-url | node
   "messages-only": { type: "boolean" },
+  perf: { type: "string" },
   "live-bodies": { type: "string" }, // folded | full (disk capture stays full)
   "live-body-mb": { type: "string" }, // retained request-body budget
   "upstream-retry": { type: "string" }, // retry window in seconds, 0 disables
@@ -43,7 +46,14 @@ export const CLI_OPTIONS = {
 /** A user-facing usage error: print the message and exit, no stack trace. */
 export class CliUsageError extends Error {}
 
-export function captureTuning(values: { "live-bodies"?: string; "live-body-mb"?: string; "upstream-retry"?: string }) {
+export function perfMode(value: string = "chunks"): PerfMode {
+  if (value === "chunks" || value === "summary" || value === "off") return value;
+  throw new CliUsageError("--perf must be chunks, summary or off");
+}
+
+export function captureTuning(values: { "live-bodies"?: string; "live-body-mb"?: string; "upstream-retry"?: string }): {
+  liveBodies: "full" | "folded"; liveBodyBytes: number; retryMs: number;
+} {
   const liveBodies = values["live-bodies"] ?? "folded";
   if (liveBodies !== "folded" && liveBodies !== "full") throw new CliUsageError("--live-bodies must be folded or full");
   const numeric = (key: "live-body-mb" | "upstream-retry", fallback: number, max: number) => {
@@ -87,6 +97,9 @@ export function parseCliArgs(argv: string[]) {
       );
     }
     if (e.code === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL" && token) {
+      if (token in CLIENTS) {
+        throw new CliUsageError(`the client goes first:  cctrace ${token} ${own.filter((a) => a !== token).join(" ")}`.trimEnd());
+      }
       throw new CliUsageError(
         `unexpected argument "${token}"\n` +
           `  to pass it to Claude, put it after "--":  cctrace -- ${token}`,

@@ -53,8 +53,9 @@ of more than two minutes with nothing on the wire.
 
 Telemetry, startup, sign-in, registry and token-count requests start hidden;
 the line above the table says how many and shows them. The filter searches
-urls, headers and bodies, hidden ones included. Click a row for its headers,
-bodies and conversation.
+urls, headers and bodies, hidden ones included. Click a row for its timing,
+headers, bodies and conversation. **Timing** says where the call's time went, and
+how much of it was cctrace ([performance](performance.md)).
 
 `select` picks requests to purge from the trace file. There is no undo.
 

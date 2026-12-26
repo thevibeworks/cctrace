@@ -23,6 +23,7 @@ cctrace 记录编程 Agent 的 API 流量，并将其变成本地可探索的会
 - **什么占满了上下文？** 查看指令、工具 schema 和工具结果的变化，了解压缩改了什么。
 - **Tokens 花在哪了？** 查看会话内和跨次运行的缓存行为与估算费用。
 - **到底发送了什么？** 打开捕获的请求和响应，包括模型调用以外的第一方流量。
+- **时间花在哪里？** 查看每次调用的[等待、输出、停顿，以及 cctrace 自身的耗时](docs/performance.md)。
 
 ## 快速开始
 
@@ -41,6 +42,7 @@ cctrace codex                        # 也支持 grok、kimi、opencode
 cctrace view                         # 重新打开保存的会话
 cctrace doctor                       # 诊断当前或最近一次会话的上下文
 cctrace insights --scan              # 查看多次运行的用量和缓存
+cctrace perf                         # 查看模型调用的速度和追踪本身的开销
 cctrace export                       # 将会话导出为 Markdown
 ```
 

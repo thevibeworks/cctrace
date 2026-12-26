@@ -7,13 +7,13 @@ import { createServer, renderSnapshot, verifySnapshot } from "./server";
 import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type Capturer } from "./capture";
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
-import { parseCliArgs, CliUsageError, captureTuning } from "./args";
+import { parseCliArgs, CliUsageError, captureTuning, perfMode } from "./args";
 import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, tracePairs, partsOnce, runFiles, runDiskBytes, isPart, type TraceParseStats } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
 import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
 import { extractSessionId } from "./summarize";
 import { termWrite, muteTerm, unmuteTerm } from "./termlog";
-import { writeView, resolveView, applySlice, followTrace, listTraceInfos, peekTrace, findTraceCarrier, truncationNotice, traceSizes, ViewError, VIEW_BYTES, type ViewOpts } from "./view";
+import { writeView, resolveView, resolveTraceFiles, applySlice, followTrace, listTraceInfos, peekTrace, findTraceCarrier, truncationNotice, traceSizes, ViewError, VIEW_BYTES, type ViewOpts } from "./view";
 import { planTitles, setTitle, cleanTitle, titleFor, titleLookup, mainSessionId, type TitleJob } from "./title";
 import { diagnoseSession, renderDoctor } from "./doctor";
 import { renderTranscript } from "./transcript";
@@ -37,6 +37,9 @@ import { planCompact, applyCompact } from "./compact";
 import { CATEGORIES, categorizeUrl } from "./categorize";
 import { createTraceSummary, type TraceStats } from "./report";
 import { createTraceLog } from "./trace-log";
+import { RunMeter } from "./perf-run";
+import { CHUNK_CSV_HEADER, chunkCsv, performanceReport, renderPerformance, targetPairs } from "./perf-report";
+import { PINNED_CLIENT_ENV, pinnedEnv, requiredProxy } from "./upstream";
 import { setIdentityRedaction } from "./redact";
 import { parseArgs } from "util";
 import type { TracePair, TraceStart } from "./types";
@@ -75,7 +78,7 @@ function parseArgvOrExit(argv: string[]) {
 // detect them before the strict parser rejects their positionals.
 const RAW_ARGV = Bun.argv.slice(2);
 const ARGV_HEAD = RAW_ARGV[0] ?? "";
-const SUBCOMMANDS = new Set(["view", "clean", "merge", "compress", "purge", "compact", "ps", "spec", "history", "store", "adopt", "title", "insights", "doctor", "export"]);
+const SUBCOMMANDS = new Set(["view", "clean", "merge", "compress", "purge", "compact", "ps", "spec", "history", "store", "adopt", "title", "insights", "doctor", "export", "perf"]);
 const SUBCOMMAND = SUBCOMMANDS.has(ARGV_HEAD) ? ARGV_HEAD : null;
 // Internal detached helpers (`cctrace __seal <job>`, `__seal-part <file>`):
 // skip client/flag parsing entirely — a run spawns them, nobody types them.
@@ -1026,6 +1029,53 @@ async function runExport(args: string[]) {
   if (result.truncated) log(truncationNotice(result), C.yellow);
 }
 
+// `cctrace perf [target] [--json | --chunks] [--dir DIR]`. Same targets as
+// doctor and export; reads one pair at a time, whatever the trace weighs.
+async function runPerf(args: string[]) {
+  const usage = "usage: cctrace perf [file.jsonl[.zst|.gz] | session-id | latest] [--json | --chunks] [--dir DIR]";
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      options: { dir: { type: "string" }, json: { type: "boolean" }, chunks: { type: "boolean" } },
+      allowPositionals: true,
+      strict: true,
+    });
+    if (parsed.values.json && parsed.values.chunks) throw new Error("--json and --chunks are two different outputs");
+  } catch (err) {
+    console.error(`[cctrace] perf: ${(err as Error).message}\n  ${usage}`);
+    process.exit(1);
+  }
+  const wire = wireTables();
+  let target;
+  try {
+    target = await resolveTraceFiles(parsed.positionals[0] || defaultTraceTarget(), traceDirsFor(parsed.values.dir as string | undefined).readDirs);
+  } catch (err) {
+    if (err instanceof ViewError) { console.error(`[cctrace] perf: ${err.message}`); process.exit(1); }
+    throw err;
+  }
+  if (parsed.values.chunks) {
+    const rows = [CHUNK_CSV_HEADER];
+    let n = 0;
+    for await (const pair of targetPairs(target.files, { session: target.session, wire })) {
+      const csv = chunkCsv(pair, ++n);
+      if (csv) rows.push(csv);
+    }
+    if (rows.length === 1) console.error("[cctrace] perf: no chunk timings in this trace (recorded before 0.56, or with --perf summary or off)");
+    await writeStdout(rows.join("\n") + "\n");
+    return;
+  }
+  const report = await performanceReport(target.files, DATA_DIR, { session: target.session, wire });
+  if (parsed.values.json) {
+    await writeStdout(JSON.stringify({ ...report, sources: target.files.map((f) => basename(f)) }, null, 2) + "\n");
+    return;
+  }
+  const newest = basename(target.files[target.files.length - 1]!);
+  log(`${report.records} pairs from ${target.session ? `session ${target.session}, ` : ""}${newest}` +
+    (target.files.length > 1 ? ` and ${target.files.length - 1} earlier file${target.files.length > 2 ? "s" : ""}` : ""), C.dim);
+  await writeStdout(renderPerformance(report) + "\n");
+}
+
 /** stdout as a sink for a big payload: Bun.write awaits the full drain (a
  * process.stdout.write to a pipe loses the tail past 64 KB), and a reader
  * that closed early (`| head`) is not an error worth a stack trace. */
@@ -1525,6 +1575,12 @@ ${C.yellow}SUBCOMMANDS:${C.reset} ${C.dim}(operate on saved traces; no proxy, no
                           The global run log: every traced run (live + past),
                           newest first, across all projects sharing the data
                           dir. ps = what's running; history = what ran.
+  ${C.cyan}perf${C.reset} [target] [--json | --chunks]
+                          How fast the model calls were and what tracing them
+                          cost: first output, tokens per second, gaps between
+                          chunks, time spent in cctrace. target as for view;
+                          default is this run, else the latest. --json has
+                          every metric, --chunks one CSV row per chunk.
   ${C.cyan}insights${C.reset} [--since 7d] [--scan] [--json]
                           Windowed usage aggregates across every project:
                           runs/tokens/est cost by day, project, client, the
@@ -1584,6 +1640,12 @@ ${C.yellow}OPTIONS:${C.reset}
   --messages-only    Only capture model API calls
   --live-bodies MODE folded (default): request bodies on demand; full: keep all
   --live-body-mb N   Retained live request-body budget in MB (default: 64)
+  --perf MODE        Stream timings to record for model calls: chunks
+                     (default: every chunk, up to 4096 a call), summary
+                     (per call only) or off (first byte and first token)
+  CCTRACE_REQUIRED_PROXY=http://host:port
+                     Send everything through this HTTP proxy or fail: no
+                     NO_PROXY, no --bypass-host, no direct connection
   --upstream-retry S MITM retry window for pre-send model failures: connect,
                      DNS, TLS handshake (default: 30s, 0 disables;
                      reset/timeout/HTTP responses never replay)
@@ -1695,6 +1757,7 @@ interface RunOpts {
   liveBodies: "folded" | "full";
   liveBodyBytes: number;
   retryMs: number;
+  perf: import("./performance").PerfMode;
   /** Where this run writes: the project's store dir, or --dir. */
   logDir: string;
   /** Where continuity readers look: logDir, then a legacy ./.cctrace. */
@@ -1714,6 +1777,7 @@ interface RunOpts {
 }
 
 interface LogSink {
+  meter?: RunMeter;
   onPair: (pair: TracePair) => void;
   /** A forwarded model call with no response yet — live state only. */
   onStart: (start: TraceStart) => void;
@@ -1769,22 +1833,26 @@ function makeLogSink(
   log(`Log: ${logFile}`, C.blue);
 
   const collected: TracePair[] = [];
+  const meter = opts.perf === "off" ? undefined : new RunMeter();
   // A closed part is compressed right away, by a child: archiving must not
   // sit on the event loop the traced session's proxy runs on. A child that
   // dies leaves the part plain, and the exit seal picks it up.
-  const traceLog = createTraceLog(logFile, { onPart: (part) => { if (!opts.noCompress) spawnDetached(["__seal-part", resolve(part)]); } });
+  const traceLog = createTraceLog(logFile, { meter, onPart: (part) => { if (!opts.noCompress) spawnDetached(["__seal-part", resolve(part)]); } });
   const summary = createTraceSummary({ wire: wireTables(), pricing: pricingCatalog(DATA_DIR) });
 
   return {
+    meter,
     onPair: (pair: TracePair) => {
       // Label who produced this traffic — the one choke point every pair
       // passes through, so the file and the live UI can't disagree.
       pair.client = CLIENT.name;
       try { traceLog.append(pair); }
       catch (err) { summary.miss(err); throw err; }
+      const start = meter ? Bun.nanoseconds() : 0;
       summary.add(pair);
       if (!opts.liveMode) collected.push(pair);
       ingest?.(pair);
+      meter?.published(start);
     },
     // The live "the model is thinking now" signal. Same client label as the
     // pairs, and it never touches the trace file: a start is state, not wire
@@ -2181,6 +2249,7 @@ function spawnClaudeWithCapturer(claudePath: string, claudeArgs: string[], captu
 
   const childEnv = {
     ...(process.env as Record<string, string>),
+    ...(requiredProxy() ? PINNED_CLIENT_ENV : {}),
     ...capturer.env,
     ...bypassHostEnv(opts.bypassHosts ?? []),
     ...identityEnv,
@@ -2430,6 +2499,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
     ],
   });
   const capturer = await createCapturer(mode, {
+    perf: opts.perf,
     onPair: sink.onPair,
     onStart: sink.onStart,
     logAll: opts.logAll,
@@ -2474,7 +2544,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
     // The tombstone is the cross-project run catalog: point it at the merged
     // session file, not the trace the merge just absorbed.
     (path) => liveInstance?.update({ logFile: path }),
-    (stats) => liveInstance?.update(stats),
+    (stats) => liveInstance?.update({ ...stats, performance: sink.meter?.snapshot() }),
     // Static mode has no registry entry to patch; the seal job keys its
     // file by pid then.
     opts.liveMode ? instanceId : undefined,
@@ -2599,11 +2669,17 @@ function resolveMode(claudePath: string): { mode: "mitm" | "base-url" | "node"; 
  * traced env means and the one escape hatch worth knowing. Kept terse — it
  * rides every request of the session. */
 function agentAwarenessNote(port: number | undefined, traceFile: string): string {
+  if (requiredProxy()) return [
+    "cctrace is recording this session. Keep the supplied proxy and trust settings for every request.",
+    "If the upstream proxy fails, stop. Never bypass it or retry directly.",
+    port ? `Live trace UI: http://localhost:${port}/trace` : "",
+    `Trace file: ${traceFile}`,
+  ].filter(Boolean).join("\n");
   return [
     "cctrace: this session's HTTPS traffic is traced by a local transparent proxy (HTTPS_PROXY points at it; subprocesses inherit it).",
     port ? `Live trace UI: http://localhost:${port}/trace — every request, token, and cost this session puts on the wire.` : "",
     `Trace file: ${traceFile}.`,
-    "Anthropic API calls are captured; other hosts pass through an opaque tunnel (bytes counted, content untouched), so the proxy adds no meaningful latency.",
+    "Anthropic API calls are captured; other hosts pass through an opaque tunnel (bytes counted, content untouched). The proxy adds a few milliseconds to a call, never seconds.",
     "Caveat: some tools change behavior when proxy env vars are set (wrangler swaps undici's global dispatcher, so its timeout overrides only take effect with the proxy vars unset).",
     "If a large upload or deploy times out through the proxy, re-run just that one command with the proxy cleared: env -u HTTPS_PROXY -u https_proxy <command> (if the network itself needs a proxy, set HTTPS_PROXY to that real proxy instead).",
     "Never unset the proxy globally or kill the cctrace process — that severs the whole session's capture.",
@@ -2636,6 +2712,7 @@ async function main() {
     else if (SUBCOMMAND === "ps") await runPs(rest);
     else if (SUBCOMMAND === "history") await runHistory(rest);
     else if (SUBCOMMAND === "insights") await runInsights(rest);
+    else if (SUBCOMMAND === "perf") await runPerf(rest);
     else if (SUBCOMMAND === "store") runStore(rest);
     else if (SUBCOMMAND === "adopt") await runAdopt(rest);
     else if (SUBCOMMAND === "title") await runTitle(rest);
@@ -2679,6 +2756,7 @@ async function main() {
   const dirs = traceDirsFor(values.dir);
   const opts: RunOpts = {
     ...captureTuning(values),
+    perf: perfMode(values.perf ?? process.env.CCTRACE_PERF),
     port: values.port ? parseInt(values.port, 10) : DEFAULT_PORT,
     liveMode: !values.static,
     logDir: dirs.writeDir,
@@ -2694,6 +2772,14 @@ async function main() {
     bypassHosts: values["bypass-host"] ? [...values["bypass-host"]] : [],
   };
 
+  const pin = requiredProxy();
+  if (pin) {
+    if (opts.bypassHosts?.length || requestedMode === "node")
+      throw new Error("CCTRACE_REQUIRED_PROXY leaves no way around the proxy: drop --bypass-host and --mode node, or unset it");
+    // Pin ancillary requests and child traffic too. MITM replaces the
+    // child's HTTPS proxy with its local CONNECT listener at spawn time.
+    Object.assign(process.env, pinnedEnv(pin));
+  }
   log(`cctrace v${versionWithCommit()}`, C.dim);
   if (dirs.legacy) {
     // Read for continuity, never written: one line so the user knows where
@@ -2723,6 +2809,7 @@ async function main() {
   }
 
   const { mode, runPath } = resolveMode(clientPath);
+  if (pin && mode === "node") throw new Error("CCTRACE_REQUIRED_PROXY needs --mode mitm or --mode base-url");
 
   // Legacy node mode injects .cache/preload.cjs + src/loader.cjs, which only
   // exist when running from the repo — the compiled binary carries neither.

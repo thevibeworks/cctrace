@@ -81,6 +81,12 @@ describe("ctxTextCat", () => {
     expect(ctxTextCat("# AGENTS.md instructions\n...")).toBe("inject");
     expect(ctxTextCat("<environment_context>cwd</environment_context>")).toBe("inject");
   });
+  test("lists the client posts as user text are injected", () => {
+    expect(ctxTextCat("The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded")).toBe("inject");
+    expect(ctxTextCat("The following skills are available for use with the Skill tool:\n- a: b")).toBe("inject");
+    expect(ctxTextCat("Available agent types for the Agent tool:\n- x")).toBe("inject");
+    expect(ctxTextCat("Note: fix the login page first")).toBe("user");
+  });
   test("human text and command wrappers stay user", () => {
     expect(ctxTextCat("fix the bug in ui.ts")).toBe("user");
     expect(ctxTextCat("<command-name>/model</command-name>")).toBe("user");
@@ -655,7 +661,7 @@ describe("filterCatalog carries context windows", () => {
 
 describe("CTX_CATS", () => {
   test("six categories in stacking order", () => {
-    expect(CTX_CATS.map((c) => c.id)).toEqual(["system", "tools", "user", "inject", "assistant", "toolResult"]);
+    expect(CTX_CATS.map((c) => c.id)).toEqual(["system", "tools", "inject", "user", "assistant", "toolResult"]);
   });
 });
 

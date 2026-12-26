@@ -787,7 +787,7 @@ describe("the session rail's spine", () => {
   test("the outline lights the turn under the reading position", () => {
     const html = getLiveHtml({});
     expect(html).toContain("function syncOutlineCur()");
-    expect(html).toContain(".orow.cur {");
+    expect(html).toContain(".orow.cur, .orow.picked {");
   });
 });
 
@@ -963,17 +963,15 @@ describe("rich tool bodies in the session view", () => {
     expect(html).toContain("return ['title', 'usage'];");
   });
 
-  test("the overflow menu runs housekeeping, and a snapshot has none to run", () => {
+  test("the overflow menu downloads and rewrites nothing, and a snapshot has no server to ask", () => {
     const live = bootPage(getLiveHtml({}));
     const ws = live.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")], traceBytes: 5 * 1024 * 1024 }) });
     // the trace-size metric rides the ws frames into the totals' breakdown
     expect(live.els["stats"].dataset.tip).toContain("trace file: 5.0MB");
-    // opening the menu renders runnable housekeeping, not copy-a-command rows
     live.els["actions-toggle"].onclick!({ stopPropagation() {} } as any);
     const menu = live.els["act-run"].innerHTML;
-    expect(menu).toContain("Purge telemetry");
-    expect(menu).toContain('data-compact="plan"');
+    expect(menu).not.toMatch(/purge|compact/i);
     expect(menu).toContain('href="/api/snapshot.html"');
     expect(menu).toContain('href="/api/session.md?sid=');
     expect(menu).not.toContain("click copies");
@@ -1101,7 +1099,7 @@ describe("the bar", () => {
     const dashTabs = [...dashBar.matchAll(/class="tab[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1]);
     expect(dashTabs.slice(0, 4)).toEqual(["Session", "Context", "Requests", "Runs"]);
     // both pages read the same frame stylesheet
-    const token = "--bar: 44px;";
+    const token = "--rack:";
     expect(html).toContain(token);
     expect(dash).toContain(token);
   });
@@ -1132,7 +1130,7 @@ describe("the recorded request row", () => {
     expect(html).toContain('class="pen"');
     expect(html).toContain("drawn on a 30s scale"); // the scale is stated once, in the header
     // grouped under the ask it served, which links to it
-    expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr">1<\/span><span class="rq-ask">hi</);
+    expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr"><b>1<\/b><\/span><span class="rq-ask">hi</);
   });
 
   test("two conversations that ran at once are never filed under each other", () => {
@@ -1190,7 +1188,7 @@ describe("header trace totals", () => {
   test("the stats rollup sums requests, tokens, and est cost with a breakdown tip", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
     const stats = page.els["stats"]!;
-    expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span><span>2 requests<\/span>$/);
+    expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span>$/);
     expect(String(stats.dataset.tip)).toContain("requests: 2, 2 to a model");
   });
 
@@ -1751,6 +1749,8 @@ describe("find in session (toolbar)", () => {
     expect(html).toContain('id="tb-find"');
     expect(html).toContain('id="sfind"');
     expect(html).toContain('id="sfind-count"');
+    // what was found is a list, in the outline's place
+    expect(html).toContain('id="finds"');
     expect(html).toContain(".view-session #tb-find { display: flex; }");
     // The live status bar participates in layout instead of covering content.
     expect(html).toContain(".pulse-on #pulse { display: flex; }");
@@ -1893,9 +1893,18 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(page.body.classList.contains("replaying")).toBe(false);
     const body = page.els["rp-lanes-body"].innerHTML as string;
     for (const l of ["turns", "model", "tools", "agents", "harness"]) expect(body).toContain('data-lane="' + l + '"');
-    // at rest it is three lines, and the clock cell's chevron opens the rest
+    // At rest it is ccx's tape: a cell per step under the outline's
+    // addresses, orange for a prompt, and the clock one click away.
+    const tape = page.els["tape"].innerHTML as string;
+    const steps = [...tape.matchAll(/data-tip="(\d+\.\d+)/g)].map((m) => m[1]!);
+    expect(steps.length).toBeGreaterThan(2);
+    expect(new Set(steps).size).toBe(steps.length);
+    const outline = page.els["threads"].innerHTML as string;
+    for (const at of steps) expect(outline).toContain(">" + at + "<");
+    expect(tape).toContain('<i class="u"');
+    expect(tape).toContain('class="tape-more"');
     expect(page.els["replay-bar"].classList.contains("rp-full")).toBe(false);
-    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps" aria-expanded="false" aria-label="Open the tape"');
+    expect(page.els["rp-gut"].innerHTML).toContain('class="rp-clps" aria-expanded="false" aria-label="Fold the clock"');
     expect(page.els["replay-bar"].classList.contains("rp-empty")).toBe(false);
     expect(page.errors).toEqual([]);
     expect(fragmentErrors(page)).toEqual([]);
@@ -1932,7 +1941,7 @@ describe("the trajectory strip (#rp-lanes)", () => {
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
     expect(bar.classList.contains("rp-full")).toBe(true);
     // the chevron redrew with its state
-    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="true" aria-label="Fold the tape"');
+    expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="true" aria-label="Fold the clock"');
     click({ target: { closest: (sel: string) => (sel === ".rp-clps" ? {} : null) } });
     expect(bar.classList.contains("rp-full")).toBe(false);
     expect(page.els["rp-gut"].innerHTML).toContain('aria-expanded="false"');
@@ -1980,7 +1989,8 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(breaks).toContain("width:2.000%"); // 28px of 1400
     // the clock row names what was skipped, coarsely — a break is minutes
     const axis = page.els["rp-axis"].innerHTML as string;
-    expect(axis).toContain("⧸⧸ 10m");
+    // no glyph beside it: ⧸⧸ is an empty box in most fonts, and the hatch says it
+    expect(axis).toContain(">10m</span>");
     // ...and the WORK is still ruled at the step its own width earns: the
     // ladder is picked per busy segment (two 2s stretches), never over the
     // 10-minute extent — which would rule the whole strip with two ticks.
@@ -2001,8 +2011,8 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(fragmentErrors(page)).toEqual([]);
   });
 
-  // ⏭ seeks to the end of the TAPE, which on another thread's session may be
-  // hours past this one's last pair: the axis takes the cursor in as a point
+  // A cursor may stand in another thread's time, hours past this one's last
+  // pair: the axis takes the cursor in as a point
   // and the stretch to it compresses. The break then touches the right edge,
   // where a centred label would hang half off the track.
   test("a break against the track's edge anchors its label inside it", () => {
@@ -2013,7 +2023,10 @@ describe("the trajectory strip (#rp-lanes)", () => {
     page.els["rp-scroll"].getBoundingClientRect = () => ({ left: 0, width: 1400, top: 0, height: 24 });
     page.goto("#/session/aaaabbbb/@b2");
     expect(page.els["rp-axis"].innerHTML).not.toContain("at-end");
-    page.els["rp-end"].onclick!({}); // ⏭ — the tape ends on the other thread
+    // ⏭ on a saved run is the end of this conversation, not of the other one
+    page.els["rp-end"].onclick!({});
+    expect(page.els["rp-axis"].innerHTML).not.toContain("at-end");
+    page.goto("#/session/aaaabbbb/@c1"); // a link into the other thread's time
     const axis = page.els["rp-axis"].innerHTML as string;
     // two skipped stretches now; the one at the edge right-aligns, so its
     // whole label is on the track
@@ -2061,6 +2074,7 @@ describe("the trajectory strip (#rp-lanes)", () => {
     // the hash route lands, the session view is up, and the strip re-measures
     page.els["rp-scroll"].getBoundingClientRect = () => ({ left: 0, width: 1400, top: 0, height: 24 });
     page.goto("#/session");
+    page.els["rp-end"].onclick!({}); // it plays from the first ask, where nothing has landed yet
     const axis = page.els["rp-axis"].innerHTML as string;
     expect((axis.match(/class="rp-tick/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(axis).toMatch(/\d\d:\d\d/);
@@ -2440,8 +2454,7 @@ describe("context view", () => {
     const cx = page.els["context-view"].innerHTML;
     expect(cx).toContain('class="cx-flame"');
     expect(cx).not.toContain("Request body folded");
-    expect(cx).toContain("Composition estimated from the request that kept this history");
-    expect(cx).toContain("body folded; composition from the request that kept the history");
+    expect(cx).toContain("The parts are sized by their length and add up to");
     expect(page.errors).toEqual([]);
   });
 
@@ -2558,20 +2571,18 @@ describe("context view", () => {
     expect(cx).toContain('data-cxmode="stream"');
     expect(cx).toContain('data-cxmode="events"');
     expect((cx.match(/class="cx-mode active"/g) || []).length).toBe(1);
-    // the margin's balance: the headline, the bar, the reconciliation
-    expect(cx).toContain("cx-bal-n");
-    expect(cx).toContain("of context used");
+    // the answer: how full, whose, what is carried for nothing
+    expect(cx).toMatch(/class="cx-say-n"><b>[^<]+<\/b> (of \S+ tokens, .* full|tokens)<\/div>/);
+    expect(cx).toContain("What you typed is");
     expect(cx).toContain("cx-recon");
     // counts caption the thing they count — never an orphan chips row
     expect(cx).toMatch(/\d+ requests? in \d+ turns?"/);
     // one column per wire request, each addressable by the brush
     expect((cx.match(/data-cxbar=/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(cx).toContain('data-cxc="0"');
-    // the ledger names all six categories, and every line is a zoom
-    for (const label of ["system prompt", "tool schemas", "user messages", "injected context", "assistant replies", "tool results"]) {
+    for (const label of ["system prompt", "tool schemas", "prompts", "injected context", "replies", "tool results"]) {
       expect(cx).toContain(label);
     }
-    expect((cx.match(/class="cx-crow[ "]/g) || []).length).toBe(6);
     expect(cx).toContain('data-cxnode="c:toolResult"');
     expect(fragmentErrors(page)).toEqual([]);
   });
@@ -2793,16 +2804,15 @@ describe("context view", () => {
     expect(cx).toContain("mcp · docs");
     // row 1 is the composition bar's six, in CTX_CATS order
     // Row 1 of the flame is the six in CTX_CATS order — scoped to the
-    // flame, because the margin's ledger emits the same node keys (that
-    // correspondence is the point, and it is asserted next).
+    // flame, because the list under it has the same node keys.
     const flame = cx.slice(cx.indexOf('class="cx-flame"'), cx.indexOf('class="cx-node-list"'));
     const cats = [...flame.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]);
     expect(cats).toEqual(["tools", "user", "assistant", "toolResult"]); // no system block in this fixture
-    // the ledger states all six, always, in the same order — it is the
-    // invariant the chart stops showing the moment you zoom
-    const margin = cx.slice(cx.indexOf('id="cx-margin"'), cx.indexOf('class="cx-canvas'));
-    expect([...margin.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]))
-      .toEqual(["system", "tools", "user", "inject", "assistant", "toolResult"]);
+    // the list under the chart is its legend: the same nodes with their
+    // shares, and there is one such list, not two
+    const list = cx.slice(cx.indexOf('class="cx-node-list"'));
+    expect([...list.matchAll(/data-cxnode="c:(\w+)"/g)].map(m => m[1]).sort()).toEqual([...cats].sort());
+    expect(cx.slice(cx.indexOf('id="cx-margin"'), cx.indexOf('class="cx-canvas'))).not.toContain('data-cxnode="c:');
     // a container node zooms, a leaf opens
     expect(cx).toContain('data-cxkids="1"');
     expect(cx).toContain('data-cxkids="0"');
@@ -3009,7 +3019,7 @@ describe("context view", () => {
     const page = bootSnapshotPage(renderSnapshot(CTX_PAIRS));
     page.goto("#/context/aaaabbbb");
     expect(page.errors).toEqual([]);
-    expect(page.els["context-view"].innerHTML).toContain("of context used");
+    expect(page.els["context-view"].innerHTML).toContain("full</div>");
   });
 });
 

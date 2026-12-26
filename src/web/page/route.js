@@ -190,56 +190,6 @@ function navDetail(step) {
 }
 window.navDetail = navDetail;
 
-// ---- Find in session: fold-aware text search over the conversation ----
-// Hits are top-level conversation nodes containing the query — folded
-// tool bodies included, since folds are <details> already in the DOM.
-// Jumping opens exactly the folds that hold the text, which is the one
-// thing the browser's own Ctrl+F cannot do here.
-const sfindEl = document.getElementById('sfind');
-const sfindCount = document.getElementById('sfind-count');
-let sfindIdx = -1;
-function sfindHits() {
-  const q = (sfindEl.value || '').trim().toLowerCase();
-  const hits = [];
-  if (q) {
-    for (const node of convoEl.children) {
-      if ((node.textContent || '').toLowerCase().includes(q)) hits.push(node);
-    }
-  }
-  return { q, hits };
-}
-function sfindShow(n, total) {
-  sfindCount.textContent = !sfindEl.value.trim() ? ''
-    : !total ? 'no hits'
-    : n ? n + '/' + total
-    : total + ' hit' + (total === 1 ? '' : 's');
-}
-function sfindJump(step) {
-  const { q, hits } = sfindHits();
-  if (!hits.length) { sfindIdx = -1; sfindShow(0, 0); return; }
-  sfindIdx = ((sfindIdx + step) % hits.length + hits.length) % hits.length;
-  const node = hits[sfindIdx];
-  for (const d of node.querySelectorAll('details')) {
-    if (!d.open && (d.textContent || '').toLowerCase().includes(q)) d.open = true;
-  }
-  node.scrollIntoView({ block: 'center' });
-  node.classList.remove('find-flash');
-  void node.offsetWidth; // restart the flash animation
-  node.classList.add('find-flash');
-  sfindShow(sfindIdx + 1, hits.length);
-}
-if (sfindEl) {
-  sfindEl.addEventListener('input', () => { sfindIdx = -1; sfindShow(0, sfindHits().hits.length); });
-  sfindEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { sfindJump(e.shiftKey ? -1 : 1); e.preventDefault(); }
-    else if (e.key === 'Escape') {
-      if (sfindEl.value) { sfindEl.value = ''; sfindIdx = -1; sfindShow(0, 0); }
-      else sfindEl.blur();
-      e.stopPropagation();
-    }
-  });
-}
-
 // ---- Keyboard ----
 // Esc closes the innermost open thing and nothing else: menu, card, drawer,
 // evidence, then whatever mode the view is in. At rest it does nothing.
@@ -363,7 +313,7 @@ function rowCursor() {
 }
 
 function keySession(e) {
-  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', p: 'uprev', u: 'unext' };
+  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', K: 'uprev', J: 'unext', p: 'uprev', u: 'unext' };
   if (jumps[e.key]) { convoJump(jumps[e.key]); return; }
   if (e.key === 'f' || e.key === 'F') { setFocus(!document.body.classList.contains('present')); return; }
   if (e.key === '{' || e.key === '}') { switchSession(e.key === '}' ? 1 : -1); return; }

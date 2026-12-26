@@ -3,6 +3,8 @@
 // those are the viewer's business). Pure presentation: no file or network
 // access; the CLI hands in the on-disk size and wall-clock it already knows.
 
+import { createShapeAcc } from "./run-shape";
+import { foldShape } from "./shape";
 import { categorizeUrl, CATEGORIES } from "./categorize";
 import { extractCallInfo, extractSessionId, fmtCompact, shortModel } from "./summarize";
 import { pairCost, fmtCost } from "./pricing";
@@ -49,6 +51,8 @@ export interface TraceStats {
   tokensIn: number;
   tokensOut: number;
   costUsd: number;
+  /** The run at a glance (src/shape.ts); "" when no model call was made. */
+  shape: string;
 }
 
 export function traceSummary(pairs: TracePair[], opts: TraceSummaryOpts = {}): TraceSummary {
@@ -73,6 +77,13 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
   let missed = 0;
   let missedWhy = "";
 
+  const run = createShapeAcc();
+  let drawn = { acts: 0, shape: "" };
+  const shape = () => {
+    if (drawn.acts !== run.acts.length) drawn = { acts: run.acts.length, shape: foldShape(run.acts) };
+    return drawn.shape;
+  };
+
   const add = (p: TracePair) => {
     count++;
     const cat = categorizeUrl((p as any).request?.url || "", (p as any).client, opts.wire);
@@ -82,6 +93,7 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
     const status = (p as any).response?.status;
     if (typeof status === "number" && status >= 400) { failed++; failWhy.add(String(status)); }
     if (cat !== "messages") return;
+    try { run.add(p); } catch { /* a shape is a picture; the figures go on */ }
     const m = extractCallInfo(p);
     if (!m) return;
     if (!(p as any).response) { failed++; failWhy.add(p.error?.code || "no response"); }
@@ -131,6 +143,7 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
         tokensIn: totalIn,
         tokensOut: out,
         costUsd: cost,
+        shape: shape(),
       },
     };
     if (parts.length) summary.session = parts[0] + (parts.length > 1 ? ` — ${parts.slice(1).join(" · ")}` : "");
@@ -143,5 +156,5 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
     missed++;
     missedWhy = String((err as NodeJS.ErrnoException)?.code || (err instanceof Error ? err.message : err));
   };
-  return { add, miss, summary, sessionIds: () => new Set(sids) };
+  return { add, miss, summary, shape, sessionIds: () => new Set(sids) };
 }

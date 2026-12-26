@@ -1,3 +1,4 @@
+import { shapeSvg } from "./shape";
 import { CLIENT_ICONS } from "./icons";
 import { UI_ICONS } from "./vendor/ui-icons";
 import { FRAME_CSS, PREFS_SCRIPT, barHtml, promptLine } from "./chrome";
@@ -87,6 +88,7 @@ var ICONS = ${JSON.stringify(CLIENT_ICONS)};
 var CLIENT_WIRE = ${JSON.stringify(wireTables())};
 ${clientLabel.toString()}
 ${promptLine.toString()}
+${shapeSvg.toString()}
 ${dashboardJs}</script>
 </body>
 </html>`;

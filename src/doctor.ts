@@ -17,7 +17,7 @@
 // never the diagnosed window.
 import { createHash } from "crypto";
 import { buildSession, mainThread, harnessNotes, harnessNoteKind, harnessPrompt, pairIndex, threadPrevId } from "./session";
-import { contextItems, contextTimeline, estTokens, ctxSnippet, ctxEffectiveBody } from "./context";
+import { toolIsDeferred, contextItems, contextTimeline, estTokens, ctxSnippet, ctxEffectiveBody } from "./context";
 import { modelWindow } from "./pricing";
 import { costEvents } from "./cost";
 
@@ -344,11 +344,7 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
       if (b && (b.type === "tool_use" || b.type === "server_tool_use") && b.name) calls[b.name] = (calls[b.name] || 0) + 1;
     }
   }
-  // A tool marked defer_loading (Claude Code's MCP tools, and the
-  // DeferredToolPlaceholder that keeps the mechanism on) is not in the
-  // prompt until the model searches for it — its schema is on the wire but
-  // not paid for on every request, so it is never "dead weight".
-  const toolRows = items.cats.tools.map((it: any) => ({ key: it.key, name: it.label, tokens: it.tokens, calls: calls[it.label] || 0, deferred: !!(it.b && it.b.defer_loading) || it.label === "DeferredToolPlaceholder" }));
+  const toolRows = items.cats.tools.map((it: any) => ({ key: it.key, name: it.label, tokens: it.tokens, calls: calls[it.label] || 0, deferred: toolIsDeferred(it.b) }));
   const byOrigin: Record<string, any> = {};
   for (const t of toolRows) {
     const okey = /^mcp__/.test(t.name) ? "mcp:" + t.name.slice(5).split("__")[0] : "builtin";
@@ -684,48 +680,51 @@ export function diagnoseSession(pairs: any[], wire?: any, opts: DoctorOpts = {})
   return { report, show };
 }
 
-/** The terminal report — the glance; --json is the skill's input. */
-export function renderDoctor(r: any): string {
-  const k = (t: number) => (t >= 1000 ? (t / 1000).toFixed(1) + "k" : String(t | 0));
+/** The terminal report — the glance; --json is the skill's input. What the
+ * Context page says, in its order: how full, whose, what to look at, then
+ * the parts. */
+export function renderDoctor(r: any, target = "", p: { strong(s: string): string; quiet(s: string): string } = { strong: (s) => s, quiet: (s) => s }): string {
+  const k = (t: number) => (t >= 1e6 ? (t / 1e6).toFixed(2).replace(/\.?0+$/, "") + "m" : t >= 1000 ? (t / 1000).toFixed(1) + "k" : String(t | 0));
+  const n = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : one.endsWith("ss") ? "es" : "s"}`;
+  const at = (ts: number) => { const d = new Date(ts * 1000 - new Date(ts * 1000).getTimezoneOffset() * 60000); return ts ? d.toISOString().slice(0, 16).replace("T", " ") : "?"; };
   const out: string[] = [];
-  const hms = (ts: number) => (ts ? new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ") + "Z" : "");
-  const sub = r.session.threads.filter((t: any) => t.kind === "agent").length;
-  out.push(`Doctor · session ${r.session.sid ? r.session.sid.slice(0, 8) : "(no id)"}${r.session.client ? " · " + r.session.client : ""} · ${r.session.thread.turns} turns, ${r.session.thread.steps} steps${sub ? ` · ${sub} subagent thread(s)` : ""}`);
-  const w = r.window;
-  const actual = w.actual ? `${k(w.actual.total)} actual (est ×${w.calibration})` : "no provider count";
-  out.push(`Window (${w.pick} step ${String(w.pairId).slice(0, 8)}, ${hms(w.t)}) · ≈${k(w.est.total)} est · ${actual} · ${w.model}${r.timeline.modelWindow ? ` · ${k(r.timeline.modelWindow)} window` : ""}`);
+  const w = r.window, s = r.signal, t = r.timeline, d = r.duplicates;
+  const total = w.actual ? w.actual.total : w.est.total;
+  const size = t.modelWindow && total <= t.modelWindow ? ` of ${k(t.modelWindow)} tokens, ${Math.round((total / t.modelWindow) * 100) || "under 1"}% full` : " tokens";
+  out.push(p.strong((w.actual ? "" : "≈") + k(total)) + size + p.quiet(`   session ${r.session.sid ? r.session.sid.slice(0, 8) : "without an id"}, ${w.model}, ${w.pick === "latest" ? "latest" : w.pick} request, ${at(w.t)}`));
+  out.push(`The client puts in ${s.overhead.pct}% of it, the work is ${s.work.pct}%, what you asked for ${s.task.pct}%.`);
   out.push("");
-  const row = (label: string, tok: number, share: number, note: string) => out.push(`  ${label.padEnd(16)}${k(tok).padStart(7)}  ${String(share).padStart(5)}%  ${note}`);
-  const sysNote = `${r.system.blocks.length} block(s)` + (r.system.blocks[0] ? `, largest ${k(Math.max(...r.system.blocks.map((b: any) => b.tokens)))}` : "") + (r.system.changes ? `, changed ${r.system.changes}x` : "");
-  row("system prompt", w.est.system, w.share.system, sysNote);
-  row("tool schemas", w.est.tools, w.share.tools, `${r.tools.count} tools · ${r.tools.unused.count} never called (${k(r.tools.unused.tokens)})` + (r.tools.deferred.count ? ` · ${r.tools.deferred.count} deferred (loaded on search)` : ""));
-  row("user messages", w.est.user, w.share.user, `${r.conversation.userMessages} message(s)`);
-  const inj = r.injections;
-  const topOne = inj.oneOff[0] ? `${inj.oneOff[0].kind} ${k(inj.oneOff[0].tokens)}` : "";
-  row("injections", w.est.inject, w.share.inject, `${inj.count} block(s) · recurring ${k(inj.recurringTokens)} · one-off ${k(inj.oneOffTokens)}${topOne ? ` (top: ${topOne})` : ""}`);
-  const a = r.conversation.assistant;
-  row("assistant", w.est.assistant, w.share.assistant, `text ${k(a.text)} · thinking ${k(a.thinking)} · tool calls ${k(a.toolCalls)}`);
-  const res = r.results;
-  row("tool results", w.est.toolResult, w.share.toolResult, `${res.count} result(s) · ${res.errors.count} error(s) · largest ${res.largest[0] ? k(res.largest[0].tokens) + " " + res.largest[0].tool : "-"}`);
-  out.push("");
-  const s = r.signal;
-  out.push(`Signal · task ${k(s.task.tokens)} (${s.task.pct}%) · overhead ${k(s.overhead.tokens)} (${s.overhead.pct}%) · work ${k(s.work.tokens)} (${s.work.pct}%)`);
-  const d = r.duplicates;
-  const rr = d.rereads.slice(0, 3).map((g: any) => `${g.tool} ${g.target.length > 28 ? g.target.slice(0, 27) + "…" : g.target} ×${g.count}`).join(", ");
-  out.push(`Duplicates · exact ${d.exactGroups} group(s) ≈${k(d.exactWasted)} wasted · near ${d.nearGroups.length} cluster(s) ≈${k(d.nearGroups.reduce((n: number, g: any) => n + g.redundant, 0))} redundant · re-reads ${d.rereads.length}${rr ? ` (${rr})` : ""}`);
-  const t = r.timeline;
-  out.push(`Timeline · ${t.steps} steps · peak ${k(t.peak.tokens)}${t.peakPct != null ? ` (${t.peakPct}% of window)` : ""} at ${hms(t.peak.t)} · ${t.compactions.length} compaction(s) · cache ${t.cache.hitPct != null ? t.cache.hitPct + "% hit" : "n/a"} · ${t.cache.bumps} bump(s)`);
-  if (t.injectionsByProducer.length) {
-    out.push(`Injected over the thread · ` + t.injectionsByProducer.slice(0, 6).map((p: any) => `${p.label} ×${p.count} ${k(p.tokens)}`).join(" · "));
+
+  out.push(p.strong(r.findings.length ? "Worth a look" : "Nothing past the rules") + (r.findings.length ? "" : p.quiet("   --json has the rules")));
+  const mark: Record<string, string> = { high: "!!", warn: "! ", info: "  " };
+  for (const f of r.findings) {
+    out.push(`  ${mark[f.level] || "  "} ${f.title}`);
+    if (f.detail) out.push(p.quiet(`     ${f.detail}`));
+    if (f.show) out.push(p.quiet(`     cctrace doctor ${target ? target + " " : ""}--show ${f.show}`));
   }
   out.push("");
-  if (!r.findings.length) out.push("Findings · none past the rules (see --json rules)");
-  else {
-    out.push(`Findings (${r.findings.length})`);
-    for (const f of r.findings) {
-      out.push(`  ${f.level.toUpperCase().padEnd(4)}  ${f.title}${f.show ? `   [--show ${f.show}]` : ""}`);
-      if (f.detail) out.push(`        ${f.detail}`);
-    }
+
+  out.push(p.strong("What is in it") + p.quiet(`   sized by length, ≈${k(w.est.total)} in all`));
+  const row = (label: string, tok: number, share: number, note: string) => out.push(`  ${label.padEnd(17)}${k(tok).padStart(7)} ${(String(share) + "%").padStart(6)}  ${p.quiet(note)}`);
+  const sys = r.system, inj = r.injections, a = r.conversation.assistant, res = r.results;
+  row("system prompt", w.est.system, w.share.system, n(sys.blocks.length, "block") + (sys.blocks[0] ? `, the largest ${k(Math.max(...sys.blocks.map((b: any) => b.tokens)))}` : "") + (sys.changes ? `, changed ${sys.changes}x` : ""));
+  row("tool schemas", w.est.tools, w.share.tools, n(r.tools.count, "tool") + (r.tools.unused.count ? `, ${r.tools.unused.count} never called (${k(r.tools.unused.tokens)})` : "") + (r.tools.deferred.count ? `, ${r.tools.deferred.count} loaded on search` : ""));
+  row("injected context", w.est.inject, w.share.inject, n(inj.count, "text") + `, ${k(inj.recurringTokens)} of it in every step` + (inj.oneOff[0] ? `, the largest: ${inj.oneOff[0].kind} ${k(inj.oneOff[0].tokens)}` : ""));
+  row("prompts", w.est.user, w.share.user, n(r.conversation.userMessages, "message"));
+  row("replies", w.est.assistant, w.share.assistant, `text ${k(a.text)}, thinking ${k(a.thinking)}, tool calls ${k(a.toolCalls)}`);
+  row("tool results", w.est.toolResult, w.share.toolResult, n(res.count, "result") + (res.errors.count ? `, ${n(res.errors.count, "error")}` : "") + (res.largest[0] ? `, the largest: ${res.largest[0].tool} ${k(res.largest[0].tokens)}` : ""));
+  out.push("");
+
+  if (d.exactGroups || d.nearGroups.length || d.rereads.length) {
+    out.push(p.strong("In it more than once"));
+    if (d.exactGroups) out.push(`  the same text       ${n(d.exactGroups, "time")}, ≈${k(d.exactWasted)} for nothing`);
+    if (d.nearGroups.length) out.push(`  nearly the same     ${n(d.nearGroups.length, "group")}, ≈${k(d.nearGroups.reduce((m: number, g: any) => m + g.redundant, 0))} could go`);
+    for (const g of d.rereads.slice(0, 3)) out.push(`  ${`${g.tool} ×${g.count}`.padEnd(20)}${g.target.length > 60 ? "..." + g.target.slice(-57) : g.target}`);
+    if (d.rereads.length > 3) out.push(`  and ${d.rereads.length - 3} more asked again`);
+    out.push("");
   }
+  const agents = r.session.threads.filter((x: any) => x.kind === "agent").length;
+  out.push(p.strong("The run so far") + `   ${n(t.steps, "request")}, at most ${k(t.peak.tokens)}${t.peakPct != null ? ` (${t.peakPct}%)` : ""}, ${n(t.compactions.length, "compaction")}` +
+    (t.cache.hitPct != null ? `, ${t.cache.hitPct}% from cache` : "") + (t.cache.bumps ? `, ${n(t.cache.bumps, "cold start")}` : "") + (agents ? `, ${n(agents, "subagent")}` : ""));
   return out.join("\n");
 }

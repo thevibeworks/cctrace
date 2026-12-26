@@ -3,19 +3,22 @@
 // visible subset via the normal buildSession path; playback is a
 // setTimeout ladder over response-end boundaries with idle compression.
 const replay = { active: false, cursor: 0, playing: false, speed: 1, timer: null, sliceA: null, sliceB: null, zoom: 1 };
-// The tape at rest is three lines: the clock, the asks, and one line of
-// activity. The chevron opens the full lanes, replay always does. The choice
+// The full lanes are open or not; replay always opens them. The choice
 // persists.
 let rpFull = false;
 try { rpFull = localStorage.getItem('cctrace-tape') === 'full'; } catch {}
 rpBar.classList.toggle('rp-full', rpFull);
 if (rpGut.addEventListener) rpGut.addEventListener('click', (e) => {
   if (!(e.target && e.target.closest && e.target.closest('.rp-clps'))) return;
-  rpFull = !rpFull;
+  setTape(!rpFull);
+});
+function setTape(full) {
+  rpFull = full;
   rpBar.classList.toggle('rp-full', rpFull);
   try { localStorage.setItem('cctrace-tape', rpFull ? 'full' : 'rest'); } catch {}
   renderReplayStrip(true); // the chevron redraws with the state
-});
+  rpQueueSyncRead();
+}
 const IDLE_CAP_MS = 2000;
 const RP_ZOOM_MAX = 32;    // 1 = the whole axis fits the frame
 const RP_AGENT_ROWS = 4;   // visible agent rows; deeper ones fold into "+k more"
@@ -56,9 +59,7 @@ function enterReplay(cursor) {
   // a merged capture used to enter hours past this session's last pair,
   // the whole strip behind one break column. A live page keeps the tape
   // end — entering replay there means tailing.
-  const ex = IS_READING && cursor == null
-    ? threadExtent(laneData(), (stageThread() || {}).key || '') : null;
-  replay.cursor = cursor != null ? cursor : (ex ? Math.min(span.t1, ex.t1) : span.t1);
+  replay.cursor = cursor != null ? cursor : tapeEnd();
   document.body.classList.add('replaying');
   replayToggle.setAttribute('aria-pressed', 'true');
   tailPill.classList.remove('show');
@@ -98,7 +99,7 @@ function startPlayback() {
   if (!span) return;
   if (!replay.active) enterReplay(span.t0);
   // Play at the end of the tape (or slice) restarts from its top.
-  if (!nextBoundary(replayEvents(slicePairs(pairs)), replay.cursor)) {
+  if (atPlayEnd() || !nextBoundary(replayEvents(slicePairs(pairs)), replay.cursor)) {
     replay.cursor = sliceActive() ? Math.min(replay.sliceA, replay.sliceB) - 1 : rpHome() - 1;
     refreshReplay();
   }
@@ -107,8 +108,10 @@ function startPlayback() {
   scheduleTick();
 }
 
+function atPlayEnd() { return IS_READING && !sliceActive() && replay.cursor >= tapeEnd(); }
+
 function scheduleTick() {
-  const tick = nextTick(replayEvents(slicePairs(pairs)), replay.cursor, replay.speed, IDLE_CAP_MS);
+  const tick = atPlayEnd() ? null : nextTick(replayEvents(slicePairs(pairs)), replay.cursor, replay.speed, IDLE_CAP_MS);
   if (!tick) {
     // The end of the tape. On a live page that is the live EDGE: park
     // there and the tail rule takes over. A reading page just pauses.
@@ -170,9 +173,9 @@ function seekReplay(cursor) {
 function seekEnd() {
   // The end of the TAPE, not of the strip's axis: the axis is the
   // selected thread's own time now, and ⏭ still means "the live edge".
-  const span = replaySpan(pairs);
-  if (!span) return;
-  seekReplay(span.t1);
+  const end = tapeEnd();
+  if (!end) return;
+  seekReplay(end);
   updateReplayHash();
 }
 
@@ -183,6 +186,14 @@ function rpHome() {
   const ex = threadExtent(laneData(), (stageThread() || {}).key || '');
   const span = replaySpan(pairs);
   return ex ? ex.t0 : (span ? span.t0 : 0);
+}
+
+// Where playing stops. A live run has an edge, which moves; a saved one has
+// the end of this conversation, whatever others did after it.
+function tapeEnd() {
+  const span = replaySpan(pairs);
+  const ex = span && IS_READING ? threadExtent(laneData(), (stageThread() || {}).key || '') : null;
+  return ex ? Math.min(span.t1, ex.t1) : span ? span.t1 : 0;
 }
 
 function fmtClock(ms) {
@@ -282,9 +293,77 @@ function rpScale(span) {
 // initials and marks, then names. CSS decides off data-depth.
 function rpDepth() { return replay.zoom < 2 ? 'map' : (replay.zoom < 8 ? 'read' : 'full'); }
 
+// ---- The tape at rest ----
+// The same strip ccx draws over a session: an orange cell for each prompt,
+// a cell for each step, as wide as it took and as tall as it touched the
+// world. The clock and the lanes are what Replay needs, and one click away.
+let tapeKey = '';
+function tapeHeight(w, changed) {
+  return w === 4 ? Math.min(60 + 10 * (32 - Math.clz32(Math.max(changed, 1))), 100) : w === 3 ? 48 : w === 2 ? 28 : 12;
+}
+function tapeHtml(t) {
+  const a = threadAddr(t);
+  const acts = {};
+  for (const g of laneData().tools) if (g.pairId) acts[g.pairId] = g;
+  let steps = 0;
+  const html = a.loops.map((L) => {
+    const mine = L.members.filter(v => a.vis[v] && a.vis[v].role === 'assistant' && a.vis[v].pairId && pairOf(a.vis[v].pairId));
+    const start = (v) => pairStartMs(pairOf(a.vis[v].pairId));
+    let cells = L.head != null && !L.injected ? '<i class="u" data-vi="' + L.head + '" data-tip="' + escapeHtml(addrStr(L.ord) + '\n' + clip(L.text, 200)) + '"></i>' : '';
+    let total = 0;
+    mine.forEach((v, i) => {
+      const turn = a.vis[v], p = pairOf(turn.pairId), g = acts[turn.pairId];
+      const end = i + 1 < mine.length ? start(mine[i + 1]) : g ? g.t1 : pairEndMs(p);
+      const took = Math.min(Math.max(end - start(v), 2000), 300000) / 1000;
+      total += took; steps++;
+      const calls = (turn.blocks || []).filter(b => b && b.type === 'tool_use');
+      const spawned = calls.some(b => isSpawnCall(b.name, b.input || {}));
+      const failed = calls.filter(b => b.id && a.results[b.id] && a.results[b.id].is_error).length;
+      const w = g && calls.length ? g.weight : 1;
+      const cls = w === 4 ? 'edit' : spawned ? 'agents' : w === 3 ? 'ran' : w === 2 ? 'look' : 'talk';
+      const at = a.at[v] || {};
+      const words = stepLabel(turn).replace(/<[^>]*>/g, '');
+      cells += '<i class="' + cls + (failed ? ' x' : '') + (a.saidBy[turn.pairId] ? ' s' : '') + '" style="flex-grow:' + Math.round(took) + ';height:' + (cls === 'agents' ? 48 : tapeHeight(w, g ? g.changed : 0)) + '%" data-vi="' + v + '"' +
+        ' data-tip="' + escapeHtml(addrStr(at.ord, at.step)) + '\n' + words.slice(0, 200) + '\n' + escapeHtml(fmtSpan(end - start(v)) + (failed ? ', ' + plural(failed, 'failed call') : '')) + '"></i>';
+    });
+    if (!cells) return '';
+    const n = addrStr(L.ord);
+    return '<div class="tape-turn" style="flex-grow:' + Math.max(2, Math.round(total)) + '" data-vi="' + L.first + '"><span class="tape-n d' + Math.min(n.length, 4) + '">' + n + '</span><span class="tape-cells">' + cells + '</span></div>';
+  }).join('');
+  return steps < 3 ? '' : '<div class="tape-track">' + html + '</div><div class="tape-now" id="tape-now"></div><button class="tape-more" title="Open the clock&#10;Every request, tool and agent against the time of day.">clock</button>';
+}
+function renderTape() {
+  if (!rpTape || replay.active) return;
+  const t = stageThread();
+  const key = t ? sessionRevision + '|' + pairs.length + '|' + t.key : '';
+  if (key === tapeKey) return;
+  tapeKey = key;
+  rpTape.innerHTML = t ? tapeHtml(t) : '';
+  rpTape.classList.toggle('not-you', !!(t && t.agentOf));
+  rpBar.classList.toggle('no-tape', !rpTape.innerHTML);
+}
+// Where the reader is, on the tape: the step at or before turn vi.
+function tapeSync(vi) {
+  const now = $id('tape-now');
+  if (!now || !rpTape.querySelectorAll || rpTape.offsetParent === null) return;
+  let cell = null;
+  for (const c of rpTape.querySelectorAll('.tape-cells i')) { if (+c.dataset.vi > vi) break; cell = c; }
+  for (const x of rpTape.querySelectorAll('.tape-turn.now')) x.classList.remove('now');
+  cell = cell || rpTape.querySelector('.tape-cells i');
+  if (!cell) return;
+  cell.closest('.tape-turn').classList.add('now');
+  now.style.transform = 'translateX(' + (cell.getBoundingClientRect().left - rpTape.getBoundingClientRect().left - 1) + 'px)';
+}
+if (rpTape && rpTape.addEventListener) rpTape.addEventListener('click', (e) => {
+  if (e.target.closest('.tape-more')) { setTape(true); return; }
+  const at = e.target.closest('[data-vi]');
+  if (at) convoToTurn(+at.dataset.vi);
+});
+
 let rpStripKey = '';
 let rpZeroTries = 0;
 function renderReplayStrip(force) {
+  renderTape();
   const span = rpSpan();
   if (!span) {
     rpGut.innerHTML = ''; rpAxis.innerHTML = ''; rpRules.innerHTML = '';
@@ -342,7 +421,7 @@ function renderReplayStrip(force) {
     // nothing rather than guessing what fits.
     const wide = frameW > 0 && (x1 - x0) / 100 * sc.px >= 24;
     return '<span class="rp-span ' + cls + (wide ? ' w24' : '') +
-      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%"' +
+      '" data-rpt="' + seek + '" style="left:' + x0.toFixed(3) + '%;width:' + Math.max(0, x1 - x0).toFixed(3) + '%' + '"' +
       ' data-tip="' + escapeHtml(tip) + '">' +
       (li ? '<span class="rp-lbl i">' + escapeHtml(li) + '</span>' : '') +
       (ln ? '<span class="rp-lbl n">' + escapeHtml(ln) + '</span>' : '') + '</span>';
@@ -367,13 +446,13 @@ function renderReplayStrip(force) {
   // is minutes and hours, never seconds). The label is ANCHORED inside
   // the track: a break against either edge (the cursor sitting hours
   // past the thread's last pair puts one there) would otherwise centre
-  // its label half off screen and read as "\u29f8\u29f8 8h 2".
+  // its label half off screen.
   const skipBoxes = [];
   for (const s of sc.segs) {
     if (s.kind !== 'break') continue;
     const l = s.x0 / sc.px * 100, w = (s.x1 - s.x0) / sc.px * 100;
     const skipped = fmtSpanCoarse(s.t1 - s.t0);
-    const lw = ('\u29f8\u29f8 ' + skipped).length * 6 + 4;   // 10px monospace
+    const lw = skipped.length * 6 + 4;   // 10px monospace
     let cls = '', at = (s.x0 + s.x1) / 2, lo = at - lw / 2;
     if (sc.px - s.x1 <= 40) { cls = ' at-end'; at = s.x1; lo = at - lw; }
     else if (s.x0 <= 40) { cls = ' at-start'; at = s.x0; lo = at; }
@@ -385,7 +464,7 @@ function renderReplayStrip(force) {
     if (room) axis += '<span class="rp-bk' + cls + '" style="left:' + (at / sc.px * 100).toFixed(3) + '%"' +
       ' data-tip="' + escapeHtml('idle \u00b7 ' + skipped + '\n' + clock(s.t0) + ' \u2013 ' + fmtTime(new Date(s.t1)) +
         '\n---\n> nothing on this thread\u2019s wire; the axis skips it') + '">' +
-      '\u29f8\u29f8 ' + escapeHtml(skipped) + '</span>';
+      escapeHtml(skipped) + '</span>';
   }
   // The ruler is stepped PER BUSY SEGMENT, over that segment's own time
   // and its own pixels: stepping it over the whole extent would pick the
@@ -479,7 +558,8 @@ function renderReplayStrip(force) {
     const tip = 'tools \u00b7 ' + g.count + ' call' + (g.count === 1 ? '' : 's') + '\n' + clock(g.t0) +
       '\n' + fmtSpan(g.t1 - g.t0) + (uniq.length ? '\n' + uniq.join(', ') : '') +
       '\n---\n> one gap covers parallel calls: the wire has no per-call time';
-    tools += bar('tools' + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
+    const kind = g.weight === 4 ? ' edit' : g.weight === 2 ? ' look' : '';
+    tools += bar('tools' + kind + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
       uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '));
   }
   for (const g of L.waiting) {
@@ -527,16 +607,16 @@ function renderReplayStrip(force) {
   // spawn tool reads as zero agents, never as a missing row.
   // The clock cell carries the fold chevron (rev 3): outside replay the
   // lanes collapse to the clock row, which stays the reopen target.
-  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="' + (rpFull ? 'Fold' : 'Open') + ' the tape" title="' + (rpFull ? 'Fold the tape' : 'Open the tape to its full lanes') + '">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
-    '<span class="rp-glbl rp-gl-act">activity</span><span class="rp-glbl rp-gl-full">model</span><span class="rp-glbl rp-gl-full">tools</span>';
+  let gut = '<span class="rp-glbl rp-g0"><button class="rp-clps" aria-expanded="' + rpFull + '" aria-label="Fold the clock" title="Fold the clock">' + UI_ICONS.chevronRight + '</button>clock</span><span class="rp-glbl">asks</span>' +
+    '<span class="rp-glbl">model</span><span class="rp-glbl">tools</span>';
   let body = lane('turns', turns) + lane('model', model) + lane('tools', tools);
   const nrows = Math.max(1, arows.length);
   for (let i = 0; i < nrows; i++) {
-    gut += '<span class="rp-glbl rp-gl-full">' +
+    gut += '<span class="rp-glbl">' +
       (i === 0 ? 'agents' : (i === RP_AGENT_ROWS ? '+' + folded + ' more' : '')) + '</span>';
     body += lane('agents', arows[i] || '');
   }
-  gut += '<span class="rp-glbl rp-gl-full">harness</span>';
+  gut += '<span class="rp-glbl">harness</span>';
   body += lane('harness', harness);
   rpGut.innerHTML = gut;
   rpAxis.innerHTML = axis;
@@ -836,7 +916,14 @@ threadsEl.addEventListener('click', (e) => {
   }
 });
 
-replayToggle.onclick = () => { replay.active ? exitReplay() : enterReplay(); };
+// A saved run plays from its first ask; a live one opens at the edge and
+// follows. The button gives the focus back, so Space is play and pause.
+replayToggle.onclick = () => {
+  if (replay.active) exitReplay();
+  else if (IS_READING) { enterReplay(rpHome()); startPlayback(); }
+  else enterReplay();
+  replayToggle.blur();
+};
 // Exiting is exiting: snapping to the live edge is the transport's job
 // (⏭ / the live chip), never the button that leaves the mode.
 rpExit.textContent = 'Exit replay';

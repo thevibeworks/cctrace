@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.57.0
+
+cctrace has a look of its own, and shares it with ccx. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in docs/design/house.md.
+
+- The tape over a session is one strip of cells, the same as in ccx. The clock and the lanes of requests, tools and agents are one click away, and always there in Replay. A prompt is an orange cell. A step is as tall as it touched the world: talking is low, reading higher, running a command higher still, and changing files is the full height. Shell commands are read for that, so `ls` is low and `sed -i` is high.
+- The runs page shows the shape of every run, so you can recognise one before you read its title. New runs get theirs as they go. Older ones are filled in by a background process at low priority while the page is open.
+- The page has its own typeface, Atkinson Hyperlegible, built in. It adds about 67 KB to a page, and still nothing is loaded from another host.
+- A long prompt is set as text instead of as a heading. A prompt that alternates with another conversation in the Requests list is no longer printed again in full each time.
+- The help is one screen, by what you want to do; it was 212 lines. `cctrace help COMMAND`, or `cctrace COMMAND --help`, has one command in full, `cctrace help options` every option of a recording.
+- `ps`, `history` and the list of `view` are one list, the one ccx has: how long ago, the shape of the run, what was asked, project, agent, cost. Rows of `view` are numbered and `cctrace view 2` opens the second. `ps` had a start time without a day and process ids; those are in `--json`.
+- On a phone a run has two lines, with its shape and its project. Both were missing there.
+- `cctrace doctor` starts with its answer, how full and whose, then what is worth a look with the command that shows it, then the parts. Without a target inside a recorded session it says that it looks at that session.
+- **Find lists what it found**, in the outline's place: the address, whose words they are and the words around the match, with the other threads below. The matches are marked in the text. What the client puts into every session stands last; Find used to open the project instructions first, with nothing marked.
+- `cctrace insights` is a page to read: what it cost, by project, and the runs that cost most.
+- A mistyped command is met with the one you meant. `cctrace veiw` offered to send "veiw" to Claude.
+- Context opens with its answer in words: how full the window is, how much of it the client put there, how much you typed, which tools were never called and what they cost in every request. The map follows. There was a list of six categories, twice, and no sentence.
+- Context has a quiet palette that says whose each part is: three inks for what the client sets up, orange for you, two greens for the work. In a subagent's thread nothing is orange, since an agent wrote its prompt.
+- Replay replays. On a saved run it starts at the first ask and plays; it opened paused at the end, and Space, its play key, closed it. End goes to the end of this conversation, not of another one in the same trace.
+- `J` and `K` go to the next and the previous ask, as `j` and `k` do for steps. ccx has the same keys.
+- A conversation's cost says what it is a part of, `$1.20 of $1.74`. Two totals stood on one page and did not say why they differ.
+- The menu no longer changes the trace. Purging a category and compacting are commands, `cctrace purge` and `cctrace compact`, which show their plan first. Purging rows you selected in Requests stays. `/api/compact` is gone.
+- Fixed: **what you type while the agent works is yours again.** Claude Code wraps it in a note to the model, and cctrace showed "Harness, injected context, 540 chars", cut off before your words. It stands in the conversation, the outline, the tape, the request list and the exported transcript, whole and in orange. It has no turn number of its own, so an address means the same step here and in ccx.
+- Fixed: any text cctrace did not know was counted as yours. On some requests the client's environment note alone was 3.6k tokens of "user messages".
+- Fixed: a reply finds its request by the id of its tool call, not only by its text, which a client may rewrite. Such steps had no request, no cost and no time, and a few had another request's.
+- Fixed: text that Claude Code writes in your name was counted and shown as yours: the lists of deferred tools, skills and agent types, the instructions for a compaction, notices from other sessions. `doctor` counts them as injections and `export` does not quote them as a prompt, so "user messages" is a smaller number than before.
+- Fixed: the model call inside the WebSearch tool was shown as a conversation of its own. It is a background call now.
+- Fixed: Codex calls with more than 272,000 input tokens were priced at the short rate; OpenAI charges twice the input and 1.5 times the output price for them.
+- Fixed: without a price list (offline on the first run) Opus 5.6 was priced as Opus 5, and the cache reads of Sonnet 5.6 as those of Sonnet 5.
+- Fixed: the packaged binary stopped with a message about "node mode (legacy fetch injection)" when Claude is started by a script. It records at the proxy, as for every other client.
+- Fixed: the mark for a pause on the time axis was an empty box in most fonts.
+
 ## 0.56.2
 
 A security release: please update. Until now the live UI trusted anything that could reach its port.

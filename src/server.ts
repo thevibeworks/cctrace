@@ -4,7 +4,6 @@ import { getLiveHtml, renderSnapshot, type PageMeta } from "./ui";
 import { sliceWindow, pairEndMs } from "./replay";
 import { createSpecAccumulator, renderSpecMarkdown } from "./spec";
 import { renderTranscript } from "./transcript";
-import { planCompact, applyCompact } from "./compact";
 import { categorizeUrl } from "./categorize";
 import { extractSessionId } from "./summarize";
 import { firstPromptOfPair } from "./session";
@@ -15,10 +14,11 @@ import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, 
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
 import { getDashboardHtml } from "./dashboard";
 import { defaultBind, harden, refuse } from "./guard";
+import { fillShapesOnce } from "./shapes";
 import { resolveView, findTraceCarrier, traceSizes, VIEW_BYTES } from "./view";
 import { titleLookup } from "./title";
 import { createLiveBodies } from "./live-bodies";
-import { projectTraceDir, liveLogFiles } from "./store";
+import { projectTraceDir } from "./store";
 import { statSync, existsSync } from "fs";
 import { dirname, basename, resolve } from "path";
 
@@ -438,26 +438,6 @@ export function createServer(config: ServerConfig) {
           return Response.json({ error: String(e) }, { status: 400 });
         }
       }
-      if (url.pathname === "/api/compact" && req.method === "POST") {
-        // The web face of `cctrace compact`: dry-run plan by default,
-        // {apply:true} rewrites. Another run's live file is left alone. Our
-        // own is safe to rewrite: planning, checking and replacing it is one
-        // synchronous step, and this process is the one that appends to it.
-        try {
-          const body = (await req.json().catch(() => ({}))) as { apply?: boolean };
-          const cat = (u: string, client?: string) => categorizeUrl(u, client, WIRE);
-          const recording = config.dataDir ? liveLogFiles(config.dataDir, Date.now(), true) : new Set<string>();
-          if (config.logFile) recording.delete(resolve(config.logFile));
-          const plan = planCompact(config.logDir, cat, WIRE, recording);
-          if (!body?.apply) {
-            return Response.json({ ok: true, applied: false, files: plan.files.length, stubbed: plan.stubbed, collapsed: plan.collapsed, savedBytes: plan.savedBytes });
-          }
-          const res = applyCompact(plan, cat, WIRE);
-          return Response.json({ ok: true, applied: true, rewritten: res.rewritten.length, skipped: res.skipped.length + res.failed.length, savedBytes: res.bytes });
-        } catch (e) {
-          return Response.json({ error: String(e) }, { status: 500 });
-        }
-      }
       if (url.pathname === "/api/snapshot.html") {
         // The web face of `view --html`: a full self-contained snapshot of
         // everything this server holds. On-demand only — big sessions make
@@ -622,6 +602,7 @@ export function createServer(config: ServerConfig) {
         // carrier's stat also carries the current on-disk size (post-
         // merge/compress, so fresher than anything stamped at exit).
         const list = config.dataDir ? listPastRuns(config.dataDir) : [];
+        if (config.dataDir) fillShapesOnce(config.dataDir, list);
         const titleOf = config.dataDir ? titleLookup(config.dataDir) : () => "";
         const partsOf = partsOnce();
         return Response.json(list.map((i) => {

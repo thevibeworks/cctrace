@@ -9,7 +9,7 @@
 // header). Times are UTC — a dump is a shareable artifact, the reader's
 // timezone is unknown.
 import { buildSession, loopTurns, mainThread, toolPreview, harnessNotes } from "./session";
-import { ctxTextCat, ctxInjectLabel } from "./context";
+import { ctxParts, ctxInjectLabel } from "./context";
 import { shortModel, fmtCompact } from "./summarize";
 import { fmtCost } from "./pricing";
 
@@ -34,20 +34,19 @@ function blockText(b: any): string {
  * was in the model's context, so the transcript says so, but it is not the
  * human's voice and never reads as one.
  */
-function userText(blocks: any[]): { human: string; harness: string[] } {
+function userText(role: string, blocks: any[]): { human: string; harness: string[] } {
   const parts: string[] = [];
   const harness: string[] = [];
   for (const b of blocks || []) {
     if (!b || b.type !== "text" || typeof b.text !== "string") continue;
-    const t = b.text.trim();
-    if (!t) continue;
-    if (ctxTextCat(t) === "inject") {
+    for (const part of ctxParts(role, b.text)) {
+      const t = part.text.trim();
+      if (!t) continue;
+      if (part.cat !== "inject") { parts.push(t); continue; }
       const bare = t.replace(/<\/?system-reminder>/g, "").trim();
       if (!harnessNotes(bare).injection) continue;
       harness.push("_[harness · " + ctxInjectLabel(t) + " · " + fmtCompact(bare.length) + " chars]_");
-      continue;
     }
-    parts.push(t);
   }
   return { human: parts.join("\n\n"), harness };
 }
@@ -95,7 +94,7 @@ function renderThread(t: any, pairs: any[]): string {
       // turns, and the role:"system" wire messages Claude Code sends its
       // nudges and hook output as (they used to print as reply text).
       if (turn.role !== "assistant") {
-        const { human, harness } = userText(turn.blocks);
+        const { human, harness } = userText(turn.role, turn.blocks);
         if (human) {
           out.push("");
           out.push(quote(human));

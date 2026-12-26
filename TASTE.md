@@ -249,3 +249,16 @@ status dot claims liveness; a filename claims identity; a name claims a
 capability. If the claim exceeds the observation, the surface is lying —
 same rule as the wire reconstruction (superseded, not "rewound").
 Expires: never.
+
+## 2026-12-26 dropped: the Claude Design System as our material
+Adopting it whole (2026-09-02) fixed a real mess: one scale, one set of
+tokens, measured values. It also made two products by thevibeworks look like
+claude.ai with a different logo, down to the clay. Replaced by the house
+material (docs/design/house.md), which ccx carries too.
+What the swap taught: a color with ONE meaning is a test of the data. Clay
+meant "brand", so it could sit anywhere and be right. Orange means "a human
+did this", and within an hour it had exposed four places where cctrace
+credited the client's own text to the user.
+Reuse: borrow a system to learn its discipline, then spend it on a language
+of your own. Give the loudest color the narrowest meaning.
+Expires: if a color starts to mean two things.

@@ -93,6 +93,8 @@ describe("modelPricing", () => {
   });
   test("opus 5.5: $4/$20, $0.20 cache read", () => {
     expect(offline("claude-opus-5-5")).toEqual([4, 20, 0.2, 5, 8]);
+    expect(offline("claude-opus-5-6")).toEqual([4, 20, 0.2, 5, 8]);
+    expect(offline("claude-sonnet-5-6")).toEqual([2, 10, 0.1, 2.5, 4]);
   });
   test("sonnet 5.5: $2/$10, $0.10 cache read; sonnet 5 keeps $0.20", () => {
     expect(offline("claude-sonnet-5-5")).toEqual([2, 10, 0.1, 2.5, 4]);
@@ -133,6 +135,22 @@ describe("pairRates: the wire's pricing modifiers", () => {
     const both = pairRates({ model: "claude-opus-4-8", fast: true, geoUs: true });
     expect(both.output).toBeCloseTo(55);
     expect(both.mods).toEqual(["fast mode", "us inference"]);
+  });
+
+  test("openai's long rates: over 272,000 input tokens the whole request costs 2x in, 1.5x out", () => {
+    const prev = (globalThis as any).__PRICING__;
+    const row = { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 };
+    (globalThis as any).__PRICING__ = { "gpt-6.3-astra": row, "gpt-5.4": row, "gpt-5.4-mini": row, "gpt-5.2": row };
+    try {
+      const at = (model: string, input: number) => pairRates({ model, input, cacheRead: 200000, cacheWrite: 0 });
+      expect(at("gpt-6.3-astra", 72000).mods).toBeUndefined();
+      expect(at("gpt-6.3-astra", 72001)).toMatchObject({ input: 16, output: 60, cacheRead: 0.8, cacheWrite5m: 20, mods: ["prompt over 272K"] });
+      expect(at("gpt-5.4", 72001).mods).toEqual(["prompt over 272K"]);
+      expect(at("gpt-5.4-mini", 72001).mods).toBeUndefined();
+      expect(at("gpt-5.2", 72001).mods).toBeUndefined();
+    } finally {
+      (globalThis as any).__PRICING__ = prev;
+    }
   });
 
   describe("haiku 5.5 long-prompt tier (prompt = input + cache read + cache write)", () => {

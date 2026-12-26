@@ -2,7 +2,8 @@ import type { TracePair } from "./types";
 import { CATEGORIES, categorizeUrl } from "./categorize";
 import { fmtUs, streamRate, originReportedMs, localUs, chunkLabel, timingSection } from "./perf-view";
 import { clientLabel, wireTables } from "./clients";
-import { CLIENT_ICONS } from "./icons";
+import { CCTRACE_FAVICON, CLIENT_ICONS } from "./icons";
+import { scriptWeight, shellWeight, toolWeight } from "./shape";
 import { UI_ICONS } from "./vendor/ui-icons";
 import { FRAME_CSS, PREFS_SCRIPT, barHtml, promptLine } from "./chrome";
 import {
@@ -54,6 +55,8 @@ import {
   wsRelText,
   cwdFromText,
   harnessPrompt,
+  midRunWords,
+  midRunSaid,
   harnessTurnKind,
   firstPromptOfPair,
   harnessNoteKind,
@@ -75,7 +78,7 @@ import {
   CTX_CATS,
   CTX_IMG_EST,
   estTokens,
-  ctxTextCat,
+  ctxTextCat, ctxParts, toolIsDeferred,
   ctxBlockTokens,
   ctxEnvelope,
   ctxNormalizeTurns,
@@ -117,6 +120,7 @@ import detailJs from "./web/page/detail.js" with { type: "text" };
 import sessionJs from "./web/page/session.js" with { type: "text" };
 import hoverJs from "./web/page/hover.js" with { type: "text" };
 import outlineJs from "./web/page/outline.js" with { type: "text" };
+import findJs from "./web/page/find.js" with { type: "text" };
 import convoJs from "./web/page/convo.js" with { type: "text" };
 import contextJs from "./web/page/context.js" with { type: "text" };
 import replayJs from "./web/page/replay.js" with { type: "text" };
@@ -154,11 +158,7 @@ import {
 // the pure functions they call. The same page serves live runs (WebSocket),
 // saved traces (cctrace view) and offline snapshots (__PAIRS__).
 
-// The favicon cannot read the page's custom properties, so it carries the
-// same clay with the ink flipped by its own media query.
-const FAVICON_HREF = "data:image/svg+xml," + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><style>@media(prefers-color-scheme:dark){.ink{stroke:#f0efec}}</style><g fill="none" stroke-linecap="round"><path stroke="#d97757" stroke-width="30" d="M270.75 175.6A125 125 0 1 0 270.75 336.4"/><path stroke="#d97757" stroke-width="30" d="M395.75 175.6A125 125 0 1 0 395.75 336.4"/><line class="ink" stroke="#0b0b0b" stroke-width="12" x1="258" y1="256" x2="448" y2="256"/><circle fill="#d97757" stroke="none" cx="448" cy="256" r="20"/></g></svg>`,
-);
+const FAVICON_HREF = "data:image/svg+xml," + encodeURIComponent(CCTRACE_FAVICON);
 
 /** Run identity shown in the page header. All fields optional: `cctrace view`
  * rebuilds from a saved trace where the original cwd is unknown. */
@@ -216,19 +216,20 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
   extractOpenaiInfo, extractTokenCount, extractUsageInfo, assembleAssistant, hasCacheControl, summarizeCache,
   extractEffort, summarizePair, modelPricing, pairRates, modelWindow, pairCost,
   fmtCost, costTitle, stepCost, threadCostSplit, costEvents, usagePolls,
-  estTokens, ctxTextCat, ctxBlockTokens, ctxEnvelope, ctxNormalizeTurns, ctxSnippet,
+  estTokens, ctxTextCat, ctxParts, toolIsDeferred, ctxBlockTokens, ctxEnvelope, ctxNormalizeTurns, ctxSnippet,
   ctxKeeperPair, ctxOpenaiCut, ctxEffectiveBody, ctxThreadBody, ctxSumTurns, ctxThreadDelta,
   ctxThreadComposition, contextComposition, contextItems, ctxGroupOf, contextGraph, ctxFlameTree,
   ctxFlameFind, ctxFlameLayout, ctxFlameDefault, contextTimeline, ctxInjectLabel, ctxAggregateTurns,
   ctxWindowTurns, ctxTurnSig, ctxOriginTurn, ctxCarrySpan, trajectoryRecords, trajectoryAtLevel,
   trajLabel, trajResultPreview, pairStartMs, pairEndMs, isTurnPair, replayEvents,
   replaySpan, visibleAt, nextBoundary, prevBoundary, sliceWindow, anchorAt,
+  shellWeight, scriptWeight, toolWeight,
   nextTick, isSpawnTool, stepOutcome, sessionLanes, soFar, axisTicks,
   mergeBusy, timeScale, scaleX, scaleT, threadExtent, beatAt,
   chaptersOf, firstUserText, threadSig, normalizeTurns, turnContentSig, buildToolResultIndex,
   responseBlocks, responseMessageId, threadPrevId, pairIndex, threadEpochs, turnSnippet,
   buildSession, mainThread, toolPreview, wsPath, wsRelText, cwdFromText,
-  harnessPrompt, harnessTurnKind, firstPromptOfPair, harnessNoteKind, harnessNoteHead, harnessNotes,
+  harnessPrompt, midRunWords, midRunSaid, harnessTurnKind, firstPromptOfPair, harnessNoteKind, harnessNoteHead, harnessNotes,
   harnessNoteLine, memoryOp, continuationSummaryTurn, loopTurns, threadTimeSplit, escHtml,
   diffHunk, richToolBody, clientLabel, promptLine,
 ];
@@ -236,7 +237,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
 // Order matters: these share ONE script scope, and top-level statements run
 // as the page loads (state first, boot last).
 const PAGE_SCRIPT = [
-  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, hoverJs, outlineJs, convoJs, contextJs, replayJs, controlsJs, pulseJs,
+  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, hoverJs, outlineJs, findJs, convoJs, contextJs, replayJs, controlsJs, pulseJs,
 ].join("\n");
 
 function pageData(meta: PageMeta): string {
@@ -297,6 +298,7 @@ function shellHtml(): string {
   <div id="views">
     <section id="session-view" aria-label="Session">
       <div id="replay-bar">
+        <div id="tape" class="tape"></div>
         <div id="rp-lanes" data-depth="map">
           <div id="rp-gut"></div>
           <div id="rp-scroll">
@@ -331,6 +333,7 @@ function shellHtml(): string {
       <div id="session-main">
         <button id="threads-dismiss" aria-label="Close outline" tabindex="-1"></button>
         <aside id="threads" aria-label="Outline"></aside>
+        <aside id="finds" aria-label="Matches"></aside>
         <div id="reading">
           <div id="session-heading">
             <button class="icon-btn" id="threads-toggle" aria-label="Hide outline" aria-controls="threads" aria-expanded="true">${UI_ICONS.listTree}</button>

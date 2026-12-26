@@ -288,6 +288,10 @@ copyFileSync(
   new URL("../../assets/cctrace-logo.svg", import.meta.url),
   new URL("../assets/logo.svg", import.meta.url),
 );
+// The landing page wears the same material as the product, not a copy that drifts.
+for (const [from, to] of [["src/web/house.css", "house.css"], ["assets/fonts/sans.woff2", "sans.woff2"], ["assets/fonts/mono.woff2", "mono.woff2"]]) {
+  copyFileSync(new URL(`../../${from}`, import.meta.url), new URL(`../assets/${to}`, import.meta.url));
+}
 writeFileSync(
   new URL("../assets/demo-data.js", import.meta.url),
   "const CCTRACE_DEMO = " + JSON.stringify(steps) + ";\n" +

@@ -263,7 +263,7 @@ describe("sessionLanes / soFar / beatAt / chaptersOf", () => {
 
   test("the tools gap SPANS the failed request and is threadTimeSplit's own window", () => {
     expect(lanes.tools).toEqual([
-      { t0: 1_002_000, t1: 1_010_000, threadKey: t.key, pairId: "A", names: ["Bash"], count: 1 },
+      { t0: 1_002_000, t1: 1_010_000, threadKey: t.key, pairId: "A", names: ["Bash"], count: 1, weight: 2, changed: 0 },
     ]);
     expect(lanes.waiting).toEqual([
       { t0: 1_100_500, t1: 1_105_000, threadKey: t.key, pairId: "C" },

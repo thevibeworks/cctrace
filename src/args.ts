@@ -1,4 +1,5 @@
 import { CLIENTS } from "./clients";
+import { meant } from "./help";
 import { parseArgs } from "util";
 import type { PerfMode } from "./performance";
 
@@ -102,8 +103,9 @@ export function parseCliArgs(argv: string[]) {
       if (token in CLIENTS) {
         throw new CliUsageError(`the client goes first:  cctrace ${token} ${own.filter((a) => a !== token).join(" ")}`.trimEnd());
       }
+      const near = meant(token);
       throw new CliUsageError(
-        `unexpected argument "${token}"\n` +
+        (near ? `no command "${token}", did you mean "${near}"?\n` : `unexpected argument "${token}"\n`) +
           `  to pass it to Claude, put it after "--":  cctrace -- ${token}`,
       );
     }

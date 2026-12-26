@@ -1,30 +1,18 @@
+/* The landing page. The material is house.css beside this file, a copy of
+   src/web/house.css that docs/demo/build.ts refreshes. */
+@font-face { font-family: "Atkinson Hyperlegible Next"; src: url(sans.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible Mono"; src: url(mono.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
 :root {
   color-scheme: dark;
-  --bg: #171715;
-  --surface: #1e1e1b;
-  --raised: #252521;
-  --ink: #eeece2;
-  --muted: #aaa99e;
-  --faint: #848478;
-  --line: #383831;
-  --accent: #8cb9e7;
-  --clay: #d28b6b;
-  --grid: rgba(238, 236, 226, 0.045);
-  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
-  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --bg: var(--rack);
+  --surface: var(--sheet);
+  --muted: var(--ink-2);
+  --faint: var(--ink-3);
+  --accent: var(--here);
+  --grid: color-mix(in oklab, var(--ink) 5%, transparent);
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f5f3eb;
-  --surface: #eceae1;
-  --raised: #e4e2d8;
-  --ink: #262722;
-  --muted: #626459;
-  --faint: #6c6e61;
-  --line: #cecec0;
-  --accent: #235d93;
-  --clay: #9e5033;
-  --grid: rgba(38, 39, 34, 0.065);
 }
 * {
   box-sizing: border-box;
@@ -40,6 +28,10 @@ body {
   font-family: var(--sans);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+code,
+pre {
+  font-family: var(--mono);
 }
 a {
   color: inherit;
@@ -94,12 +86,12 @@ button:focus-visible,
   gap: 6px;
   letter-spacing: -1px;
 }
-.wordmark img {
-  margin-right: 5px;
+.wordmark .mark {
+  font-size: 24px;
 }
-.wordmark-cursor {
-  color: var(--clay);
-  margin-left: -5px;
+.wordmark .mark i {
+  width: 11px;
+  height: 24px;
 }
 .masthead nav {
   display: flex;
@@ -130,8 +122,7 @@ button:focus-visible,
 }
 .eyebrow,
 .section-label {
-  font: 10px var(--mono);
-  letter-spacing: 1.4px;
+  font: 13px var(--sans);
   color: var(--muted);
 }
 .eyebrow {
@@ -143,18 +134,18 @@ button:focus-visible,
 .signal-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--clay);
+  background: var(--you);
 }
 h1 {
   font-size: clamp(48px, 5.6vw, 78px);
   line-height: 1.03;
-  letter-spacing: -4.2px;
-  font-weight: 560;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  text-wrap: balance;
   margin: 0 0 24px;
 }
 h1 span {
-  color: var(--clay);
+  color: var(--ink-3);
 }
 .intro {
   font-size: 17px;
@@ -178,8 +169,8 @@ h1 span {
   border-radius: 3px;
 }
 .primary {
-  background: var(--clay);
-  color: var(--bg);
+  background: var(--ink);
+  color: var(--rack);
 }
 .primary:hover {
   color: var(--bg);
@@ -192,7 +183,7 @@ h1 span {
   gap: 12px;
 }
 .footnote {
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
   margin: 17px 0 0;
 }
@@ -204,12 +195,11 @@ h1 span {
 .scope-heading {
   display: flex;
   justify-content: space-between;
-  font: 9px var(--mono);
-  letter-spacing: 1px;
+  font: 12px var(--mono);
   color: var(--muted);
 }
 .scope-mark {
-  color: var(--clay);
+  color: var(--ink-3);
 }
 .scope-readout {
   display: flex;
@@ -225,12 +215,12 @@ h1 span {
   font-variant-numeric: tabular-nums;
 }
 .unit {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   margin-left: 11px;
 }
 #step-label {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -289,7 +279,7 @@ h1 span {
 .scope-bar.cut::before {
   content: "↘";
   font: 15px var(--mono);
-  color: var(--clay);
+  color: var(--ink-3);
   position: absolute;
   top: 3px;
   left: 3px;
@@ -297,7 +287,7 @@ h1 span {
 .scope-axis {
   display: flex;
   justify-content: space-between;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
   margin: 10px 0 12px;
 }
@@ -305,7 +295,7 @@ h1 span {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   gap: 8px;
 }
 .scope-controls button {
@@ -325,7 +315,7 @@ h1 span {
   line-height: 1.5;
 }
 .scope-note {
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
   margin: 8px 0 0;
 }
@@ -335,17 +325,16 @@ h1 span {
   align-items: center;
   border-block: 1px solid var(--line);
   padding-block: 18px;
-  font: 11px var(--mono);
+  font: 12px var(--mono);
   flex-wrap: wrap;
 }
 .clients > span:first-child {
-  font-size: 9px;
+  font-size: 12px;
   color: var(--faint);
-  letter-spacing: 1px;
 }
 .clients > a {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--muted);
 }
 .explore {
@@ -355,7 +344,7 @@ h1 span {
   display: flex;
   justify-content: space-between;
   gap: 20px;
-  font-size: 9px;
+  font-size: 12px;
 }
 .explore-heading {
   display: flex;
@@ -372,7 +361,7 @@ h2 {
   margin: 0;
 }
 .explore-heading > a {
-  font: 11px var(--mono);
+  font: 12px var(--mono);
   color: var(--accent);
 }
 .view-tabs {
@@ -411,7 +400,7 @@ h2 {
 }
 .tab-number {
   color: var(--faint);
-  font: 10px var(--mono);
+  font: 12px var(--mono);
 }
 .view-tabs strong {
   display: block;
@@ -420,7 +409,7 @@ h2 {
 }
 .view-tabs small {
   display: block;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   margin-top: 3px;
 }
@@ -429,7 +418,7 @@ h2 {
   border: 1px solid var(--line);
   position: relative;
   overflow: hidden;
-  background: #1f1e1d;
+  background: var(--sheet);
 }
 .product-shot img {
   display: block;
@@ -447,7 +436,7 @@ h2 {
   right: 19px;
   background: var(--ink);
   color: var(--bg);
-  font: 11px var(--mono);
+  font: 12px var(--mono);
   padding: 11px 15px;
   box-shadow: 0 3px 12px #0003;
   transition: transform 180ms;
@@ -469,7 +458,7 @@ h2 {
   margin: 0;
 }
 .shot-caption > span {
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
   white-space: nowrap;
   padding-top: 3px;
@@ -499,7 +488,7 @@ h2 {
 }
 .insight-grid .text-link {
   color: var(--accent);
-  font-size: 11px;
+  font-size: 12px;
 }
 .command-ledger > div {
   display: flex;
@@ -511,7 +500,7 @@ h2 {
   border-bottom: 1px solid var(--line);
 }
 .command-index {
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
   padding-top: 4px;
 }
@@ -538,7 +527,7 @@ h2 {
   max-width: 360px;
 }
 .requirements {
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 .requirements a {
   text-decoration: underline;
@@ -556,11 +545,11 @@ h2 {
   align-items: center;
   border-bottom: 1px solid var(--line);
   padding: 10px 18px;
-  font: 9px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
 }
 .terminal-title button {
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   color: var(--accent);
   padding: 4px 0;
 }
@@ -574,13 +563,16 @@ h2 {
   color: var(--faint);
 }
 .terminal-prompt {
-  color: var(--clay);
+  color: var(--you-text);
+}
+.install-grid > .terminal > p {
+  max-width: none;
 }
 .terminal > p {
   margin: 0;
   padding: 12px 20px;
   border-top: 1px solid var(--line);
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   color: var(--muted);
 }
 .trust-line {
@@ -591,14 +583,14 @@ h2 {
   gap: 30px;
 }
 .trust-line p {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   max-width: 620px;
   margin: 0;
   margin-right: auto;
 }
 .trust-line a {
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   white-space: nowrap;
   color: var(--muted);
 }
@@ -612,14 +604,14 @@ footer .wordmark {
   font-size: 16px;
 }
 footer p {
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   color: var(--faint);
 }
 footer > div {
   display: flex;
   gap: 25px;
   margin-left: auto;
-  font: 10px var(--mono);
+  font: 12px var(--mono);
   color: var(--muted);
 }
 .sr-only {
@@ -718,7 +710,7 @@ footer > div {
   }
   .masthead nav {
     gap: 15px;
-    font-size: 10px;
+    font-size: 12px;
   }
   .masthead nav > a:first-child,
   .nav-divider {
@@ -734,7 +726,7 @@ footer > div {
     letter-spacing: -2.5px;
   }
   .eyebrow {
-    font-size: 9px;
+    font-size: 12px;
     margin-bottom: 20px;
   }
   .intro {
@@ -745,7 +737,7 @@ footer > div {
     padding: 14px;
   }
   .footnote {
-    font-size: 9px;
+    font-size: 12px;
   }
   .scope {
     padding-top: 15px;
@@ -757,11 +749,11 @@ footer > div {
     min-height: 20px;
   }
   .scope-note {
-    font-size: 9px;
+    font-size: 12px;
   }
   .clients {
     gap: 12px 19px;
-    font-size: 10px;
+    font-size: 12px;
   }
   .clients > span:first-child {
     display: none;
@@ -773,8 +765,7 @@ footer > div {
     padding-top: 33px;
   }
   .section-label {
-    font-size: 8px;
-    letter-spacing: 0.7px;
+    font-size: 12px;
   }
   .section-label > span + span {
     display: none;
@@ -793,7 +784,7 @@ footer > div {
     gap: 6px;
   }
   .tab-number {
-    font-size: 8px;
+    font-size: 12px;
   }
   .view-tabs strong {
     font-size: 12px;
@@ -802,7 +793,7 @@ footer > div {
     display: none;
   }
   .image-action {
-    font-size: 9px;
+    font-size: 12px;
     padding: 8px 10px;
     bottom: 9px;
     right: 9px;
@@ -816,7 +807,7 @@ footer > div {
     font-size: 12px;
   }
   .shot-caption > span {
-    font-size: 9px;
+    font-size: 12px;
   }
   .insight-section {
     padding-block: 38px;
@@ -844,7 +835,7 @@ footer > div {
     padding-block: 25px;
   }
   .terminal pre {
-    font-size: 10.5px;
+    font-size: 12px;
     padding: 17px 12px;
   }
   .terminal > p {
@@ -854,7 +845,7 @@ footer > div {
     gap: 16px;
   }
   .trust-line p {
-    font-size: 11px;
+    font-size: 12px;
   }
   footer {
     flex-wrap: wrap;
@@ -863,7 +854,7 @@ footer > div {
   }
   footer p {
     margin-left: auto;
-    font-size: 9px;
+    font-size: 12px;
   }
   footer > div {
     width: 100%;

@@ -1,3 +1,4 @@
+import { toolWeight } from "./shape";
 import {
   loopTurns,
   threadTimeSplit,
@@ -257,8 +258,17 @@ export function sessionLanes(threads: any[], pairOf: any): any {
         const g = split.byPair[p.id];
         if (g && g.tools != null) {
           const names: string[] = [];
-          for (const c of oc.calls) names.push(c.name);
-          out.tools.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id, names, count: names.length });
+          // The heaviest call says how much the gap touched the world, and
+          // how many of them changed something says how far (src/shape.ts).
+          let weight = 0;
+          let changed = 0;
+          for (const c of oc.calls) {
+            names.push(c.name);
+            const w = toolWeight(c.name, c.input);
+            if (w > weight) weight = w;
+            if (w === 4) changed++;
+          }
+          out.tools.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id, names, count: names.length, weight, changed });
           mark(g.t0, g.t1);
         } else if (g && g.waiting != null) {
           out.waiting.push({ t0: g.t0, t1: g.t1, threadKey: t.key, pairId: p.id });
@@ -276,6 +286,17 @@ export function sessionLanes(threads: any[], pairOf: any): any {
           t: pairStartMs(headPair), threadKey: t.key, ord: li,
           label: label(turnSnippet((vis[L.head] || {}).blocks || [])), pairId: headPair.id,
         });
+      }
+      // What the human typed while the loop ran reached the wire with the
+      // next request.
+      let said = "";
+      for (const v of L.members) {
+        if (L.said[v]) { said = L.said[v]; continue; }
+        const turn = vis[v];
+        const p = said && turn && turn.role === "assistant" && turn.pairId ? pairOf(turn.pairId) : null;
+        if (!p || t.agentOf) continue;
+        out.human.push({ t: pairStartMs(p), threadKey: t.key, ord: li, label: label(said), pairId: p.id, midRun: true });
+        said = "";
       }
       // The TURN: the working loop as one block, from the instant the
       // prompt hit the wire (its first request's start) to its last

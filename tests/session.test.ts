@@ -121,6 +121,19 @@ describe("normalizeTurns / buildToolResultIndex", () => {
 });
 
 describe("buildSession", () => {
+  test("the WebSearch tool's own model call is side work, not a conversation", () => {
+    seq = 0;
+    const search = msgPair([{ role: "user", content: "Perform a web search for the query: bun ws origin" }], {
+      model: "claude-haiku-4-5",
+      system: [{ type: "text", text: "You are an assistant for performing a web search tool use" }],
+      reply: "Here is what I found",
+    });
+    (search.request.body as any).tools = [{ type: "web_search_20250305", name: "web_search" }];
+    const t = buildSession([msgPair([{ role: "user", content: "look it up" }], { reply: "on it" }), search]).threads;
+    expect(t.map((x: any) => [x.kind, x.label]).filter((x: any) => x[1] === "web search")).toEqual([["utility", "web search"]]);
+    expect(t.filter((x: any) => x.kind === "chat").length).toBe(1);
+  });
+
   test("groups by first message, reconstructs spine + response, attributes per-turn usage", () => {
     seq = 0;
     const first = { role: "user", content: "build me a thing" };
@@ -571,6 +584,9 @@ describe("loopTurns / harnessPrompt", () => {
 
   test("'Tool loaded.' continues the current turn; a SYSTEM NOTIFICATION heads a CLI-authored one", () => {
     expect(harnessPrompt("Tool loaded.")).toBe("tool-load");
+    expect(harnessPrompt("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n- Do NOT use Read")).toBe("compaction");
+    expect(harnessPrompt("CRITICAL: the build is red")).toBe("");
+    expect(harnessPrompt("[Cross-session delivery notice] Your message was refused")).toBe("notification");
     expect(harnessPrompt("[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated wakeup")).toBe("notification");
     const loops = loopTurns([
       u("ask"), a("", [{ type: "tool_use", name: "Read", id: "t1", input: {} }]),

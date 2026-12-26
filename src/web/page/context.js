@@ -176,7 +176,7 @@ let tjPage = 0;
 let tjPageKey = '';
 const TJ_PAGE_SIZE = 200;
 // The record kinds wear the inks of the categories they become in the window.
-const TJ_KIND_COLOR = { system: '#8e6bd9', user: '#1e9e3c', context: '#c5621b', assistant: '#4a8fdb', tool: '#1baf7a' };
+const TJ_KIND_COLOR = { system: 'var(--d-slate)', user: 'var(--you)', context: 'var(--d-mist)', assistant: 'var(--d-pine)', tool: 'var(--d-teal)' };
 const TJ_KINDS = ['all', 'user', 'context', 'assistant', 'tool'];
 
 function tjBadge(r) {
@@ -857,85 +857,72 @@ function ctxFocusStep(steps) {
 }
 
 // ---- the margin: the balance, then the ledger ----
-// The sheet's totals, re-reconciled on every scrub, in a column that
-// never scrolls away. The window this thread is measured against —
+// The window this thread is measured against —
 // set by renderContextView, read here so a hover repaint doesn't have
 // to re-resolve it.
 let ctxWin = 0;
 
-// The reconciliation: what chars/4 is worth against the number the
-// provider actually billed. This is the check the sheet owes — on
-// code-heavy bodies the estimate reads well under, and saying so is
-// the honest form of showing both numbers.
+// What the picture is worth: the parts are sized by their length, the
+// total is the provider's count, and on dense text the two are far apart.
 function ctxReconLine(s) {
   if (!s) return '';
-  // A folded body with nothing to read it from is the only case that
-  // still has no estimate to reconcile.
-  if (s.stub && !s.sums) return 'Request body folded; reported usage retained.';
-  if (s.unresolved && !s.sums) return 'Window not on this page: the message thread it continues is incomplete here; reported usage retained.';
-  const fold = ctxFoldNote(s);
-  if (s.actualIn == null) {
-    return (s.failed ? 'request <b>failed</b> \u2014 the bar shows what was sent, never answered'
-      : 'no usage reported \u2014 the bar is the estimate alone') + fold;
-  }
+  if (s.stub && !s.sums) return 'The body of this request is folded, so its parts are not known.';
+  if (s.unresolved && !s.sums) return 'This request continues a message thread that is incomplete here, so its parts are not known.';
+  if (s.actualIn == null) return s.failed ? 'The request failed: this is what was sent, and nobody counted it.' : 'The provider reported no count; the parts are sized by their length.';
   if (!s.est) return '';
-  const d = (s.est - s.actualIn) / s.actualIn * 100;
-  const est = '\u2248' + fmtCompact(s.est) + ' estimated \u00b7 chars/4 ';
-  if (Math.abs(d) < 2) return est + '<b>matches</b> the bill' + fold;
-  return est + 'reads <b>' + Math.abs(Math.round(d)) + '% ' + (d < 0 ? 'under' : 'over') + '</b>' + fold;
+  return 'The parts are sized by their length and add up to \u2248' + fmtCompact(s.est) + '.';
+}
+
+// The names of the tools this thread has called.
+function ctxCalled(t) {
+  const called = {};
+  for (const turn of t.turns || []) for (const b of turn.blocks || []) if (b && (b.type === 'tool_use' || b.type === 'server_tool_use')) called[b.name] = 1;
+  return called;
+}
+function ctxIdleTools(t, s) {
+  const p = pairOf(s.pairId);
+  const body = p ? ctxEffectiveBody(p, pairOf).body : null;
+  if (!body) return null;
+  try {
+    const all = ctxEnvelope(body, wireDialect(p) || 'anthropic').tools, called = ctxCalled(t);
+    return { of: all.length, idle: all.filter(x => !called[x.name] && !x.deferred).sort((a, b) => b.tokens - a.tokens) };
+  } catch (e) { return null; }
+}
+const ctxShare = (x) => x >= 0.5 ? Math.round(x) + '%' : x > 0 ? 'under 1%' : 'none';
+
+// The answer this view is opened for, in sentences, above the map that
+// shows it: how full, whose, and what is carried for nothing.
+function renderCtxSay(t, s) {
+  if (!s) return '';
+  const total = ctxStepTotal(s), known = s.actualIn != null;
+  const pct = ctxWin ? Math.min(100, total / ctxWin * 100) : 0;
+  const lines = [];
+  if (s.sums && s.est) {
+    const set = (s.sums.system + s.sums.tools + s.sums.inject) / s.est * 100, own = s.sums.user / s.est * 100;
+    const who = clientLabel(t.client || (pairOf(s.pairId) || {}).client || 'claude', CLIENT_WIRE);
+    lines.push('<b>' + ctxShare(set) + '</b> is what ' + escapeHtml(who) + ' puts in: the system prompt, the tools and injected context. ' +
+      (t.agentOf ? 'The task it was given is ' + ctxShare(own) + '.' : 'What you typed is ' + ctxShare(own) + '.'));
+    const tools = ctxIdleTools(t, s);
+    if (tools && tools.idle.length) {
+      const sum = tools.idle.reduce((n, x) => n + x.tokens, 0);
+      lines.push('<b>' + tools.idle.length + ' of ' + tools.of + '</b> tools have not been called. Their descriptions are \u2248' + fmtCompact(sum) + ' of every request.');
+    }
+    let top = null;
+    for (const c of ctxLastFl ? ctxLastFl.root.kids || [] : []) if (c.key === 'c:inject') for (const k of c.kids || []) if (!top || k.tokens > top.tokens) top = k;
+    if (top && top.tokens / s.est > 0.1) lines.push('The largest thing injected is <a href="#" data-cxnode="' + escapeHtml(top.key) + '" data-cxkids="' + ((top.kids || []).length ? 1 : 0) + '">' + escapeHtml(top.label) + '</a>, \u2248' + fmtCompact(top.tokens) + '.');
+  }
+  let segs = '';
+  if (s.sums && s.est) for (const c of CTX_CATS) if (s.sums[c.id]) segs += '<span class="cx-seg" style="width:' + (s.sums[c.id] / s.est * (ctxWin ? pct : 100)).toFixed(2) + '%;background:' + c.color + '"></span>';
+  return '<div class="cx-say"><div class="cx-say-n"><b>' + (known ? '' : '\u2248') + fmtCompact(total) + '</b> ' +
+    (ctxWin ? 'of ' + fmtCompact(ctxWin).replace(/\.0+(?=\D)/, '') + ' tokens, ' + (pct >= 0.5 ? Math.round(pct) + '%' : 'under 1%') + ' full' : 'tokens') + '</div>' +
+    (segs ? '<div class="cx-bar">' + segs + '</div>' : '') +
+    lines.map(x => '<p>' + x + '</p>').join('') + '<p class="cx-recon">' + ctxReconLine(s) + '</p></div>';
 }
 
 function renderCtxMargin(s, addr) {
   if (!s) return '<div class="cx-note">nothing to reconcile yet</div>';
   const at = ctxOrdLbl(addr, s.pairId);
-  const total = ctxStepTotal(s);
-  const pctWin = ctxWin ? Math.min(100, (total / ctxWin) * 100) : 0;
-  // The headline is the provider's number when the wire reported one;
-  // the estimate only when it is all we have, and then it wears the
-  // ≈ that says so.
-  const known = s.actualIn != null;
-  let h = '<div class="cx-mblock"><div class="cx-bal">' +
-    '<span class="cx-bal-n">' + (known ? '' : '\u2248') + fmtCompact(total) +
-    '<span class="cx-bal-u">' + (known ? 'prompt tokens' : 'estimated') + '</span></span>' +
-    '<span class="cx-bal-d">' + escapeHtml((at || 'request') + (s.model ? ' \u00b7 ' + shortModel(s.model) : '')) + (s.model ? pairEffortHtml(pairOf(s.pairId)) : '') + '</span>';
-  // the bar: six segments against the window when we know it, against
-  // themselves when we do not — never a made-up denominator
-  const segW = ctxWin ? pctWin : 100;
-  let segs = '';
-  if (s.sums && s.est) {
-    for (const c of CTX_CATS) {
-      const v = s.sums[c.id];
-      if (!v) continue;
-      segs += '<span class="cx-seg" style="width:' + ((v / s.est) * segW).toFixed(2) + '%;background:' + c.color + '"></span>';
-    }
-  } else segs = '<span class="cx-seg" style="width:' + segW.toFixed(2) + '%;background:var(--border)"></span>';
-  h += '<div class="cx-bar">' + segs + '</div>' +
-    '<div class="cx-bal-foot">' +
-    (ctxWin ? '<span class="cx-bal-pct">' + Math.round(pctWin) + '% of context used</span>' : '<span class="cx-bal-pct">window unknown</span>') +
-    (ctxWin ? '<span class="cx-bal-win">of ' + fmtCompact(ctxWin) + '</span>' : '') +
-    '</div>';
-  const recon = ctxReconLine(s);
-  if (recon) h += '<div class="cx-recon">' + recon + '</div>';
-  h += '</div></div>';
-
-  // ---- the ledger: six lines, each one a zoom into the graph ----
-  if (s.sums && s.est) {
-    h += '<div class="cx-mblock"><div class="cx-mlabel">Composition<span class="cx-mlabel-r">estimated tokens</span></div>';
-    for (const c of CTX_CATS) {
-      const v = s.sums[c.id];
-      const pct = (v / s.est) * 100;
-      const tip = c.label + '\n\u2248' + fmtCompact(v) + ' \u00b7 ' + (pct >= 0.5 ? Math.round(pct) + '%' : '<1%') + ' of this request' +
-        '\n---\n> click to zoom the graph to this category';
-      h += '<a class="cx-crow' + (ctxFocusKey === 'c:' + c.id ? ' sel' : '') + '" href="#"' +
-        ' data-cxnode="c:' + c.id + '" data-cxkids="' + (v ? 1 : 0) + '" data-tip="' + escapeHtml(tip) + '">' +
-        '<span class="cx-crow-label"><span class="cx-dot" style="--cx:' + c.color + '"></span><span>' + c.label + '</span></span>' +
-        '<span class="cx-track"><span class="cx-fill" style="--cx:' + c.color + ';width:' + Math.min(100, pct).toFixed(1) + '%"></span></span>' +
-        '<span class="cx-crow-n">\u2248' + fmtCompact(v) + '</span>' +
-        '<span class="cx-crow-pct">' + (pct >= 0.5 ? Math.round(pct) + '%' : v ? '&lt;1%' : '0%') + '</span></a>';
-    }
-    h += '</div>';
-  }
-
+  let h = '';
   // ---- this step: the reference line, and the way out to the wire ----
   // What it cost leads, because that is the reading this block gained:
   // the bill and the share of it the cache carried, in one line. The
@@ -949,7 +936,7 @@ function renderCtxMargin(s, addr) {
       (cachePct != null ? ' \u00b7 ' + cachePct + '% from cache' : s.actualIn != null ? ' \u00b7 cold, nothing from cache' : '') +
       '</span>'
     : '';
-  h += '<div class="cx-mblock"><div class="cx-mlabel">This step</div>' +
+  h += '<div class="cx-mblock"><div class="cx-mlabel">' + escapeHtml(at || 'This request') + '<span class="cx-mlabel-r">' + escapeHtml(s.model ? shortModel(s.model) : '') + (s.model ? pairEffortHtml(pairOf(s.pairId)) : '') + '</span></div>' +
     '<div class="cx-dhead">' + costLine +
     (s.t ? '<span>' + fmtTime(new Date(s.t * 1000)) + '</span>' : '') +
     (s.actualIn != null ? '<span>output ' + fmtCompact(s.out) + '</span>' : '') +
@@ -960,19 +947,11 @@ function renderCtxMargin(s, addr) {
     '<a href="#/p/' + encodeURIComponent(s.pairId) + '">Open request</a>' +
     '</div></div>';
 
-  // top tool schemas: where the tools budget goes, in the margin
-  // because it is a standing cost, not an event
-  const fp = pairOf(s.pairId);
-  const fb = fp ? ctxEffectiveBody(fp, pairOf).body : null;
-  if (fb) {
-    try {
-      const env = ctxEnvelope(fb, wireDialect(fp) || 'anthropic');
-      const ranked = env.tools.slice().sort((a, b) => b.tokens - a.tokens).slice(0, 5);
-      if (ranked.length) {
-        h += '<div class="cx-mblock"><div class="cx-mlabel">Heaviest tool schemas<span class="cx-mlabel-r">of ' + env.tools.length + '</span></div>' +
-          '<div class="cx-topt">' + ranked.map(x => escapeHtml(x.name) + ' <b>\u2248' + fmtCompact(x.tokens) + '</b>').join('<br>') + '</div></div>';
-      }
-    } catch (e) { /* an unparseable envelope costs the block, never the page */ }
+  const tools = ctxCurThread ? ctxIdleTools(ctxCurThread, s) : null;
+  if (tools && tools.idle.length) {
+    h += '<div class="cx-mblock"><div class="cx-mlabel">Tools not called<span class="cx-mlabel-r">' + tools.idle.length + ' of ' + tools.of + '</span></div>' +
+      '<div class="cx-topt">' + tools.idle.slice(0, 8).map(x => escapeHtml(x.name) + ' <b>\u2248' + fmtCompact(x.tokens) + '</b>').join('<br>') +
+      (tools.idle.length > 8 ? '<br>and ' + (tools.idle.length - 8) + ' more' : '') + '</div></div>';
   }
   return h;
 }
@@ -1238,12 +1217,13 @@ function renderCtxGraph(s, addr) {
   h += '<div class="cx-flame">' + flame + '</div>';
   const ranked = (fl.focus.kids || []).slice().sort((a, b) => ctxSort === 'order' ? 0 : b.tokens - a.tokens);
   if (ranked.length) {
-    h += '<div class="cx-node-list"><div class="cx-node-list-head"><span>Contents</span><span>Estimated tokens</span></div>';
+    h += '<div class="cx-node-list"><div class="cx-node-list-head"><span>What is in it</span><span>Tokens</span></div>';
     for (const node of ranked.slice(0, 100)) {
       h += '<button class="cx-node-row" data-cxnode="' + escapeHtml(node.key) + '" data-cxkids="' + ((node.kids || []).length ? '1' : '0') + '" title="' + escapeHtml(node.label) + '">' +
         '<span class="cx-dot" style="--cx:' + (node.color || 'var(--text-faint)') + '"></span>' +
         '<span class="cx-node-label">' + escapeHtml(node.label) + '</span>' +
         '<span class="cx-node-count">' + (node.n > 1 ? node.n + ' items' : '') + '</span>' +
+        '<span class="cx-node-count cx-node-pct">' + (fl.focus.tokens ? ctxShare(node.tokens / fl.focus.tokens * 100).replace('under ', '&lt;') : '') + '</span>' +
         '<span class="cx-node-amount">\u2248' + fmtCompact(node.tokens) + '</span>' + UI_ICONS.arrowRight + '</button>';
     }
     h += '</div>';
@@ -1462,7 +1442,7 @@ function renderCtxThreads(threads, sel) {
       rows += '<a class="cx-th' + (x.key === sel.key ? ' selected' : '') + '" href="' + ctxHash(x.key, ctxMode) + '"' +
         ' data-tip="' + escapeHtml(tip) + '">' +
         '<span class="tkind tkind-' + x.kind + '">' + x.kind + '</span>' +
-        '<span class="cx-th-label">' + escapeHtml(x.label) + '</span>' +
+        '<span class="cx-th-label">' + escapeHtml(threadName(x, 1)) + '</span>' +
         '<span class="cx-th-bar"><span class="cx-th-fill" style="width:' + ((st.peak / scale) * 100).toFixed(1) + '%"></span></span>' +
         '<span class="cx-th-n">' + fmtCompact(st.peak) + '</span>' +
         '<span class="cx-th-pct">' + (pct ? pct + '%' : '\u00b7') + '</span>' +
@@ -1509,6 +1489,8 @@ function ctxRepaintMargin(s, addr) {
   const box = document.getElementById('cx-margin');
   const top = box ? box.scrollTop : 0;
   el.innerHTML = renderCtxMargin(s, addr);
+  const say = document.getElementById('cx-say');
+  if (say && ctxCurThread) say.innerHTML = renderCtxSay(ctxCurThread, s);
   if (box) box.scrollTop = top;
 }
 
@@ -2026,11 +2008,8 @@ function renderContextView(t, opts) {
       '<button class="btn' + (ctxSort === 'size' ? ' active' : '') + '" data-cxsort="size" title="Heaviest first: what is eating the window">by size</button>' +
       '<button class="btn' + (ctxSort === 'order' ? ' active' : '') + '" data-cxsort="order" title="Wire order: how the window was assembled">in order</button>' +
       '</span>';
-    hint = !focus.sums ? ''
-      : focus.derived ? 'Composition estimated from the request that kept this history'
-      : focus.threadFrom ? 'Composition estimated from the message thread this request continues'
-      : 'Composition estimated from the captured request';
-    deck = '<div id="cx-graph">' + renderCtxGraph(focus, addr) + '</div>';
+    const graph = renderCtxGraph(focus, addr);
+    deck = '<div id="cx-say">' + renderCtxSay(t, focus) + '</div><div id="cx-graph">' + graph + '</div>';
   }
   const bar = '<div class="cx-modes"><span class="cx-tabs" role="tablist" aria-label="Context views">' +
     modeBtn('window', null, 'What the model is carrying at the selected step, decomposed (1)') +
@@ -2039,7 +2018,7 @@ function renderContextView(t, opts) {
     '</span>' + (hint ? '<span class="cx-deck-hint">' + hint + '</span>' : '') + '<span class="band-gap"></span>' + right + '</div>';
 
   const margin = deckOnly ? '' : '<aside class="cx-margin" id="cx-margin">' +
-    '<div class="cx-summary-head"><span>Balance</span><button class="icon-btn" data-cxsummary="close" aria-label="Close balance" title="Close">' + UI_ICONS.x + '</button></div>' +
+    '<div class="cx-summary-head"><span>Details</span><button class="icon-btn" data-cxsummary="close" aria-label="Close details" title="Close">' + UI_ICONS.x + '</button></div>' +
     '<div id="cx-bal">' + renderCtxMargin(focus, addr) + '</div>' +
     renderCtxCostBlock(d.cost, d.bumps) +
     renderCtxTimeBlock(split) +
@@ -2078,10 +2057,11 @@ function renderContextView(t, opts) {
 
   contextEl.classList.toggle('cx-summary-hidden', ctxSummaryCollapsed);
   contextEl.classList.toggle('cx-overview-hidden', ctxOverviewCollapsed);
+  contextEl.classList.toggle('not-you', !!t.agentOf);
   if (deckOnly) document.getElementById('cx-canvas').outerHTML = canvas;
   else contextEl.innerHTML = head +
     renderCtxOverview(steps, addr, cols, maxT, split, loopCountOf(t), bumpBy) +
-    '<div class="cx-cols"><button class="cx-summary-dismiss" data-cxsummary="close" aria-label="Close balance" tabindex="-1"></button>' + margin + canvas + '</div>';
+    '<div class="cx-cols"><button class="cx-summary-dismiss" data-cxsummary="close" aria-label="Close details" tabindex="-1"></button>' + margin + canvas + '</div>';
 
   if (!deckOnly) {
     const picker = document.getElementById('cx-thread-jump');

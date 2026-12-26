@@ -1,6 +1,6 @@
 /* The runs page and the storage page. Tokens, the bar, buttons and menus are
    in frame.css. */
-#content { flex: 1; min-height: 0; overflow-y: auto; }
+#content { flex: 1; min-height: 0; overflow-y: auto; background: var(--sheet); }
 #runs-toolbar .field { width: 240px; }
 .grp { display: flex; align-items: center; gap: 2px; color: var(--text-faint); }
 .grp > span { margin-right: 4px; }
@@ -12,10 +12,11 @@
 /* ---- runs ---- */
 .run {
   display: grid; align-items: center; column-gap: 14px; height: 30px; padding: 0 var(--pad);
-  grid-template-columns: 18px minmax(160px, 1fr) 150px 62px 62px 56px 66px 66px 84px 104px;
+  grid-template-columns: 18px 120px minmax(160px, 1fr) 150px 62px 62px 56px 66px 66px 84px 64px;
   color: inherit; text-decoration: none; border-bottom: 1px solid var(--border); font-size: var(--text-sm);
 }
-.by-project .run { grid-template-columns: 18px minmax(160px, 1fr) 62px 62px 56px 66px 66px 84px 104px; }
+.by-project .run { grid-template-columns: 18px 120px minmax(160px, 1fr) 62px 62px 56px 66px 66px 84px 64px; }
+.r-shape { line-height: 0; }
 .by-project .r-proj { display: none; }
 .run > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.run:hover { background: var(--hover); }
@@ -28,7 +29,7 @@ a.run:hover { background: var(--hover); }
 .r-cost { color: var(--text); }
 .r-when { color: var(--text-faint); }
 .r-live { grid-column: span 4; display: flex; align-items: center; gap: 6px; color: var(--text-muted); }
-.r-live .live-dot { animation: heartbeat 2.4s ease-in-out infinite; }
+.r-live .live-dot { animation: cursor 1.1s steps(1) infinite; }
 .r-live .mono { margin-left: -2px; }
 .r-self { margin-left: 6px; color: var(--text-faint); }
 .r-act { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
@@ -82,9 +83,7 @@ a.run:hover { background: var(--hover); }
 .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
 .fstate { display: inline-flex; align-items: center; gap: 6px; }
 .fwhen { text-align: right; font-family: var(--font-mono); color: var(--text-faint); }
-.btn.go { color: #fff; background: var(--clay-strong); font-weight: 500; }
-.btn.go:hover { color: #fff; background: var(--clay-text); }
-[data-theme="dark"] .btn.go:hover { color: var(--bg); }
+.btn.go, .btn.go:hover { color: var(--sheet); background: var(--ink); font-weight: 600; }
 .jstate { font-weight: 500; }
 .jstate.failed { color: var(--red); }
 .jstate.running { color: var(--accent); }
@@ -93,21 +92,22 @@ a.run:hover { background: var(--hover); }
 
 /* ---- narrow: columns leave whole, never half ---- */
 @media (max-width: 1100px) {
-  .run { grid-template-columns: 18px minmax(140px, 1fr) 120px 56px 66px 66px 84px 104px; column-gap: 10px; }
-  .by-project .run { grid-template-columns: 18px minmax(140px, 1fr) 56px 66px 66px 84px 104px; }
+  .run { grid-template-columns: 18px 120px minmax(140px, 1fr) 120px 56px 66px 66px 84px 64px; column-gap: 10px; }
+  .by-project .run { grid-template-columns: 18px 120px minmax(140px, 1fr) 56px 66px 66px 84px 64px; }
   .r-ran, .r-req { display: none; }
   .r-live { grid-column: span 3; }
 }
 @media (max-width: 760px) {
-  .run, .by-project .run { grid-template-columns: 18px minmax(0, 1fr) 62px 84px; height: 40px; column-gap: 8px; }
-  .r-proj, .r-tok, .r-size, .r-act { display: none; }
-  .r-live { grid-column: auto; font-size: 0; justify-content: flex-end; gap: 0; }
-  .r-live .mono { font-size: var(--text-xs); margin-left: 5px; }
-  .r-self { display: none; }
-  .is-live { grid-template-columns: 18px minmax(0, 1fr) auto auto !important; }
-  .is-live .r-when { display: none; }
-  .is-live .r-act { display: flex; }
-  .ghead, .more { padding-left: calc(var(--pad) + 26px); }
+  /* A run is two lines: what was asked and what it cost, then its shape,
+     where, and when. */
+  .run, .by-project .run, .is-live { grid-template: auto auto / 18px minmax(0, 1fr) auto; height: auto; column-gap: 8px; row-gap: 2px; padding-top: 7px; padding-bottom: 6px; }
+  .run-head, .r-tok, .r-size, .r-self { display: none !important; }
+  .r-mark { grid-row: 1; } .r-title { grid-area: 1 / 2; } .r-cost, .r-live { grid-area: 1 / 3; }
+  .r-shape, .r-proj { grid-area: 2 / 2; } .r-shape { width: 120px; min-height: 18px; } .r-proj { margin-left: 132px; font-size: var(--text-xs); }
+  .r-when, .r-act { grid-area: 2 / 3; }
+  .run:not(.is-live) .r-act, .is-live .r-when { display: none; }
+  .run-head + .ghead { height: 38px; padding-top: 14px; }
+  .ghead, .more { padding-left: var(--pad); }
   #runs-toolbar { flex-wrap: wrap; padding-top: 6px; padding-bottom: 6px; }
   #runs-toolbar .field { width: 100%; }
   .phead { grid-template-columns: 24px minmax(0, 1fr) 72px 64px; height: 40px; }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.56.2
+
+A security release: please update. Until now the live UI trusted anything that could reach its port.
+
+- Fixed: a web page from any site, open in the same browser, could connect to a running cctrace and read the whole trace, and could tell it to purge or archive traces. The live socket and every request that acts now have to come from cctrace's own page.
+- Fixed: the live UI and two of the proxy's inner ports listened on every network interface, so other machines on the network could read a run. They listen on 127.0.0.1 now. In a container with a network of its own the UI still listens on all interfaces, because a published port needs that.
+- Fixed: a hostile site could point a name of its own at the machine and be answered (DNS rebinding). cctrace answers to IP addresses, to names without a dot and to names under .localhost, .local and .internal.
+- New: `--host ADDR` (or `CCTRACE_HOST`) for reading a run from another machine, and `--allow-host NAME` (or `CCTRACE_ALLOW_HOSTS`) for a tunnel or a reverse proxy. If you use either today, you need the matching flag; the refusal names it.
+
 ## 0.56.1
 
 Side effects of 0.56.0 on what was there before it, found by running 0.55.1 and 0.56.0 on the same traffic and the same traces.

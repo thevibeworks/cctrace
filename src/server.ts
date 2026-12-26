@@ -1,4 +1,4 @@
-import type { ServerWebSocket } from "bun";
+import type { Server, ServerWebSocket } from "bun";
 import type { TracePair, TraceStart } from "./types";
 import { getLiveHtml, renderSnapshot, type PageMeta } from "./ui";
 import { sliceWindow, pairEndMs } from "./replay";
@@ -14,6 +14,7 @@ import { termWrite } from "./termlog";
 import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, PORT_WALK, type InstanceInfo } from "./instances";
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
 import { getDashboardHtml } from "./dashboard";
+import { defaultBind, harden, refuse } from "./guard";
 import { resolveView, findTraceCarrier, traceSizes, VIEW_BYTES } from "./view";
 import { titleLookup } from "./title";
 import { createLiveBodies } from "./live-bodies";
@@ -57,6 +58,10 @@ interface ServerConfig {
   /** Dirs continuity readers scan for prior traces (the store dir first,
    * then a legacy ./.cctrace); defaults to [logDir]. */
   readDirs?: string[];
+  /** Address to listen on; defaultBind() when absent (guard.ts). */
+  host?: string;
+  /** Names besides the local ones this server answers to. */
+  allowHosts?: string[];
   /** The current run's log file — excluded from prior-trace scans. */
   logFile?: string;
   /** Current trace file size on disk — the header's .jsonl metric. */
@@ -375,9 +380,8 @@ export function createServer(config: ServerConfig) {
     }).catch(() => {});
   };
 
-  const serveOn = (port: number) => Bun.serve({
-    port,
-    async fetch(req, server) {
+  const app = {
+    async fetch(req: Request, server: Server<undefined>): Promise<Response | undefined> {
       const url = new URL(req.url);
 
       if (url.pathname === "/ws") {
@@ -799,7 +803,7 @@ export function createServer(config: ServerConfig) {
       return new Response("Not found", { status: 404 });
     },
     websocket: {
-      open(ws) {
+      open(ws: ServerWebSocket<unknown>) {
         clients.add(ws);
         // A tiny frame BEFORE init: the page has already painted its
         // loading shell, and this lets it say how much is on the way
@@ -808,10 +812,22 @@ export function createServer(config: ServerConfig) {
         ws.send(JSON.stringify({ type: "loading", pairs: pairs.length, bytes: config.traceSize?.() ?? 0 }));
         ws.send(JSON.stringify(initMessage()));
       },
-      close(ws) {
+      close(ws: ServerWebSocket<unknown>) {
         clients.delete(ws);
       },
       message() {},
+    },
+  };
+
+  const hostname = config.host ?? defaultBind();
+  const names = [hostname, ...(config.allowHosts ?? [])];
+  const serveOn = (port: number) => Bun.serve({
+    ...app,
+    port,
+    hostname,
+    async fetch(req, server) {
+      const res = refuse(req, names) ?? await app.fetch(req, server);
+      return res && harden(res);
     },
   });
 

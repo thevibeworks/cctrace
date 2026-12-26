@@ -657,6 +657,13 @@ does not support the legacy node mode (needs repo sources).
   POST. `/api/pair` remains only for legacy node mode's child process and
   requires the run's instance id (`x-cctrace-instance`) — the socket can be
   reachable across containers/LAN.
+- **The UI server asks who is calling (0.56.2, `src/guard.ts`)**: localhost is
+  not a boundary. Any page in the reader's browser can open a WebSocket to it
+  (no CORS applies) and send it simple POSTs, and a rebound DNS name makes the
+  page same-origin. So: listen on loopback, answer only to names public DNS
+  cannot claim, and take the socket and every acting request only from this
+  server's own origin. Loopback also in a container on the host's network (it
+  sees `docker0`); a container with its own network needs 0.0.0.0 for `-p`.
 - **flush() before exit**: async captures must finish before the process exits,
   or pairs are lost.
 - **Session continuity is viewer-side, keyed by wire session_id**: each run

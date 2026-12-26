@@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve } from "path";
 import { mkdirSync, existsSync, unlinkSync, writeFileSync, statSync, readFileSync, utimesSync } from "fs";
 import { spawn, type ChildProcess } from "child_process";
 import { createServer, renderSnapshot, verifySnapshot } from "./server";
+import { bindOptions, bindTo, type BindOptions } from "./guard";
 import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type Capturer } from "./capture";
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
@@ -227,7 +228,7 @@ function openBrowser(url: string) {
 // no-op. No proxy, no Claude spawn either way. Returns true when a server
 // was started and the process must stay alive.
 async function runView(args: string[]): Promise<boolean> {
-  const usage = "usage: cctrace view [file.jsonl[.zst|.gz] | session-id | latest] [--tail] [--full] [--html] [--slice a..b] [--port N] [--dir DIR] [--no-open]";
+  const usage = "usage: cctrace view [file.jsonl[.zst|.gz] | session-id | latest] [--tail] [--full] [--html] [--slice a..b] [--port N] [--host ADDR] [--allow-host NAME] [--dir DIR] [--no-open]";
   let parsed;
   try {
     parsed = parseArgs({
@@ -242,6 +243,8 @@ async function runView(args: string[]): Promise<boolean> {
         slice: { type: "string" },  // pair-id window: the @a..b of a slice deep link
         full: { type: "boolean" },  // every byte inline: no fold, no budget
         port: { type: "string" },
+        host: { type: "string" },
+        "allow-host": { type: "string", multiple: true },
       },
       allowPositionals: true,
       strict: true,
@@ -338,6 +341,7 @@ async function runView(args: string[]): Promise<boolean> {
     if (!parsed.values.html) {
       await serveView(target, dirs, {
         port: parsed.values.port ? parseInt(parsed.values.port as string, 10) : DEFAULT_PORT,
+        bind: bindOptions(parsed.values as { host?: string; "allow-host"?: string[] }),
         noOpen: !!parsed.values["no-open"],
         slice: parsed.values.slice as string | undefined,
         tail: !!(parsed.values.tail || parsed.values.live),
@@ -471,7 +475,7 @@ function openingPrompt(pairs: TracePair[]): string | undefined {
 // are seeded into the live web server instead of embedded in a file. The run
 // registers in the instance registry like any live capture (mode "view"), so
 // `cctrace ps` and the header switcher see it. Ctrl-C stops it.
-async function serveView(target: string, dirs: TraceDirs, opts: { port: number; noOpen: boolean; slice?: string; tail?: boolean; read?: ViewOpts }) {
+async function serveView(target: string, dirs: TraceDirs, opts: { port: number; bind: BindOptions; noOpen: boolean; slice?: string; tail?: boolean; read?: ViewOpts }) {
   const logDir = dirs.writeDir;
   const result = await resolveView(target, dirs.readDirs, opts.read ?? {});
   if (opts.slice) result.pairs = applySlice(result.pairs, opts.slice);
@@ -501,7 +505,7 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
   const instanceId = crypto.randomUUID();
   let instance: InstanceHandle | null = null;
   const server = createServer({
-    port: opts.port,
+    ...await bindTo(opts),
     logDir,
     stopKind: "view",
     // A viewer holds nothing but a rendered trace: closing it from the
@@ -1634,6 +1638,11 @@ ${C.yellow}OPTIONS:${C.reset}
   -s, --static       Static mode: no live server, write .jsonl + snapshot .html
   -p, --port PORT    Live UI port (default: ${DEFAULT_PORT}; walks ${DEFAULT_PORT}..${DEFAULT_PORT + PORT_WALK - 1}
                      when busy, then an OS-assigned port)
+  --host ADDR        Address the live UI listens on (default 127.0.0.1; in a
+                     container with its own network, 0.0.0.0). Whoever can
+                     reach it can read the run. Or CCTRACE_HOST
+  --allow-host NAME  Answer to this name too (a tunnel, a reverse proxy;
+                     repeatable). Or CCTRACE_ALLOW_HOSTS=a,b
   --inform-agent     Append a note to the agent's system prompt (claude only):
                      you are traced, the live UI address, and how to bypass the
                      proxy for the one command that misbehaves behind one
@@ -1753,6 +1762,7 @@ async function buildPreload(): Promise<string> {
 
 interface RunOpts {
   port: number;
+  bind: BindOptions;
   liveMode: boolean;
   liveBodies: "folded" | "full";
   liveBodyBytes: number;
@@ -2391,7 +2401,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
     // collide across containers sharing the data dir.
     let instance: InstanceHandle | null = null;
     const server = createServer({
-      port: opts.port,
+      ...await bindTo(opts),
       logDir: opts.logDir,
       readDirs: opts.readDirs,
       stopKind: "run",
@@ -2567,7 +2577,7 @@ async function runNodeMode(claudePath: string, claudeArgs: string[], opts: RunOp
     // exclude it from prior-trace scans — pair-id dedupe covers that instead.
     let instance: InstanceHandle | null = null;
     const server = createServer({
-      port: opts.port,
+      ...await bindTo(opts),
       logDir: opts.logDir,
       noHistory: opts.fresh,
       withFiles: opts.withFiles,
@@ -2758,6 +2768,7 @@ async function main() {
     ...captureTuning(values),
     perf: perfMode(values.perf ?? process.env.CCTRACE_PERF),
     port: values.port ? parseInt(values.port, 10) : DEFAULT_PORT,
+    bind: bindOptions(values),
     liveMode: !values.static,
     logDir: dirs.writeDir,
     readDirs: dirs.readDirs,

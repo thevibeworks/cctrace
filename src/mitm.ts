@@ -376,6 +376,8 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
 
   const tlsServer = Bun.serve({
     port: 0,
+    // Reached through the front door only, which is on loopback too.
+    hostname: "127.0.0.1",
     idleTimeout: 0,
     tls: { key, cert },
     fetch: interceptFetch,
@@ -398,6 +400,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
       inflight = generateHostCert(host, caDir).then(({ cert: hCert, key: hKey }) => {
         const server = Bun.serve({
           port: 0,
+          hostname: "127.0.0.1",
           idleTimeout: 0,
           tls: { key: hKey, cert: hCert },
           fetch: interceptFetch,

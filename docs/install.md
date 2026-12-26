@@ -94,6 +94,8 @@ cctrace [CLIENT] [OPTIONS] [-- CLIENT_ARGS...]
 | `--mode MODE` | `auto` (default), `mitm`, `base-url`, `node` |
 | `-s, --static` | Static mode (no live server; writes the `.jsonl` + a snapshot `.html`) |
 | `-p, --port PORT` | Live UI port (default: 8722; walks 8722..8821 when busy, then an OS-assigned port) |
+| `--host ADDR` | Address the live UI listens on (default 127.0.0.1; in a container with its own network, 0.0.0.0). Whoever can reach it can read the run. Or `CCTRACE_HOST` |
+| `--allow-host NAME` | Answer to this name too, for a tunnel or a reverse proxy (repeatable). Or `CCTRACE_ALLOW_HOSTS=a,b` |
 | `--messages-only` | Capture only the model API calls (`/v1/messages` and friends) |
 | `--capture-external` | Decrypt every host (default: non-first-party hosts tunnel opaquely with byte counts); external bodies over 64KB are summarized, not stored |
 | `--intercept-host H` | Also decrypt host `H` (repeatable -- remote MCP servers, unusual providers) |

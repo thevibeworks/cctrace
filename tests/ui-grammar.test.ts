@@ -1749,6 +1749,8 @@ describe("find in session (toolbar)", () => {
     expect(html).toContain('id="tb-find"');
     expect(html).toContain('id="sfind"');
     expect(html).toContain('id="sfind-count"');
+    // what was found is a list, in the outline's place
+    expect(html).toContain('id="finds"');
     expect(html).toContain(".view-session #tb-find { display: flex; }");
     // The live status bar participates in layout instead of covering content.
     expect(html).toContain(".pulse-on #pulse { display: flex; }");

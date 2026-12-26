@@ -120,6 +120,7 @@ import detailJs from "./web/page/detail.js" with { type: "text" };
 import sessionJs from "./web/page/session.js" with { type: "text" };
 import hoverJs from "./web/page/hover.js" with { type: "text" };
 import outlineJs from "./web/page/outline.js" with { type: "text" };
+import findJs from "./web/page/find.js" with { type: "text" };
 import convoJs from "./web/page/convo.js" with { type: "text" };
 import contextJs from "./web/page/context.js" with { type: "text" };
 import replayJs from "./web/page/replay.js" with { type: "text" };
@@ -236,7 +237,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
 // Order matters: these share ONE script scope, and top-level statements run
 // as the page loads (state first, boot last).
 const PAGE_SCRIPT = [
-  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, hoverJs, outlineJs, convoJs, contextJs, replayJs, controlsJs, pulseJs,
+  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, hoverJs, outlineJs, findJs, convoJs, contextJs, replayJs, controlsJs, pulseJs,
 ].join("\n");
 
 function pageData(meta: PageMeta): string {
@@ -331,6 +332,7 @@ function shellHtml(): string {
       <div id="session-main">
         <button id="threads-dismiss" aria-label="Close outline" tabindex="-1"></button>
         <aside id="threads" aria-label="Outline"></aside>
+        <aside id="finds" aria-label="Matches"></aside>
         <div id="reading">
           <div id="session-heading">
             <button class="icon-btn" id="threads-toggle" aria-label="Hide outline" aria-controls="threads" aria-expanded="true">${UI_ICONS.listTree}</button>

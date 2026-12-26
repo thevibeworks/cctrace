@@ -141,6 +141,21 @@ body:not(.booted) #views { display: none; }
 #threads { flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 6px 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
 :is(.threads-collapsed, .present) #threads { display: none; }
 #threads-dismiss { display: none; }
+/* What was found takes the outline's place while there are words to find. */
+#finds { display: none; flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 0 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
+.finding #finds { display: block; }
+.finding #threads, .detail-open.view-session #finds { display: none; }
+.finds-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 8px 0 12px; font-size: var(--text-sm); color: var(--text-muted); }
+.fhit { display: block; width: 100%; padding: 6px 12px 7px; text-align: left; color: var(--text-muted); font-size: var(--text-sm); text-decoration: none; }
+.fhit:hover { background: var(--hover); }
+.fhit.cur { background: var(--sheet); box-shadow: inset 3px 0 0 var(--here), 0 -1px var(--border), 0 1px var(--border); }
+.fh-at { display: flex; align-items: baseline; gap: 8px; font-size: var(--text-xs); color: var(--text-faint); }
+.fh-at b { font: 400 var(--text-xs) var(--font-mono); } .fh-at b:empty { display: none; }
+.fhit-you .fh-at { color: var(--you-text); }
+.fh-n { margin-left: auto; font-family: var(--font-mono); }
+.fh-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.45; }
+.fh-text mark { background: var(--here-soft); color: var(--text); border-radius: 2px; }
+::highlight(find) { background-color: var(--here-soft); color: var(--text); }
 #reading { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #session-heading { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 var(--pad) 0 8px; }
 #session-heading .icon-btn, #session-heading .btn, #session-heading .field { height: 24px; }
@@ -345,7 +360,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm);
 .tool-row { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 12px; padding: 3px 0; }
 .tool-name { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
 .tool-desc { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.find-flash { background: var(--amber-soft); }
 
 /* ---- replay's stage: where the cursor is, above the outline ---- */
 #stage { padding: 6px 12px 10px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); color: var(--text-muted); }
@@ -745,7 +759,7 @@ button.cx-mrow:hover { color: var(--accent); }
   .detail-open #thread-jump { max-width: 150px; }
 }
 @media (max-width: 1100px) {
-  #threads { flex-basis: 250px; }
+  #threads, #finds { flex-basis: 250px; }
   #thread-jump { max-width: 170px; }
   #sfind { width: 110px; }
   #convo { padding-left: 12px; padding-right: 16px; }
@@ -767,7 +781,7 @@ button.cx-mrow:hover { color: var(--accent); }
   .cx-insp[hidden] { display: none; }
 }
 @media (max-width: 760px) {
-  #tb-find, #replay-toggle span, #threads { display: none !important; }
+  #tb-find, #replay-toggle span, #threads, #finds { display: none !important; }
   #session-main .threads-mobile-open { display: block; }
   .threads-mobile-open #threads { display: block !important; position: absolute; inset: 0 40px 0 0; z-index: 20; background: var(--bg); }
   .threads-mobile-open #threads-dismiss { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(0,0,0,0.4); }

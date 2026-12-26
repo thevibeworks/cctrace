@@ -603,7 +603,7 @@ function renderConvoPane(t) {
           : (c.mode === 'rewrite' ? 'The history was replaced by a continuation summary' : 'Older messages were folded, the recent tail kept') + '. Everything above survives only in that form.'));
     }
     for (const pid of rewoundAt[ti] || []) {
-      parts.push(wide('mark-sup', wire(pid, 'Superseded exchange'), 'An exchange here left the history: /rewind, an edited message, or an injected exchange. Its request is kept.'));
+      parts.push(wide('mark-sup', wire(pid, 'A request that left the conversation'), 'What it said is not in the history any more: /rewind, an edited message, or an exchange the client put in. The request is kept.'));
     }
     if (failedAt[ti]) parts.push(failLine(failedAt[ti]));
     if (turn.toolResultsOnly) return; // results fold into their tool_use
@@ -663,6 +663,7 @@ function applyConvoParts(t, rawParts, foldState, sameThread) {
     }
     convoParts = parts;
     tipDetachedGuard();
+    sfindAgain();
     return;
   }
   const n = Math.min(convoParts.length, parts.length);
@@ -695,4 +696,5 @@ function applyConvoParts(t, rawParts, foldState, sameThread) {
   while (convoEl.children.length > parts.length) convoEl.removeChild(convoEl.lastElementChild);
   convoParts = parts;
   tipDetachedGuard();
+  sfindAgain();
 }

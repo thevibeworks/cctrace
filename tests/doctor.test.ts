@@ -224,10 +224,13 @@ describe("diagnoseSession", () => {
 
   test("renders a plain terminal report", () => {
     const txt = renderDoctor(r);
-    expect(txt).toContain("Doctor · session " + SID.slice(0, 8));
+    expect(txt.split("\n")[0]).toContain("session " + SID.slice(0, 8));
+    // the answer, then what to do about it, then the parts
+    expect(txt.indexOf("The client puts in")).toBeLessThan(txt.indexOf("Worth a look"));
+    expect(txt.indexOf("Worth a look")).toBeLessThan(txt.indexOf("What is in it"));
     expect(txt).toContain("tool schemas");
-    expect(txt).toContain("Findings (");
-    expect(txt).toContain("[--show ");
+    expect(txt).toMatch(/cctrace doctor --show \w+:/);
+    expect(renderDoctor(r, "latest")).toMatch(/cctrace doctor latest --show \w+:/);
   });
 
   test("returns null when nothing reconstructs", () => {

@@ -936,6 +936,7 @@ async function runDoctor(args: string[]) {
   }
   const dirs = traceDirsFor(parsed.values.dir as string | undefined);
   const target = parsed.positionals[0] || defaultTraceTarget();
+  const ownRun = !parsed.positionals[0] && target === process.env.CCTRACE_TRACE_FILE;
   (globalThis as { __PRICING__?: unknown }).__PRICING__ = pricingCatalog(DATA_DIR);
   let result;
   try {
@@ -967,9 +968,9 @@ async function runDoctor(args: string[]) {
     await writeStdout(JSON.stringify(report, null, 2) + "\n");
     return;
   }
-  log(`${result.pairs.length} pairs from ${result.sources.join(", ")}` + (result.folded ? " (folded read)" : ""), C.dim);
-  console.log(renderDoctor(report));
-  log(`Drill: cctrace doctor ${basename(target)} --show <key>   · JSON for the cctrace-doctor skill: --json`, C.dim);
+  const ink = paint(screen());
+  if (ownRun) console.log(ink.quiet("The run you are in. Name another: cctrace doctor RUN") + "\n");
+  console.log(renderDoctor(report, ownRun ? "" : basename(target), ink));
 }
 
 // `cctrace export [target] [--jsonl] [--out FILE] [--dir DIR]` — the

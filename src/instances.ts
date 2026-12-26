@@ -56,6 +56,7 @@ export interface InstanceInfo {
   tokensIn?: number;
   tokensOut?: number;
   costUsd?: number;
+  performance?: import("./perf-run").RunPerformance;
 }
 
 export interface InstanceHandle {
@@ -197,8 +198,8 @@ export function listPastRuns(dataDir: string): InstanceInfo[] {
 /** Every parseable registry entry, live and tombstone alike — the identity
  * join for the view picker (client / session / first prompt per trace
  * file). Unverified by design: never use for liveness decisions. */
-export function listAllRuns(dataDir: string): InstanceInfo[] {
-  return readEntries(dataDir).map((e) => e.info);
+export function listAllRuns(dataDir: string, readOnly = false): InstanceInfo[] {
+  return readEntries(dataDir, readOnly).map((e) => e.info);
 }
 
 interface RawEntry {
@@ -208,7 +209,7 @@ interface RawEntry {
 }
 
 /** Parseable entries with their file + mtime; unparseable files are deleted. */
-function readEntries(dataDir: string): RawEntry[] {
+function readEntries(dataDir: string, readOnly = false): RawEntry[] {
   const dir = instancesDir(dataDir);
   if (!existsSync(dir)) return [];
   const out: RawEntry[] = [];
@@ -220,6 +221,7 @@ function readEntries(dataDir: string): RawEntry[] {
       if (typeof info.pid !== "number" || typeof info.port !== "number") throw new Error("bad shape");
       out.push({ info, file, mtimeMs: statSync(file).mtimeMs });
     } catch {
+      if (readOnly) continue;
       try {
         unlinkSync(file);
       } catch {

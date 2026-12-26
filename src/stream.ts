@@ -1,4 +1,6 @@
 import { gunzipSync, inflateSync, brotliDecompressSync } from "zlib";
+import { outputScanner, type StreamMeter } from "./performance";
+import type { TracePair } from "./types";
 
 /**
  * Fork a response body into (a) a stream forwarded to the client and (b) an
@@ -68,10 +70,12 @@ export function decodeBodyForTrace(bytes: Uint8Array, encoding?: string): unknow
   try { return JSON.parse(text); } catch { return text; }
 }
 
-export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?: number } = {}): {
+export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?: number; meter?: StreamMeter } = {}): {
   stream: ReadableStream<Uint8Array>;
   captured: Promise<CapturedBody>;
 } {
+  const meter = opts.meter;
+  const scan = meter && outputScanner();
   const reader = source.getReader();
   const chunks: Uint8Array[] = [];
   let settle: (r: CapturedBody) => void;
@@ -86,7 +90,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   // boundaries still matches; after that the scan is a no-op.
   let firstByteAt: number | undefined;
   let firstTokenAt: number | undefined;
-  const scanDecoder = new TextDecoder(); // non-fatal: binary yields no marker
+  const scanDecoder = !meter && new TextDecoder(); // non-fatal: binary yields no marker
   let scanCarry = "";
   const sawChunk = (chunk: Uint8Array) => {
     bytes += chunk.length;
@@ -94,6 +98,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
       overCap = true;
       chunks.length = 0;
     } else if (!overCap) chunks.push(chunk);
+    if (!scanDecoder) return;
     if (firstByteAt === undefined) firstByteAt = Date.now();
     if (firstTokenAt !== undefined) return;
     const text = scanCarry + scanDecoder.decode(chunk, { stream: true });
@@ -104,6 +109,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   const finish = (complete: boolean) => {
     if (settled) return;
     settled = true;
+    meter?.end();
     const merged = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
     let offset = 0;
     for (const c of chunks) { merged.set(c, offset); offset += c.length; }
@@ -130,7 +136,10 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (value) sawChunk(value);
+          if (value) {
+            sawChunk(value);
+            if (meter) meter.drained++;
+          }
         }
         finish(true);
       } catch {
@@ -142,17 +151,25 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
+        const pull = meter ? Bun.nanoseconds() : 0;
         const r = await reader.read();
         if (r.done) {
-          finish(true);
           try { controller.close(); } catch {}
+          finish(true);
           return;
         }
+        const arrival = meter ? Bun.nanoseconds() : 0;
         sawChunk(r.value);
         try {
           controller.enqueue(r.value);
         } catch {
+          if (meter) { meter.cancelled = true; meter.drained++; }
           drainRest();
+          return;
+        }
+        if (meter) {
+          meter.sent(pull, arrival, Bun.nanoseconds(), r.value.byteLength);
+          if (scan && meter.firstTokenUs === undefined) meter.scanned(Bun.nanoseconds(), scan(r.value));
         }
       } catch (err) {
         finish(false);
@@ -160,9 +177,35 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
       }
     },
     cancel() {
+      if (meter) meter.cancelled = true;
       drainRest();
     },
   });
 
   return { stream, captured };
+}
+
+/** Preserve the existing integer millisecond fields for old readers. */
+export function bodyTimings(start: number, meter?: StreamMeter, firstByteAt?: number, firstTokenAt?: number) {
+  const perf = meter?.finish();
+  return {
+    ...(perf ? { perf } : {}),
+    ...(perf?.firstByteUs != null ? { firstByteMs: Math.round(perf.firstByteUs / 1000) }
+      : firstByteAt != null ? { firstByteMs: firstByteAt - start } : {}),
+    ...(perf?.firstTokenUs != null ? { firstTokenMs: Math.round(perf.firstTokenUs / 1000) }
+      : firstTokenAt != null ? { firstTokenMs: firstTokenAt - start } : {}),
+  };
+}
+
+/** Give the socket a poll opportunity before synchronous redaction, JSONL
+ * and UI work. A microtask (or Bun's setImmediate) can still block the
+ * final TLS write. Remain inside pending/flush and bound deferred work. */
+export async function recordAfterStream(pair: TracePair, defer: boolean, record: (p: TracePair) => void) {
+  if (defer) {
+    const perf = pair.response?.perf;
+    const start = perf ? Bun.nanoseconds() : 0;
+    await Bun.sleep(1);
+    if (perf) perf.sinkWaitUs = Math.round((Bun.nanoseconds() - start) / 1000);
+  }
+  record(pair);
 }

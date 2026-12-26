@@ -6,6 +6,7 @@ import type { TracePair, TraceStart } from "./types";
 export type CaptureMode = "mitm" | "base-url";
 
 export interface CaptureOptions {
+  perf?: import("./performance").PerfMode;
   onPair: (pair: TracePair) => void;
   /**
    * A model call was forwarded and has no response yet (both proxy modes) —
@@ -89,6 +90,7 @@ export async function createCapturer(mode: CaptureMode, opts: CaptureOptions): P
   if (mode === "mitm") {
     const certs = await ensureCerts(opts.cacheDir, opts.onStatus);
     const server = await startMitm({
+      perf: opts.perf,
       caDir: certs.caDir,
       onPair: opts.onPair,
       onStart: opts.onStart,
@@ -136,6 +138,7 @@ export async function createCapturer(mode: CaptureMode, opts: CaptureOptions): P
 
   // base-url mode
   const server = startProxy({
+    perf: opts.perf,
     targetHost: opts.targetHost,
     onPair: opts.onPair,
     onStart: opts.onStart,

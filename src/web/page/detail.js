@@ -53,11 +53,22 @@ function renderDetail(id) {
   if (pair._cat === 'messages') html += messagesChips(pair);
   else if (pair._cat === 'tokens') html += tokensChips(pair);
   else if (pair._cat === 'usage') html += renderUsagePanel(pair);
+  if (response && response.perf) html += timingSection(response.perf, originReportedMs(response.headers));
   html += headersSection(pair);
   html += rawSections(pair);
   if (pair._cat === 'messages' || pair._cat === 'tokens') html += renderConversation(pair);
   return html + '</div>';
 }
+
+// The chunk slider in the Timing section (src/perf-view.ts): it moves the
+// line over both plots and rewrites the reading under them.
+window.inspectChunk = function(input) {
+  const plot = input.closest('.perf-plot');
+  if (!plot._samples) plot._samples = plot.dataset.samples.split(',').map(Number);
+  const i = Number(input.value);
+  plot.style.setProperty('--at', (i + 0.5) * 400 / plot._samples.length + '%');
+  plot.querySelector('output').textContent = chunkLabel(plot._samples, i);
+};
 
 // Values are escaped here, not by callers: fmtCost can emit "<$0.0001"
 // and wire-derived strings can hold anything — a chip must never be able
@@ -81,7 +92,8 @@ function messagesChips(pair) {
   if (m.model) row1 += kv('model', m.model, 'model');
   const eff = extractEffort(pair.request.body);
   if (eff) row1 += kv('effort', eff.v, '', eff.title);
-  row1 += kv('stream', m.stream ? 'yes' : 'no');
+  // A folded request body no longer says it asked for a stream; the reply does.
+  row1 += kv('stream', m.stream || /event-stream/i.test((pair.response && pair.response.headers && pair.response.headers['content-type']) || '') ? 'yes' : 'no');
   if (m.maxTokens != null) row1 += kv('max_tokens', m.maxTokens.toLocaleString());
   if (m.temperature != null) row1 += kv('temp', m.temperature);
   if (m.stopReason) row1 += kv('stop', m.stopReason, m.stopReason === 'end_turn' || m.stopReason === 'tool_use' ? '' : 'warn');
@@ -112,13 +124,8 @@ function messagesChips(pair) {
         : 'time from request start to the first response body byte (no token event seen)') +
       (lat.pct != null ? ' \u2014 ' + lat.pct + '% of ' + fmtMs(lat.totalMs) + ' wall-clock' : ''));
   }
-  if (m.output > 0 && pair.duration > 400) {
-    const streamMs = lat && lat.isToken && pair.duration > lat.ttftMs ? pair.duration - lat.ttftMs : null;
-    const tps = m.output / ((streamMs || pair.duration) / 1000);
-    row2 += kv('speed', (tps >= 10 ? Math.round(tps) : tps.toFixed(1)) + ' tok/s', '', streamMs
-      ? 'output tokens / streaming time after the first token (' + fmtMs(streamMs) + ')'
-      : 'output tokens / wall-clock duration (includes time-to-first-token)');
-  }
+  const rate = streamRate(pair, m);
+  if (rate != null) row2 += kv('speed', (rate >= 10 ? Math.round(rate) : rate.toFixed(1)) + ' tok/s', '', 'output tokens / time from first output to the end of the stream. Thinking that was not shown is left out: it was over before the first output');
   const cost = pairCost(m);
   if (cost && cost.total > 0) row2 += kv('cost', fmtCost(cost.total), '', costTitle(cost));
   return '<div class="kvs">' + row1 + row2 + '</div>';

@@ -174,3 +174,13 @@ export function redactPair(pair: TracePair): TracePair {
       : res,
   };
 }
+
+/** Only time capture-time redaction. Never rewrite a historical observation. */
+export function redactCapture(pair: TracePair): TracePair {
+  const perf = pair.response?.perf;
+  if (!perf) return redactPair(pair);
+  const start = Bun.nanoseconds();
+  const safe = redactPair(pair);
+  safe.response!.perf = { ...perf, redactUs: Math.round((Bun.nanoseconds() - start) / 1000) };
+  return safe;
+}

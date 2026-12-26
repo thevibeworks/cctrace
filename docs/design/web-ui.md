@@ -293,7 +293,8 @@ The panel for one request, the same in every view: its address, position,
 previous and next (the filtered list in Requests, the thread's steps in
 Session), the id to copy. Then what it was, status and url, links to the other
 views, the facts (model, effort, tokens, cache, first token, speed, cost),
-headers, bodies (pretty or raw, SSE as events or text), and last the
+timing (four stretches on one bar, then one line for the chunks that opens to the
+plots), headers, bodies (pretty or raw, SSE as events or text), and last the
 conversation as sent, because it is the long part. Headers open by themselves
 only when the request failed. A folded body says why and offers the request
 that kept the history, or the original from the server.

@@ -426,6 +426,32 @@ describe("opaque tunnel chains through an upstream proxy", () => {
     expect(body?.bytesDown).toBeGreaterThanOrEqual("pong-from-upstream".length);
   });
 
+  test("a required upstream also pins opaque tunnels despite NO_PROXY", async () => {
+    const upstream = await echoUpstream();
+    const proxy = await connectProxy();
+    const old = process.env.CCTRACE_REQUIRED_PROXY;
+    try {
+      process.env.CCTRACE_REQUIRED_PROXY = `http://127.0.0.1:${proxy.port}`;
+      process.env.NO_PROXY = "*";
+      const mitm = track(await startMitm({ caDir, onPair: () => {} }));
+      expect(await tunnelThrough(mitm.port, `127.0.0.1:${upstream.port}`)).toContain("pong-from-upstream");
+      expect(proxy.used()).toBe(true);
+    } finally {
+      if (old === undefined) delete process.env.CCTRACE_REQUIRED_PROXY;
+      else process.env.CCTRACE_REQUIRED_PROXY = old;
+      upstream.stop();
+      proxy.stop();
+    }
+  });
+
+  test("an IPv6 proxy address is dialed without its brackets", () => {
+    const old = process.env.HTTPS_PROXY;
+    try {
+      process.env.HTTPS_PROXY = "http://[::1]:7890";
+      expect(parseUpstreamProxy()).toEqual({ host: "::1", port: 7890 });
+    } finally { if (old === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = old; }
+  });
+
   test("NO_PROXY host connects directly, bypassing the proxy", async () => {
     const upstream = await echoUpstream();
     const proxy = await connectProxy();

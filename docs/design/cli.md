@@ -137,6 +137,11 @@ cctrace title set <session-id|key> "<title>" [--dir DIR]
                                           # record one title (atomic); titles.json per
                                           # store dir, shown in dashboard/history/picker/
                                           # header
+cctrace perf [target] [--json | --chunks] [--dir DIR]
+                                          # how fast the model calls were (first output,
+                                          # tokens/s, gaps) and what tracing them cost,
+                                          # per model; every part of a run, one pair at a
+                                          # time (src/perf-report.ts, docs/performance.md)
 cctrace doctor [target] [--json] [--show KEY] [--peak] [--step ID] [--thread K] [--dir DIR]
                                           # the DATA side of context health: the main
                                           # thread's latest request window (exact — the

@@ -39,6 +39,8 @@ Key commands:
   request bodies to stubs, -95%+ with an identical session view; few request
   bodies stub on Claude Code 2.1.289+ traces, whose thread continues are deltas)
 - `cctrace ps` — live cctrace instances: URL, pids, client, project, session
+- `cctrace perf [target] --json` — per model: first output, tokens per second,
+  gaps between chunks, time spent in cctrace, and what tracing the run cost
 - `cctrace doctor [target] --json` — diagnose context composition, repeated
   reads, duplicate content, and unused tool schemas; no target inside a
   traced session selects the caller's own run, otherwise the latest

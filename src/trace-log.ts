@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, existsSync, openSync, read, renameSync, stat
 import { promisify } from "util";
 import { findPair, partPath } from "./history";
 import { createPacker, fillHoles, packedNeeds, restorePair, windowLimit, PACK_WINDOW_BYTES, type PackedLine, type Span } from "./pack";
+import type { RunMeter } from "./perf-run";
 import type { TracePair } from "./types";
 
 /** The live file is closed around this size (windowLimit) and a new one
@@ -41,7 +42,7 @@ async function readItems(fd: number, spans: Span[], first: number, count: number
 
 /** The .jsonl a run writes. Small in-memory offsets into the file; request
  * bodies belong to disk. */
-export function createTraceLog(path: string, opts: { partBytes?: number; onPart?: (part: string) => void } = {}) {
+export function createTraceLog(path: string, opts: { meter?: RunMeter; partBytes?: number; onPart?: (part: string) => void } = {}) {
   const partBytes = opts.partBytes ?? PART_BYTES;
   const packer = createPacker();
   const parts: string[] = [];
@@ -79,8 +80,10 @@ export function createTraceLog(path: string, opts: { partBytes?: number; onPart?
       // Someone rewrote the file (purge, compact): nothing known about it holds.
       if (start !== end) forget();
       else if (start >= windowLimit(partBytes, packer.restated()) && closePart()) start = 0;
+      const started = opts.meter ? Bun.nanoseconds() : 0;
       const packed = packer.pack(pair);
       const data = Buffer.from(packed.text + "\n");
+      const encoded = opts.meter ? Bun.nanoseconds() : 0;
       try { appendFileSync(path, data); }
       catch (error) {
         // A short disk write must not join the next successful record to a
@@ -96,6 +99,7 @@ export function createTraceLog(path: string, opts: { partBytes?: number; onPart?
       for (const b of packed.blobs) content.blobs.push({ ...b, start: start + b.start });
       offsets.set(pair.id, { start, bytes: data.length });
       end = start + data.length;
+      opts.meter?.appended(started, encoded, data.length);
     },
 
     /** One pair, in full. Null when it is not where it was written: the
@@ -105,7 +109,9 @@ export function createTraceLog(path: string, opts: { partBytes?: number; onPart?
       const at = offsets.get(id);
       let fd: number | undefined;
       try {
-        if (part) return await findPair(partFile(part), id);
+        // The archive has its name before the plain file goes. Asking which
+        // one exists and then opening it loses to an archiver in between.
+        if (part) return (await findPair(part, id).catch(() => null)) ?? await findPair(`${part}.zst`, id);
         if (!at) return null;
         // Everything below is read through one descriptor, with the offsets
         // of this very moment: the file may be closed, or rewritten under
@@ -132,6 +138,6 @@ export function createTraceLog(path: string, opts: { partBytes?: number; onPart?
     fileOf: (id: string): string => { const part = closed.get(id); return part ? partFile(part) : path; },
 
     /** Bytes on disk: the live file and every closed part. */
-    size: (): number => parts.reduce((sum, part) => sum + sizeOf(partFile(part)), sizeOf(path)),
+    size: (): number => parts.reduce((sum, part) => sum + (sizeOf(part) || sizeOf(`${part}.zst`)), sizeOf(path)),
   };
 }

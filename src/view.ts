@@ -298,6 +298,71 @@ function isSessionIdish(s: string): boolean {
   return /^[0-9a-fA-F][0-9a-fA-F-]{3,}$/.test(s);
 }
 
+/** Steps 0 and 1 of a target: "latest", or a path. A path cctrace itself
+ * printed (`Log:`, the header copy value, CCTRACE_TRACE_FILE) names the plain
+ * .jsonl, which goes to rest as .zst at exit, so a missing plain path tries
+ * its archive forms first; one with a dir component that still doesn't
+ * resolve becomes its basename fragment. */
+function targetFile(target: string, logDir: TraceDirArg): { target: string; file?: string } {
+  if (target === "latest") {
+    const newest = listTraceInfos(logDir)[0];
+    if (!newest) throw new ViewError(`no .jsonl traces in ${describeDirs(logDir)}`);
+    target = newest.path;
+  }
+  if (!existsSync(target)) {
+    const archived = [`${target}.zst`, `${target}.gz`].find((p) => existsSync(p) && statSync(p).isFile());
+    if (archived) target = archived;
+    else if (target.includes("/") && /\.jsonl(\.zst|\.gz)?$/.test(target)) target = basename(target).replace(/\.jsonl(\.zst|\.gz)?$/, "");
+  }
+  return existsSync(target) && statSync(target).isFile() ? { target, file: target } : { target };
+}
+
+/** Step 2: the traces that carry a session id (or prefix), newest first. */
+async function sessionFiles(target: string, traces: string[]): Promise<string[]> {
+  const files: string[] = [];
+  for (const path of newestFirst(traces)) {
+    try { if ([...(await traceFacts(path)).sids].some((id) => id.startsWith(target))) files.push(path); } catch { /* unreadable */ }
+  }
+  return files;
+}
+
+/** Step 3: the one trace whose name holds the target. */
+function namedFile(target: string, traces: string[], logDir: TraceDirArg): string {
+  const named = (paths: string[]) => paths.filter((p) => basename(p).includes(target));
+  const byRun = named(withoutParts(traces));
+  const byName = byRun.length ? byRun : named(traces);
+  if (byName.length === 1) return byName[0]!;
+  if (byName.length > 1) {
+    throw new ViewError(
+      `"${target}" matches ${byName.length} traces — be more specific:\n` +
+        byName.map((p) => `  ${basename(p)}`).join("\n"),
+    );
+  }
+  throw new ViewError(
+    `no trace matches "${target}" in ${describeDirs(logDir)}\n` +
+      `  recent traces:\n` +
+      traces.slice(-6).map((p) => `  ${basename(p)}`).join("\n"),
+  );
+}
+
+const noTraces = (target: string, logDir: TraceDirArg) =>
+  new ViewError(`no .jsonl traces in ${describeDirs(logDir)} (and "${target}" is not a file)`);
+
+/** The files behind a target, for a reader that streams them itself: every
+ * part of one run, or every trace that carries a session (whose pairs the
+ * caller then picks by `session`). The same targets resolveView takes. */
+export async function resolveTraceFiles(arg: string, logDir: TraceDirArg): Promise<{ files: string[]; session?: string }> {
+  const { target, file } = targetFile(arg, logDir);
+  if (file) return { files: runFiles(file) };
+  const traces = listTraces(logDir);
+  if (!traces.length) throw noTraces(target, logDir);
+  if (isSessionIdish(target)) {
+    const files = await sessionFiles(target, traces);
+    if (files.length) return { files: files.reverse(), session: target };
+  }
+  return { files: runFiles(namedFile(target, traces, logDir)) };
+}
+
 /**
  * Resolve a view target to the pairs to render and where the .html should go.
  * Does not write anything — see writeView. Throws ViewError with a helpful
@@ -335,24 +400,10 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
     const r = fold.finish();
     return { pairs: r.pairs, folded: foldingOf(r), decodedBytes: r.seenBytes, ...own };
   };
-  // 0. "latest" — the newest trace in the log dir, no name gymnastics.
-  if (target === "latest") {
-    const newest = listTraceInfos(logDir)[0];
-    if (!newest) throw new ViewError(`no .jsonl traces in ${describeDirs(logDir)}`);
-    target = newest.path;
-  }
-
-  // 1. Explicit file path. A path cctrace itself printed (`Log:`, the
-  //    header copy value, CCTRACE_TRACE_FILE) names the plain .jsonl, which
-  //    goes to rest as .zst at exit — so a missing plain path tries its
-  //    archive forms before anything else, and a path with a dir component
-  //    that still doesn't resolve falls through as its basename fragment.
-  if (!existsSync(target)) {
-    const archived = [`${target}.zst`, `${target}.gz`].find((p) => existsSync(p) && statSync(p).isFile());
-    if (archived) target = archived;
-    else if (target.includes("/") && /\.jsonl(\.zst|\.gz)?$/.test(target)) target = basename(target).replace(/\.jsonl(\.zst|\.gz)?$/, "");
-  }
-  if (existsSync(target) && statSync(target).isFile()) {
+  // 0/1. "latest", or an explicit file path.
+  const at = targetFile(target, logDir);
+  target = at.target;
+  if (at.file) {
     const stats: TraceParseStats = { torn: 0, invalid: 0 };
     const read = await readRun(target, stats);
     if (!read.pairs.length) throw new ViewError(`${target} has no trace pairs`);
@@ -361,7 +412,7 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
 
   const traces = listTraces(logDir);
   if (!traces.length) {
-    throw new ViewError(`no .jsonl traces in ${describeDirs(logDir)} (and "${target}" is not a file)`);
+    throw noTraces(target, logDir);
   }
 
   // 2. Session id (or prefix): merge every trace that carries it, deduped by
@@ -371,10 +422,7 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
   //    file would silently drop every newer unmerged trace of the session.
   if (isSessionIdish(target)) {
     const filter = (p: TracePair) => extractSessionId(p, WIRE).startsWith(target);
-    const files: string[] = [];
-    for (const path of newestFirst(traces)) {
-      try { if ([...(await traceFacts(path)).sids].some((id) => id.startsWith(target))) files.push(path); } catch { /* unreadable */ }
-    }
+    const files = await sessionFiles(target, traces);
     const read = foldBytes === undefined
       ? await readAcross(files, { needles: [target], filter, tailBytes })
       : await foldAcross(files, { needles: [target], filter, bodyBytes: foldBytes }, scanBytes);
@@ -386,27 +434,11 @@ export async function resolveView(target: string, logDir: TraceDirArg, opts: Vie
   }
 
   // 3. Filename fragment (e.g. a timestamp) — unambiguous single match wins.
-  const named = (paths: string[]) => paths.filter((p) => basename(p).includes(target));
-  const byRun = named(withoutParts(traces));
-  const byName = byRun.length ? byRun : named(traces);
-  if (byName.length === 1) {
-    const stats: TraceParseStats = { torn: 0, invalid: 0 };
-    const read = await readRun(byName[0]!, stats);
-    if (!read.pairs.length) throw new ViewError(`${basename(byName[0]!)} has no trace pairs`);
-    return { ...read, htmlPath: htmlSibling(byName[0]!), matchedBy: "filename", warnings: damageWarnings(basename(byName[0]!), stats) };
-  }
-
-  if (byName.length > 1) {
-    throw new ViewError(
-      `"${target}" matches ${byName.length} traces — be more specific:\n` +
-        byName.map((p) => `  ${basename(p)}`).join("\n"),
-    );
-  }
-  throw new ViewError(
-    `no trace matches "${target}" in ${describeDirs(logDir)}\n` +
-      `  recent traces:\n` +
-      traces.slice(-6).map((p) => `  ${basename(p)}`).join("\n"),
-  );
+  const path = namedFile(target, traces, logDir);
+  const stats: TraceParseStats = { torn: 0, invalid: 0 };
+  const read = await readRun(path, stats);
+  if (!read.pairs.length) throw new ViewError(`${basename(path)} has no trace pairs`);
+  return { ...read, htmlPath: htmlSibling(path), matchedBy: "filename", warnings: damageWarnings(basename(path), stats) };
 }
 
 const catFor = () => (url: string, client?: string) => categorizeUrl(url, client, WIRE);

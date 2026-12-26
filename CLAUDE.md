@@ -48,6 +48,12 @@ src/
 │                   #   stamped before the bytes go) and the oldest past --live-body-mb.
 │                   #   Idempotent per pair; folds out-of-order arrivals against the
 │                   #   request that already re-sent them (docs/live-resources.md)
+├── performance.ts  # StreamMeter: the monotonic clocks of one model call (request in,
+│                   #   headers, first output, every chunk's gap / pull / hold), numbers
+│                   #   only, in response.perf. perf-run.ts: what the whole run cost
+│                   #   (CPU, RSS, encode/write), in its registry entry. perf-report.ts:
+│                   #   `cctrace perf`. perf-view.ts: the Timing section and streamRate,
+│                   #   shipped to the page. docs/performance.md
 ├── upstream.ts     # Model-call forwarding for mitm: bounded retries for
 │                   #   pre-send failures (connect/DNS/TLS handshake), manual redirects, and the
 │                   #   cctrace-generated 502 that carries the failure as trace data

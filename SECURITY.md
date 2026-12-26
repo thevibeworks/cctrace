@@ -28,7 +28,17 @@ Hosts outside the include-list are never decrypted — they pass through as
 opaque tunnels with byte counts only (`--capture-external` opts in, and caps
 external bodies at 64KB).
 
+The live UI listens on 127.0.0.1 (in a container with a network of its own, on
+every interface). It answers only to local names and IP addresses, and it takes
+the live socket and every request that acts (stop, purge, compact, archive) only
+from its own page, so another site open in the same browser can neither read a
+run nor touch it. `src/guard.ts` holds the policy.
+
 ## What it does not protect
+
+- The live UI has no login. Whoever can reach its address can read the run:
+  think before `--host 0.0.0.0`, and put a login in front of a tunnel you allow
+  with `--allow-host`.
 
 - A trace is still a record of your real session. **Review it before sharing.**
   Redaction targets known credential shapes; it is not a guarantee that a novel

@@ -30,6 +30,8 @@ export const CLI_OPTIONS = {
   log: { type: "string" },
   dir: { type: "string" },
   port: { type: "string", short: "p" },
+  host: { type: "string" },
+  "allow-host": { type: "string", multiple: true },
   "claude-path": { type: "string" },
   "client-path": { type: "string" }, // generic form for codex/grok profiles
 

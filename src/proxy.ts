@@ -54,6 +54,8 @@ export function startProxy(config: ProxyConfig): ProxyServer {
 
   const server = Bun.serve({
     port: config.port ?? 0,
+    // Only the traced client talks to it, and it forwards what it is sent.
+    hostname: "127.0.0.1",
     // Bun's 10s idleTimeout default kills long requests (/compact waits
     // longer than that for its first byte). 0 disables it.
     idleTimeout: 0,

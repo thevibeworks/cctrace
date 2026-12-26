@@ -14,6 +14,7 @@ cctrace has a look of its own, and shares it with ccx. One rule carries it: oran
 - A mistyped command is met with the one you meant. `cctrace veiw` offered to send "veiw" to Claude.
 - Context opens with its answer in words: how full the window is, how much of it the client put there, how much you typed, which tools were never called and what they cost in every request. The map follows. There was a list of six categories, twice, and no sentence.
 - Context has a quiet palette that says whose each part is: three inks for what the client sets up, orange for you, two greens for the work. In a subagent's thread nothing is orange, since an agent wrote its prompt.
+- Replay replays. On a saved run it starts at the first ask and plays; it opened paused at the end, and Space, its play key, closed it. End goes to the end of this conversation, not of another one in the same trace.
 - `J` and `K` go to the next and the previous ask, as `j` and `k` do for steps. ccx has the same keys.
 - A conversation's cost says what it is a part of, `$1.20 of $1.74`. Two totals stood on one page and did not say why they differ.
 - The menu no longer changes the trace. Purging a category and compacting are commands, `cctrace purge` and `cctrace compact`, which show their plan first. Purging rows you selected in Requests stays. `/api/compact` is gone.

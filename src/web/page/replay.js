@@ -56,9 +56,7 @@ function enterReplay(cursor) {
   // a merged capture used to enter hours past this session's last pair,
   // the whole strip behind one break column. A live page keeps the tape
   // end — entering replay there means tailing.
-  const ex = IS_READING && cursor == null
-    ? threadExtent(laneData(), (stageThread() || {}).key || '') : null;
-  replay.cursor = cursor != null ? cursor : (ex ? Math.min(span.t1, ex.t1) : span.t1);
+  replay.cursor = cursor != null ? cursor : tapeEnd();
   document.body.classList.add('replaying');
   replayToggle.setAttribute('aria-pressed', 'true');
   tailPill.classList.remove('show');
@@ -98,7 +96,7 @@ function startPlayback() {
   if (!span) return;
   if (!replay.active) enterReplay(span.t0);
   // Play at the end of the tape (or slice) restarts from its top.
-  if (!nextBoundary(replayEvents(slicePairs(pairs)), replay.cursor)) {
+  if (atPlayEnd() || !nextBoundary(replayEvents(slicePairs(pairs)), replay.cursor)) {
     replay.cursor = sliceActive() ? Math.min(replay.sliceA, replay.sliceB) - 1 : rpHome() - 1;
     refreshReplay();
   }
@@ -107,8 +105,10 @@ function startPlayback() {
   scheduleTick();
 }
 
+function atPlayEnd() { return IS_READING && !sliceActive() && replay.cursor >= tapeEnd(); }
+
 function scheduleTick() {
-  const tick = nextTick(replayEvents(slicePairs(pairs)), replay.cursor, replay.speed, IDLE_CAP_MS);
+  const tick = atPlayEnd() ? null : nextTick(replayEvents(slicePairs(pairs)), replay.cursor, replay.speed, IDLE_CAP_MS);
   if (!tick) {
     // The end of the tape. On a live page that is the live EDGE: park
     // there and the tail rule takes over. A reading page just pauses.
@@ -170,9 +170,9 @@ function seekReplay(cursor) {
 function seekEnd() {
   // The end of the TAPE, not of the strip's axis: the axis is the
   // selected thread's own time now, and ⏭ still means "the live edge".
-  const span = replaySpan(pairs);
-  if (!span) return;
-  seekReplay(span.t1);
+  const end = tapeEnd();
+  if (!end) return;
+  seekReplay(end);
   updateReplayHash();
 }
 
@@ -183,6 +183,14 @@ function rpHome() {
   const ex = threadExtent(laneData(), (stageThread() || {}).key || '');
   const span = replaySpan(pairs);
   return ex ? ex.t0 : (span ? span.t0 : 0);
+}
+
+// Where playing stops. A live run has an edge, which moves; a saved one has
+// the end of this conversation, whatever others did after it.
+function tapeEnd() {
+  const span = replaySpan(pairs);
+  const ex = span && IS_READING ? threadExtent(laneData(), (stageThread() || {}).key || '') : null;
+  return ex ? Math.min(span.t1, ex.t1) : span ? span.t1 : 0;
 }
 
 function fmtClock(ms) {
@@ -842,7 +850,14 @@ threadsEl.addEventListener('click', (e) => {
   }
 });
 
-replayToggle.onclick = () => { replay.active ? exitReplay() : enterReplay(); };
+// A saved run plays from its first ask; a live one opens at the edge and
+// follows. The button gives the focus back, so Space is play and pause.
+replayToggle.onclick = () => {
+  if (replay.active) exitReplay();
+  else if (IS_READING) { enterReplay(rpHome()); startPlayback(); }
+  else enterReplay();
+  replayToggle.blur();
+};
 // Exiting is exiting: snapping to the live edge is the transport's job
 // (⏭ / the live chip), never the button that leaves the mode.
 rpExit.textContent = 'Exit replay';

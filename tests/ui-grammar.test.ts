@@ -2000,8 +2000,8 @@ describe("the trajectory strip (#rp-lanes)", () => {
     expect(fragmentErrors(page)).toEqual([]);
   });
 
-  // ⏭ seeks to the end of the TAPE, which on another thread's session may be
-  // hours past this one's last pair: the axis takes the cursor in as a point
+  // A cursor may stand in another thread's time, hours past this one's last
+  // pair: the axis takes the cursor in as a point
   // and the stretch to it compresses. The break then touches the right edge,
   // where a centred label would hang half off the track.
   test("a break against the track's edge anchors its label inside it", () => {
@@ -2012,7 +2012,10 @@ describe("the trajectory strip (#rp-lanes)", () => {
     page.els["rp-scroll"].getBoundingClientRect = () => ({ left: 0, width: 1400, top: 0, height: 24 });
     page.goto("#/session/aaaabbbb/@b2");
     expect(page.els["rp-axis"].innerHTML).not.toContain("at-end");
-    page.els["rp-end"].onclick!({}); // ⏭ — the tape ends on the other thread
+    // ⏭ on a saved run is the end of this conversation, not of the other one
+    page.els["rp-end"].onclick!({});
+    expect(page.els["rp-axis"].innerHTML).not.toContain("at-end");
+    page.goto("#/session/aaaabbbb/@c1"); // a link into the other thread's time
     const axis = page.els["rp-axis"].innerHTML as string;
     // two skipped stretches now; the one at the edge right-aligns, so its
     // whole label is on the track
@@ -2060,6 +2063,7 @@ describe("the trajectory strip (#rp-lanes)", () => {
     // the hash route lands, the session view is up, and the strip re-measures
     page.els["rp-scroll"].getBoundingClientRect = () => ({ left: 0, width: 1400, top: 0, height: 24 });
     page.goto("#/session");
+    page.els["rp-end"].onclick!({}); // it plays from the first ask, where nothing has landed yet
     const axis = page.els["rp-axis"].innerHTML as string;
     expect((axis.match(/class="rp-tick/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(axis).toMatch(/\d\d:\d\d/);

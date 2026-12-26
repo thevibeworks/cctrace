@@ -17,24 +17,16 @@ export function fmtUs(us: unknown): string {
 }
 
 /**
- * Output tokens per second between first output and the end of the stream.
- * Thinking the provider keeps to itself (empty deltas) is billed as output but
- * was over before the first output arrived, so it is not in the count. Null
- * when a summary of it was shown: the clock starts at the summary, the thinking
- * goes on behind it, and nothing says when it ended. Null
- * when the reply took under 250ms to arrive: 479 tokens in 3ms, after 5s of
- * silence, is a buffer being emptied and not a speed.
+ * Output tokens per second from the first token (firstTokenMs: the first delta
+ * of any kind) to the end. Null when that took under 250ms: 479 tokens in 3ms,
+ * after 5s of silence, is a buffer being emptied and not a speed. Thinking is
+ * in the count, shown or not: the clock mostly runs while it happens. Leaving
+ * it out read 49 tok/s for a model that does 155 (docs/performance.md).
  */
-export function streamRate(pair: TracePair, info: { output: number; thinking?: number; error?: unknown }): number | null {
-  const r = pair.response, p = r?.perf;
-  if (!r || r.status < 200 || r.status >= 300 || r.truncated || p?.cancelled || info?.error || !(info?.output > 0)) return null;
-  const first = p?.firstTokenUs != null ? p.firstTokenUs / 1000 : r.firstTokenMs;
-  const end = p ? p.endUs / 1000 : pair.duration;
-  if (first == null || end - first < 250) return null;
-  if (info.thinking && /"response\.reasoning_summary_text\.delta"/.test(r.bodyRaw ?? "")) return null;
-  const thinkingShown = /"(?:thinking|reasoning_content)":\s*"(?!")|"response\.reasoning_text\.delta"/.test(r.bodyRaw ?? "");
-  const tokens = info.output - (thinkingShown ? 0 : info.thinking ?? 0);
-  return tokens > 0 ? tokens * 1000 / (end - first) : null;
+export function streamRate(pair: TracePair, info: { output: number }): number | null {
+  const first = pair.response?.firstTokenMs;
+  if (first == null || !(info.output > 0) || pair.duration - first < 250) return null;
+  return info.output * 1000 / (pair.duration - first);
 }
 
 /** What the provider says it spent (Server-Timing), when it says so. */

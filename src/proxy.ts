@@ -216,7 +216,7 @@ export function startProxy(config: ProxyConfig): ProxyServer {
             ...bodyTimings(startTime, meter, firstByteAt, firstTokenAt),
             ...(complete ? {} : { truncated: true }),
           },
-          duration: meter ? meter.durationMs() : Date.now() - startTime,
+          duration: Date.now() - startTime,
           loggedAt: new Date().toISOString(),
         };
 

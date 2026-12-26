@@ -87,6 +87,16 @@ describe("stream clocks", () => {
     }
     expect(outputScanner()(enc.encode("data: {bad}\n\n" + frame({ partial_json: "{" })))).toBe(true);
     expect(outputScanner()(enc.encode("data: " + "x".repeat(70000) + "\n\n" + frame({ thinking: " " })))).toBe(true);
+    // One event over the limit is not parsed. Its first bytes still say what it is.
+    const huge = "z".repeat(300_000);
+    expect(outputScanner()(enc.encode(frame({ type: "text_delta", text: huge })))).toBe(true);
+    expect(outputScanner()(enc.encode(frame({ type: "signature_delta", signature: huge })))).toBe(false);
+    expect(outputScanner()(enc.encode(`data: {"type":"response.output_text.delta","delta":"${huge}"}\n\n`))).toBe(true);
+    expect(outputScanner()(enc.encode(`data: {"type":"response.created","response":{"instructions":"content_block_delta ${huge}"}}\n\n`))).toBe(false);
+    const pieces = outputScanner(), bytesOf = enc.encode(frame({ type: "text_delta", text: huge }));
+    let hits = 0;
+    for (let i = 0; i < bytesOf.length; i += 16_384) if (pieces(bytesOf.slice(i, i + 16_384))) { hits++; break; }
+    expect(hits).toBe(1);
     expect(isOutputEvent({ type:"response.output_text.delta", delta: "ok" })).toBe(true);
     expect(isOutputEvent({ type:"response.created" })).toBe(false);
     const scan = outputScanner();
@@ -144,27 +154,21 @@ describe("stream clocks", () => {
         c.enqueue(enc.encode(frame({ text:"x" }))); sent = true;
       }}), {meter});
       await new Response(stream).text().catch(() => {});
-      expect((await captured).complete).toBe(!fail);
-      const t = bodyTimings(0,meter);
+      const body = await captured;
+      expect(body.complete).toBe(!fail);
+      const t = bodyTimings(0, meter, body.firstByteAt, body.firstTokenAt);
       expect(t.perf!.chunks).toBe(fail ? 1 : 0);
       expect(t.perf!.gapUs).toBeUndefined();
       expect(t.firstTokenMs != null).toBe(fail);
     }
   });
 
-  test("the rate leaves out thinking that was never shown, and a reply that arrived in one burst", () => {
-    const p = pair(); // 1s from first output to the end
+  test("the rate counts every output token after the first one, and says nothing about a reply that came in one burst", () => {
+    const p = pair(); // first token at 251ms, end at 1251ms
     expect(streamRate(p, { output: 100 })).toBe(100);
-    expect(streamRate(p, { output: 100, thinking: 40 })).toBe(60);
-    expect(streamRate(p, { output: 40, thinking: 40 })).toBeNull();
-    p.response!.bodyRaw = 'data: {"delta":{"type":"thinking_delta","thinking":""}}';
-    expect(streamRate(p, { output: 100, thinking: 40 })).toBe(60);
-    p.response!.bodyRaw += '\n\ndata: {"delta":{"type":"thinking_delta","thinking":"Let me"}}';
-    expect(streamRate(p, { output: 100, thinking: 40 })).toBe(100);
-    p.response!.bodyRaw = 'data: {"type":"response.reasoning_summary_text.delta","delta":"Checked the file"}';
-    expect(streamRate(p, { output: 100, thinking: 40 })).toBeNull(); // the thinking went on behind it
-    expect(streamRate(p, { output: 100 })).toBe(100);
-    p.response!.perf!.endUs = 254_000;
+    p.duration = 254;
+    expect(streamRate(p, { output: 479 })).toBeNull();
+    delete p.response!.firstTokenMs;
     expect(streamRate(p, { output: 479 })).toBeNull();
   });
 });
@@ -437,10 +441,9 @@ test("a pair that a merged session file repeats is read once, for the report and
 test("a row that covers only some of the calls says how many", async () => {
   const f = performanceFold();
   f.add(pair());
-  const summary = { ...pair(), id: "s" };
-  summary.response!.body = { usage: { input_tokens: 2, output_tokens: 5, output_tokens_details: { thinking_tokens: 3 } } };
-  summary.response!.bodyRaw = 'data: {"type":"response.reasoning_summary_text.delta","delta":"x"}';
-  f.add(summary);
+  const burst = { ...pair(), id: "s" };
+  burst.duration = 260;
+  f.add(burst);
   const text = renderPerformance({ ...f.result(), diskBytes: 0, damage: { torn: 0, invalid: 0 }, process: undefined });
   expect(text).toMatch(/first output  +/);
   expect(text).toContain("tokens per second (1 call)");
@@ -450,4 +453,21 @@ test("peak memory reads the same whether the system counts KiB or bytes", () => 
   const rss = 80 * 1024 * 1024, peak = 90 * 1024;
   expect(peakKiB(peak, rss)).toBe(peak);
   expect(peakKiB(peak * 1024, rss)).toBe(peak);
+});
+
+test("the fields older than 0.56 mean what they did: the first delta counts even when it is empty", async () => {
+  for (const meter of [undefined, new StreamMeter(Bun.nanoseconds(), "chunks")]) {
+    const start = Date.now();
+    const { stream, captured } = captureTee(new ReadableStream<Uint8Array>({ async start(c) {
+      c.enqueue(enc.encode(frame({ type: "thinking_delta", thinking: "" })));
+      await Bun.sleep(60);
+      c.enqueue(enc.encode(frame({ type: "text_delta", text: "hi" })));
+      c.close();
+    } }), { meter });
+    await new Response(stream).text();
+    const { firstByteAt, firstTokenAt } = await captured;
+    const t = bodyTimings(start, meter, firstByteAt, firstTokenAt);
+    expect(t.firstTokenMs!).toBeLessThan(40);
+    if (meter) expect(t.perf!.firstTokenUs!).toBeGreaterThan(45_000);
+  }
 });

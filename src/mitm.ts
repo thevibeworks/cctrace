@@ -353,7 +353,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
             ...bodyTimings(startTime, meter, firstByteAt, firstTokenAt),
             ...(complete ? {} : { truncated: true }),
           },
-          duration: meter ? meter.durationMs() : Date.now() - startTime,
+          duration: Date.now() - startTime,
           loggedAt: new Date().toISOString(),
         };
         return recordAfterStream(pair, modelCall && pending.size <= 16, onPair);

@@ -133,7 +133,6 @@ export class StreamMeter {
   }
 
   end() { this.endUs = this.us(); }
-  durationMs() { return Math.round(this.endUs / 1000); }
 
   finish(): StreamPerformance {
     const n = this.chunks;
@@ -181,10 +180,16 @@ export function isOutputEvent(event: any): boolean {
   return false;
 }
 
+/** An event over the scanner's limit is not parsed. Its kind is among its first
+ * fields, and a delta that large is not an empty one. */
+const isHugeOutput = (head: string): boolean => !head.includes('"signature_delta"') &&
+  /^\s*\{(?:\s*"\w+"\s*:\s*(?:"[^"]{0,99}"|[\d.]+)\s*,)*\s*"(?:type|object)"\s*:\s*"(?:content_block_delta|response\.[a-z_.]+\.delta|chat\.completion\.chunk)"/.test(head);
+
 export function outputScanner() {
   const decoder = new TextDecoder();
   let carry = "";
   let data = "";
+  let head = ""; // of an event too large to keep
   let skip = false, afterCR = false;
   const limit = 64 * 1024;
   return (chunk: Uint8Array) => {
@@ -203,17 +208,22 @@ export function outputScanner() {
       carry = "";
       start = i + 1;
       if (!line) {
-        if (data && !skip) {
+        if (skip) { if (isHugeOutput(head)) return true; }
+        else if (data) {
           try { if (isOutputEvent(JSON.parse(data))) return true; } catch { /* malformed SSE */ }
         }
         data = "";
         skip = false;
       } else if (!skip && line.startsWith("data:")) {
-        if (data.length + line.length > limit) skip = true;
+        if (data.length + line.length > limit) { skip = true; head = (data || line.slice(5)).slice(0, 512); }
         else data += (data ? "\n" : "") + line.slice(5);
       }
     }
-    if (carry.length + text.length - start > limit) { skip = true; carry = " "; }
+    if (carry.length + text.length - start > limit) {
+      if (!skip) head = (data || (carry + text.slice(start, start + 600)).replace(/^data:/, "")).slice(0, 512);
+      skip = true;
+      carry = " ";
+    }
     else carry += text.slice(start);
     return false;
   };

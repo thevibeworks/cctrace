@@ -29,6 +29,17 @@ describe("identity ids — opt-in masking", () => {
     expect(hdrs["x-claude-code-session-id"]).toBe("8004196c-****-****-****-************");
   });
 
+  test("on, the replies that say who the account is keep no email; off, they do", () => {
+    const pair: any = { request: { url: "https://api.anthropic.com/api/claude_cli/bootstrap", headers: {} }, response: { status: 200, headers: {}, body: {
+      oauth_account: { account_email: "ada@example.com", organization_name: "ada@example.com's Organization", organization_type: "claude_max" },
+    } } };
+    expect(JSON.stringify(redactPair(pair))).toContain("ada@example.com");
+    setIdentityRedaction(true);
+    expect((redactPair(pair).response as any).body.oauth_account).toEqual({ account_email: "[REDACTED]", organization_name: "[REDACTED]'s Organization", organization_type: "claude_max" });
+    const usage: any = { request: { url: "https://chatgpt.com/backend-api/wham/usage", headers: {} }, response: { status: 200, headers: {}, body: '{"email":"ada@example.com","plan_type":"plus"}' } };
+    expect((redactPair(usage).response as any).body).toBe('{"email":"[REDACTED]","plan_type":"plus"}');
+  });
+
   test("credentials stay redacted with identity masking OFF", () => {
     const out = JSON.stringify(redactBody({ access_token: "ACCESS_LEAK", session_id: SID }));
     expect(out).not.toContain("ACCESS_LEAK");

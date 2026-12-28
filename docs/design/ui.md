@@ -18,12 +18,17 @@ page is what cctrace adds.
 - At most two bands above the content: the bar, and one of {the tape, a band
   of controls}. A list's first row starts within 96px of the top, the
   conversation within 140px.
-- Outline left (300px, closable), reading in the centre at a 46rem measure,
-  evidence right. Evidence opens on a pick, never by itself. `Esc` closes the
+- Outline left (300px, closable), the text right beside it (46 to 62rem,
+  prose at most 47rem), the jumps after it, evidence right. The text is not
+  centred: the room that is left over goes to one side, where it is not a gap
+  between the outline and what it points at. Evidence opens on a pick, never by itself. `Esc` closes the
   innermost open thing and never changes the view.
-- Nothing floats over the text. No button rails, no pills. Menus, tips and
-  the keyboard card are the only surfaces that overlay, and only while asked
-  for.
+- Every pane edge can be dragged, or moved with the arrow keys; double-click
+  puts it back. The width is remembered per pane (`panes.js`).
+- Nothing floats over the text. Menus, tips and the keyboard card are the only
+  surfaces that overlay, and only while asked for. The jumps (top, system
+  prompt, asks, final answer, errors, latest) have a column of their own, so
+  they stay in reach and cover nothing.
 - One selection. The step picked in one view is the step the others show.
 
 ## Words
@@ -96,22 +101,49 @@ steps below"). Deadlines are absolute times, because a rendered page can't
 keep counting; the live line at the bottom is the one place that may count
 down, because it redraws every second.
 
+The live line reads left to right in the order of the questions: what is it
+doing, how long will the cache hold, how fast, how soon did it answer, which
+model, whose account. A slot keeps its width while its number changes. A
+figure that is measured is plain, one that is estimated wears `≈`, and one
+that can't be known is not there: a model that hides its reasoning has no
+speed until the reply is billed.
+
 ## Hover
 
-- One tip for the page (`data-tip`; a plain `title` is folded into it): a
-  heading line, `key: value` rows, `---` for a divider, `> ` for what a click
-  does. 400ms delay.
+- One tip for both pages (`src/web/tip.js`; a plain `title` is folded into
+  it), 400ms delay, one grammar:
+
+      Cache<TAB>78% hit             the name, and the figure it is about
+      = 50309 14042 2               a bar, when parts make a whole
+      read: 50.3k<TAB>$0.010        rows: what, how much, what it cost
+      ---                           a divider, after quoted text
+      > click copies it             what a click does, if that is not plain
+
+- A tip is read in one look: at most six rows, no sentences, no advice, no
+  definitions. What a word means is on the `?` card, once. An empty row is
+  left out, never printed as 0 or "none". `tests/tips.test.ts` holds this.
+- A tip states figures of THIS thing. A rule of thumb ("cache reads cost 0.1x")
+  is wrong for some model; the price of these tokens is not.
 - A tip on truncated text leads with the full text. A tip never restates what
   the row already says.
 - A closed tool line gets a peek instead: 250ms, the input and the first
   lines of the result, fixed to the viewport so nothing under the pointer
   moves. Never both.
+- A hover answers a pointer that moved. Text scrolling under a pointer that is
+  still reveals nothing (`body.pointing`). Copy is a word at the end of an ask
+  and of an answer, not a button that appears on every block.
 
 ## Keyboard
 
 `/` finds. `j` `k` walk whatever the view lists, `Enter` opens, `Esc` closes
-the innermost. `[` toggles the outline. `?` lists the rest. Every key is a
+the innermost. `[` toggles the outline. `J` `K` go ask to ask, `a` to the
+final answer, `e` to the next error. `?` lists the rest. Every key is a
 faster way to something the pointer can also reach.
+
+## Filters
+
+`filtering.md`: time order first, the values on the surface, one press is only
+this, a count is a promise, the state is the URL.
 
 ## When adding UI
 

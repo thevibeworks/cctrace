@@ -309,7 +309,7 @@ function tapeHtml(t) {
   const html = a.loops.map((L) => {
     const mine = L.members.filter(v => a.vis[v] && a.vis[v].role === 'assistant' && a.vis[v].pairId && pairOf(a.vis[v].pairId));
     const start = (v) => pairStartMs(pairOf(a.vis[v].pairId));
-    let cells = L.head != null && !L.injected ? '<i class="u" data-vi="' + L.head + '" data-tip="' + escapeHtml(addrStr(L.ord) + '\n' + clip(L.text, 200)) + '"></i>' : '';
+    let cells = L.head != null && !L.injected ? '<i class="u" data-vi="' + L.head + '" data-tip="' + escapeHtml('Ask ' + addrStr(L.ord) + '\n' + clip(oneLine(L.text), 200)) + '"></i>' : '';
     let total = 0;
     mine.forEach((v, i) => {
       const turn = a.vis[v], p = pairOf(turn.pairId), g = acts[turn.pairId];
@@ -324,13 +324,13 @@ function tapeHtml(t) {
       const at = a.at[v] || {};
       const words = stepLabel(turn).replace(/<[^>]*>/g, '');
       cells += '<i class="' + cls + (failed ? ' x' : '') + (a.saidBy[turn.pairId] ? ' s' : '') + '" style="flex-grow:' + Math.round(took) + ';height:' + (cls === 'agents' ? 48 : tapeHeight(w, g ? g.changed : 0)) + '%" data-vi="' + v + '"' +
-        ' data-tip="' + escapeHtml(addrStr(at.ord, at.step)) + '\n' + words.slice(0, 200) + '\n' + escapeHtml(fmtSpan(end - start(v)) + (failed ? ', ' + plural(failed, 'failed call') : '')) + '"></i>';
+        ' data-tip="' + escapeHtml(addrStr(at.ord, at.step) + '\t' + fmtSpan(end - start(v)) + '\n') + words.slice(0, 200) + (failed ? '\nfailed: ' + plural(failed, 'call') : '') + '"></i>';
     });
     if (!cells) return '';
     const n = addrStr(L.ord);
     return '<div class="tape-turn" style="flex-grow:' + Math.max(2, Math.round(total)) + '" data-vi="' + L.first + '"><span class="tape-n d' + Math.min(n.length, 4) + '">' + n + '</span><span class="tape-cells">' + cells + '</span></div>';
   }).join('');
-  return steps < 3 ? '' : '<div class="tape-track">' + html + '</div><div class="tape-now" id="tape-now"></div><button class="tape-more" title="Open the clock&#10;Every request, tool and agent against the time of day.">clock</button>';
+  return steps < 3 ? '' : '<div class="tape-track">' + html + '</div><div class="tape-now" id="tape-now"></div><button class="tape-more" title="Lanes by time of day">clock</button>';
 }
 function renderTape() {
   if (!rpTape || replay.active) return;
@@ -410,7 +410,7 @@ function renderReplayStrip(force) {
     for (const s of sc.segs) if (s.kind === 'break' && a >= s.t0 && b <= s.t1) return true;
     return false;
   };
-  const clock = (t) => fmtTime(new Date(t)) + ' \u00b7 +' + fmtClock(t - span.t0);
+  const clock = (t) => fmtTime(new Date(t)) + '\t+' + fmtClock(t - span.t0);
   const seekOf = (pairId, fallback) => {
     const p = pairOf(pairId);
     return p ? pairEndMs(p) : fallback;
@@ -462,8 +462,7 @@ function renderReplayStrip(force) {
     if (room) skipBoxes.push([lo, lo + lw]);
     breaks += '<i class="rp-break" style="left:' + l.toFixed(3) + '%;width:' + w.toFixed(3) + '%"></i>';
     if (room) axis += '<span class="rp-bk' + cls + '" style="left:' + (at / sc.px * 100).toFixed(3) + '%"' +
-      ' data-tip="' + escapeHtml('idle \u00b7 ' + skipped + '\n' + clock(s.t0) + ' \u2013 ' + fmtTime(new Date(s.t1)) +
-        '\n---\n> nothing on this thread\u2019s wire; the axis skips it') + '">' +
+      ' data-tip="' + escapeHtml(tipOf('Idle', skipped, [['from', fmtTime(new Date(s.t0))], ['to', fmtTime(new Date(s.t1))]])) + '">' +
       escapeHtml(skipped) + '</span>';
   }
   // The ruler is stepped PER BUSY SEGMENT, over that segment's own time
@@ -502,20 +501,10 @@ function renderReplayStrip(force) {
   for (const x of L.turns) {
     if (hidden(x.t0, x.t1)) continue;
     const n = addrStr(x.ord);
-    const tally = [
-      x.steps + ' step' + (x.steps === 1 ? '' : 's'),
-      x.calls ? x.calls + ' call' + (x.calls === 1 ? '' : 's') : '',
-      x.agents ? x.agents + ' agent' + (x.agents === 1 ? '' : 's') : '',
-    ].filter(Boolean).join(' \u00b7 ');
-    const marks = [
-      x.cuts ? '\u2702 ' + x.cuts + ' compaction' + (x.cuts === 1 ? '' : 's') : '',
-      x.failed ? '\u2717 ' + x.failed + ' failed request' + (x.failed === 1 ? '' : 's') : '',
-    ].filter(Boolean).join(' \u00b7 ');
-    const tip = n + ' \u00b7 ' + tally +
-      (x.label ? '\n' + x.label : '') +
-      (x.injected ? '\nstarted by the harness: ' + x.injected : '') +
-      '\n' + clock(x.t0) + ' \u00b7 ' + fmtSpan(x.t1 - x.t0) + (marks ? '\n' + marks : '') +
-      '\n---\n> click goes there';
+    const tip = tipOf('Ask ' + n, fmtSpan(x.t1 - x.t0), [
+      ['steps', String(x.steps)], ['tool calls', x.calls ? String(x.calls) : ''], ['agents', x.agents ? String(x.agents) : ''],
+      ['compactions', x.cuts ? String(x.cuts) : ''], ['failed', x.failed ? String(x.failed) : ''], ['at', clock(x.t0)]]) +
+      (x.label ? '\n---\n' + clip(oneLine(x.label), 200) : '');
     const x0 = px(x.t0), x1 = px(x.t1);
     const wide = frameW > 0 && (x1 - x0) / 100 * sc.px >= 24;
     turns += '<span class="rp-span rp-turn' + (x.injected ? ' inj' : '') + oth(x.threadKey) + (wide ? ' w24' : '') +
@@ -530,8 +519,7 @@ function renderReplayStrip(force) {
   let model = '';
   for (const x of L.model) {
     if (hidden(x.t0, x.t1)) continue;
-    const tip = 'model \u00b7 ' + addrStr(x.ord, x.step) + '\n' + clock(x.t0) +
-      '\n' + fmtSpan(x.t1 - x.t0) + (x.stop ? ' \u00b7 stop ' + x.stop : '') + '\n---\n> click goes there';
+    const tip = tipOf('Model ' + addrStr(x.ord, x.step), fmtSpan(x.t1 - x.t0), [['at', clock(x.t0)], ['stopped', x.stop && x.stop !== 'tool_use' && x.stop !== 'end_turn' ? x.stop : '']]);
     model += bar('model' + (x.err ? ' err' : '') + oth(x.threadKey), x.t0, x.t1, x.t1, tip, '', '');
   }
   // a request still in flight: a dashed stub hugging the live edge.
@@ -541,8 +529,7 @@ function renderReplayStrip(force) {
   openStarts.forEach((st) => {
     const t = (st && st.ts ? st.ts : 0) * 1000;
     if (!t || t > span.t1) return;
-    const tip = 'model \u00b7 in flight\nstarted ' + clock(t) +
-      '\n---\n> no response yet; the tape ends at the newest known time';
+    const tip = tipOf('Model', 'in flight', [['since', clock(t)]]);
     const w = Math.max(0, 100 - px(t));
     model += '<span class="rp-span model open" data-rpt="' + t + '" style="right:0;width:max(' + w.toFixed(3) + '%,12px)"' +
       ' data-tip="' + escapeHtml(tip) + '"></span>';
@@ -555,17 +542,14 @@ function renderReplayStrip(force) {
     if (hidden(g.t0, g.t1)) continue;
     const uniq = [];
     for (const n of g.names || []) if (n && uniq.indexOf(n) === -1) uniq.push(n);
-    const tip = 'tools \u00b7 ' + g.count + ' call' + (g.count === 1 ? '' : 's') + '\n' + clock(g.t0) +
-      '\n' + fmtSpan(g.t1 - g.t0) + (uniq.length ? '\n' + uniq.join(', ') : '') +
-      '\n---\n> one gap covers parallel calls: the wire has no per-call time';
+    const tip = tipOf(plural(g.count, 'tool call'), fmtSpan(g.t1 - g.t0), [['at', clock(g.t0)], ['called', uniq.slice(0, 4).join(', ') + (uniq.length > 4 ? ' +' + (uniq.length - 4) : '')]]);
     const kind = g.weight === 4 ? ' edit' : g.weight === 2 ? ' look' : '';
     tools += bar('tools' + kind + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip,
       uniq.map(n => n.slice(0, 1)).join(''), uniq.join(' '));
   }
   for (const g of L.waiting) {
     if (hidden(g.t0, g.t1)) continue;
-    const tip = 'waiting\n' + clock(g.t0) + '\n' + fmtSpan(g.t1 - g.t0) +
-      '\n---\n> no tool call: the harness came back on its own';
+    const tip = tipOf('Waiting', fmtSpan(g.t1 - g.t0), [['at', clock(g.t0)]]);
     tools += bar('waiting' + oth(g.threadKey), g.t0, g.t1, seekOf(g.pairId, g.t0), tip, '', 'waiting');
   }
 
@@ -580,8 +564,7 @@ function renderReplayStrip(force) {
     const r = a.row < RP_AGENT_ROWS ? a.row : RP_AGENT_ROWS;
     if (r === RP_AGENT_ROWS) folded++;
     const label = a.label || a.agentType || 'subagent';
-    const tip = 'agent \u00b7 ' + label + '\n' + clock(a.t0) + '\n' + fmtSpan(a.t1 - a.t0) +
-      '\n---\n> click jumps to where its work landed';
+    const tip = tipOf(label, fmtSpan(a.t1 - a.t0), [['at', clock(a.t0)]]);
     arows[r] = (arows[r] || '') + bar('agent' + (r === RP_AGENT_ROWS ? ' more' : '') +
       oth(a.parentKey, a.threadKey), a.t0, a.t1, a.t1, tip, '', label);
   }
@@ -590,15 +573,13 @@ function renderReplayStrip(force) {
   let harness = '';
   for (const c of L.cuts) {
     if (hidden(c.t, c.t)) continue;
-    const tip = 'compaction' + (c.mode ? ' \u00b7 ' + c.mode : '') + '\n' + clock(c.t) +
-      '\n---\n> the context window collapsed here';
+    const tip = tipOf('Compaction', c.mode || '', [['at', clock(c.t)]]);
     harness += '<span class="rp-mark cut' + oth(c.threadKey) + '" data-rpt="' + c.t + '" style="left:' + pct(c.t) + '%"' +
       ' data-tip="' + escapeHtml(tip) + '"><span class="rp-mk">\u2702</span></span>';
   }
   for (const f of L.failed) {
     if (hidden(f.t, f.t)) continue;
-    const tip = 'failed request' + (f.status ? ' \u00b7 ' + f.status : '') + '\n' + clock(f.t) +
-      '\n---\n> it produced no turn; the retry is the next request';
+    const tip = tipOf('Failed request', f.status ? String(f.status) : '', [['at', clock(f.t)]]);
     harness += '<span class="rp-mark err' + oth(f.threadKey) + '" data-rpt="' + f.t + '" style="left:' + pct(f.t) + '%"' +
       ' data-tip="' + escapeHtml(tip) + '"><span class="rp-mk">\u2717</span></span>';
   }
@@ -705,8 +686,8 @@ function renderReplayBar() {
     rpSliceChip.style.display = 'inline-flex';
     rpSliceChip.innerHTML = 'slice ' + fmtClock(lo - span.t0) + '\u2013' + fmtClock(hi - span.t0) +
       ' \u00b7 ' + w.length + ' request' + (w.length === 1 ? '' : 's') +
-      (IS_SNAPSHOT || !w.length ? '' : ' <button class="btn" id="rp-slice-export" title="Download a page holding exactly these requests">export</button>') +
-      ' <button class="icon-btn" id="rp-slice-clear" aria-label="Clear the slice" title="Clear the slice, keep replaying">' + UI_ICONS.x + '</button>';
+      (IS_SNAPSHOT || !w.length ? '' : ' <button class="btn" id="rp-slice-export" title="Save as a page">export</button>') +
+      ' <button class="icon-btn" id="rp-slice-clear" aria-label="Clear the slice" title="Clear the slice">' + UI_ICONS.x + '</button>';
     const ex = document.getElementById('rp-slice-export');
     if (ex) ex.onclick = () => {
       const b = sliceBoundPairs(w);
@@ -740,8 +721,8 @@ function renderLiveChip() {
   rpLiveState = state;
   rpLive.innerHTML = state === 'reading' ? ''
     : state === 'edge'
-    ? '<span class="at-edge status connected" title="At the newest request; the next one moves the playhead and the conversation follows">live</span>'
-    : '<button class="btn" id="rp-live-btn" title="The run has moved on. Back to the newest request (End)">back to live</button>';
+    ? '<span class="at-edge status connected" title="Following the newest request">live</span>'
+    : '<button class="btn" id="rp-live-btn" title="Newest request (End)">back to live</button>';
   const b = document.getElementById('rp-live-btn');
   if (b) b.onclick = seekEnd;
 }
@@ -799,7 +780,7 @@ function stageBeat(t) {
   // are not tasks, so beatAt hands back '' for them and no line renders.
   const head = b.head
     ? '<div class="sb-head" data-rpchap="' + b.ord + '" data-tip="' +
-      escapeHtml('the ask this step serves\n' + b.head + '\n---\n> click goes to it') +
+      escapeHtml(clip(oneLine(b.head), 320)) +
       '">' + escapeHtml(b.head) + '</div>'
     : '';
   let rows = '';

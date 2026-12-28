@@ -3,6 +3,7 @@
 // those are the viewer's business). Pure presentation: no file or network
 // access; the CLI hands in the on-disk size and wall-clock it already knows.
 
+import { accountOf } from "./account";
 import { createShapeAcc } from "./run-shape";
 import { foldShape } from "./shape";
 import { categorizeUrl, CATEGORIES } from "./categorize";
@@ -51,6 +52,8 @@ export interface TraceStats {
   tokensIn: number;
   tokensOut: number;
   costUsd: number;
+  /** What each account paid, only when the run changed accounts. */
+  spend?: Record<string, { tokens: number; costUsd: number }>;
   /** The run at a glance (src/shape.ts); "" when no model call was made. */
   shape: string;
 }
@@ -74,6 +77,7 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
   let failed = 0;
   let count = 0;
   const failWhy = new Set<string>();
+  const paid = new Map<string, { tokens: number; costUsd: number }>();
   let missed = 0;
   let missedWhy = "";
 
@@ -104,7 +108,16 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
     if (m.model) modelOut.set(m.model, (modelOut.get(m.model) || 0) + (m.output || 0));
     const c = pairCost(m);
     if (c) cost += c.total;
+    const account = accountOf(p, opts.wire);
+    if (!account) return;
+    const s = paid.get(account) ?? { tokens: 0, costUsd: 0 };
+    s.tokens += (m.input || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0) + (m.output || 0);
+    s.costUsd += c ? c.total : 0;
+    paid.set(account, s);
   };
+  // The same organization under two user ids is one account: Claude Code goes
+  // on naming the old user for a while after its credentials changed.
+  const spend = () => (new Set([...paid.keys()].map((k) => k.split("/")[0])).size > 1 ? { spend: Object.fromEntries(paid) } : {});
 
   const summary = (measurements: Pick<TraceSummaryOpts, "sizeBytes" | "durationMs"> = {}): TraceSummary => {
     const final = { ...opts, ...measurements };
@@ -143,6 +156,7 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
         tokensIn: totalIn,
         tokensOut: out,
         costUsd: cost,
+        ...spend(),
         shape: shape(),
       },
     };
@@ -156,5 +170,7 @@ export function createTraceSummary(opts: TraceSummaryOpts = {}) {
     missed++;
     missedWhy = String((err as NodeJS.ErrnoException)?.code || (err instanceof Error ? err.message : err));
   };
-  return { add, miss, summary, shape, sessionIds: () => new Set(sids) };
+  /** The running totals, for the run's registry entry while it lives. */
+  const stats = () => ({ pairs: count, messages: catCounts.get("messages") || 0, tokensIn: totalIn, tokensOut: out, costUsd: cost, ...spend() });
+  return { add, miss, summary, shape, stats, sessionIds: () => new Set(sids) };
 }

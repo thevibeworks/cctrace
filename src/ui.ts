@@ -72,6 +72,8 @@ import {
   diffHunk,
   richToolBody,
 } from "./session";
+import type { CatalogEntry } from "./pricing-catalog";
+import { accountCard, accountOf, quotaOf, type Accounts } from "./account";
 import { modelPricing, modelWindow, pairRates, pairCost, fmtCost, costTitle } from "./pricing";
 import { stepCost, threadCostSplit, costEvents, usagePolls } from "./cost";
 import {
@@ -118,12 +120,15 @@ import requestsJs from "./web/page/requests.js" with { type: "text" };
 import routeJs from "./web/page/route.js" with { type: "text" };
 import detailJs from "./web/page/detail.js" with { type: "text" };
 import sessionJs from "./web/page/session.js" with { type: "text" };
+import tipJs from "./web/tip.js" with { type: "text" };
+import stripJs from "./web/strip.js" with { type: "text" };
 import hoverJs from "./web/page/hover.js" with { type: "text" };
 import outlineJs from "./web/page/outline.js" with { type: "text" };
 import findJs from "./web/page/find.js" with { type: "text" };
 import convoJs from "./web/page/convo.js" with { type: "text" };
 import contextJs from "./web/page/context.js" with { type: "text" };
 import replayJs from "./web/page/replay.js" with { type: "text" };
+import panesJs from "./web/page/panes.js" with { type: "text" };
 import controlsJs from "./web/page/controls.js" with { type: "text" };
 import pulseJs from "./web/page/pulse.js" with { type: "text" };
 import pageCss from "./web/page.css" with { type: "text" };
@@ -200,8 +205,12 @@ export interface PageMeta {
   version?: string;
   /** Newer version known from the update check, if any. */
   latestVersion?: string;
-  /** models.dev pricing catalog (src/pricing-catalog.ts) for cost chips. */
-  pricing?: Record<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number }>;
+  /** The live price lists (src/pricing-catalog.ts), and when each was read. */
+  pricing?: Record<string, CatalogEntry>;
+  pricingAges?: { official?: string; catalog?: string };
+  /** Who the accounts of this machine are (src/account.ts). Served pages only:
+   * an exported one goes to other people and names nobody. */
+  accounts?: Accounts;
 }
 
 // ---- What the page script is given ----
@@ -214,7 +223,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
   shortModel, extractMessageInfo, extractCallInfo, extractSessionId, wireDialect, openaiInput,
   openaiCompleted, openaiBlocks, normalizeOpenaiTurns, openaiSystemText, openaiTools, openaiFirstUserText,
   extractOpenaiInfo, extractTokenCount, extractUsageInfo, assembleAssistant, hasCacheControl, summarizeCache,
-  extractEffort, summarizePair, modelPricing, pairRates, modelWindow, pairCost,
+  accountOf, accountCard, quotaOf, extractEffort, summarizePair, modelPricing, pairRates, modelWindow, pairCost,
   fmtCost, costTitle, stepCost, threadCostSplit, costEvents, usagePolls,
   estTokens, ctxTextCat, ctxParts, toolIsDeferred, ctxBlockTokens, ctxEnvelope, ctxNormalizeTurns, ctxSnippet,
   ctxKeeperPair, ctxOpenaiCut, ctxEffectiveBody, ctxThreadBody, ctxSumTurns, ctxThreadDelta,
@@ -237,7 +246,7 @@ const PAGE_FUNCTIONS: Array<(...args: never[]) => unknown> = [
 // Order matters: these share ONE script scope, and top-level statements run
 // as the page loads (state first, boot last).
 const PAGE_SCRIPT = [
-  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, hoverJs, outlineJs, findJs, convoJs, contextJs, replayJs, controlsJs, pulseJs,
+  stateJs, frameJs, liveJs, formatJs, requestsJs, routeJs, detailJs, sessionJs, tipJs, stripJs, hoverJs, outlineJs, findJs, convoJs, contextJs, replayJs, controlsJs, panesJs, pulseJs,
 ].join("\n");
 
 function pageData(meta: PageMeta): string {
@@ -258,7 +267,7 @@ function pageData(meta: PageMeta): string {
  * the scripts in src/web/page/. */
 function shellHtml(): string {
   const bar = barHtml({
-    who: `<span class="runid" id="ctx"></span><span class="status disconnected" id="status">offline</span>`,
+    who: `<span class="runid" id="ctx"></span><span class="acct" id="acct" data-mask="usage" hidden></span><span class="status disconnected" id="status">offline</span>`,
     menu: `<div id="who-facts"></div><div id="inst"></div><hr><a class="mi" id="dash-link" href="/dashboard" hidden><span class="mi-l">All runs</span><span class="mi-r">every live and recorded run</span></a>`,
     tabs: `<button class="tab" id="tab-session">Session</button>
       <button class="tab" id="tab-context">Context</button>
@@ -267,10 +276,10 @@ function shellHtml(): string {
     tools: `<span id="trunc"></span>
     <span class="totals" id="stats"></span>
     <span id="tb-find">
-      <input type="text" class="field" id="sfind" aria-label="Find in session" placeholder="Find" title="Find in this session (/)&#10;Opens the folds that hold the text.&#10;---&#10;&gt; Enter next, Shift+Enter previous, Esc clears">
+      <input type="text" class="field" id="sfind" aria-label="Find in session" placeholder="Find" title="Find  /">
       <span id="sfind-count"></span>
     </span>
-    <button class="btn" id="replay-toggle" aria-pressed="false" title="Replay&#10;Step through the run as it happened. The tape opens to its full lanes and the page shows only what had landed by the playhead.&#10;---&#10;&gt; arrows step, Space plays, drag scrubs, shift+drag selects a slice">${UI_ICONS.play}<span>Replay</span></button>
+    <button class="btn" id="replay-toggle" aria-pressed="false" title="Step through the run">${UI_ICONS.play}<span>Replay</span></button>
     <div class="menu-right" id="act-wrap">
       <button class="icon-btn" id="actions-toggle" aria-label="More" aria-haspopup="true" aria-expanded="false" aria-controls="act-menu">${UI_ICONS.ellipsis}</button>
       <div class="menu" id="act-menu">
@@ -315,9 +324,9 @@ function shellHtml(): string {
           </div>
         </div>
         <div class="rp-transport">
-          <button class="icon-btn" id="rp-restart" title="Start of this session (Home)" aria-label="Jump to start">${UI_ICONS.skipBack}</button>
-          <button class="icon-btn" id="rp-play" title="Play or pause (Space)&#10;Waits longer than 2s are cut to 2s." aria-label="Play or pause">${UI_ICONS.play}</button>
-          <button class="icon-btn" id="rp-end" title="End of the tape (End)&#10;On a live run that is the live edge; replay follows it from there." aria-label="Jump to end">${UI_ICONS.skipForward}</button>
+          <button class="icon-btn" id="rp-restart" title="Start (Home)" aria-label="Jump to start">${UI_ICONS.skipBack}</button>
+          <button class="icon-btn" id="rp-play" title="Play or pause (Space)" aria-label="Play or pause">${UI_ICONS.play}</button>
+          <button class="icon-btn" id="rp-end" title="End of the tape (End)" aria-label="Jump to end">${UI_ICONS.skipForward}</button>
           <span class="rp-speeds">
             <button class="btn rp-speed active" data-speed="1">1x</button>
             <button class="btn rp-speed" data-speed="2">2x</button>
@@ -334,6 +343,7 @@ function shellHtml(): string {
         <button id="threads-dismiss" aria-label="Close outline" tabindex="-1"></button>
         <aside id="threads" aria-label="Outline"></aside>
         <aside id="finds" aria-label="Matches"></aside>
+        <div id="grip-outline"></div>
         <div id="reading">
           <div id="session-heading">
             <button class="icon-btn" id="threads-toggle" aria-label="Hide outline" aria-controls="threads" aria-expanded="true">${UI_ICONS.listTree}</button>
@@ -342,6 +352,7 @@ function shellHtml(): string {
             <div class="facts" id="session-chips" role="group" aria-label="Session totals" tabindex="0"></div>
           </div>
           <main id="convo"></main>
+          <nav id="jumps" aria-label="Jump to"></nav>
           <button id="tail-pill">New activity</button>
         </div>
       </div>
@@ -349,23 +360,24 @@ function shellHtml(): string {
     <section id="context-view" aria-label="Context"></section>
     <section id="requests-view" aria-label="Requests">
       <div class="band" id="toolbar">
-        <input type="text" class="field" id="filter" aria-label="Filter requests" placeholder="Filter requests" title="Filter requests (/)&#10;Matches the url, status, headers and bodies.">
-        <div id="cats" role="group" aria-label="Category"></div>
+        <input type="text" class="field" id="filter" aria-label="Filter requests" placeholder="Filter requests" title="URL, status, headers, bodies  /">
+        <div id="cats" class="strip" role="group" aria-label="Category"></div>
         <span class="band-gap"></span>
         <button class="btn" id="bg-toggle" aria-pressed="false"></button>
-        <button class="btn active" id="prior-toggle" title="Earlier runs&#10;Requests merged from earlier runs of this same session.">earlier runs</button>
-        <button class="btn" id="select-toggle" title="Select to purge&#10;Pick requests to delete from the trace file. Removal is permanent.&#10;---&#10;&gt; Esc leaves selection">select</button>
+        <button class="btn active" id="prior-toggle" title="From earlier runs of this session">earlier runs</button>
+        <button class="btn" id="select-toggle" title="Pick requests to delete">select</button>
         <span id="sel-actions">
           <span id="sel-count"></span>
-          <button class="btn" id="sel-shown" title="Selects every request currently listed. Filter first.">all shown</button>
+          <button class="btn" id="sel-shown" title="Every request listed">all shown</button>
           <button class="btn" id="sel-none">none</button>
-          <button class="btn" id="sel-purge" title="Purge selected&#10;Removes the requests from the page AND rewrites the trace file. There is no undo.">purge</button>
+          <button class="btn" id="sel-purge" title="Deletes from the trace file. No undo.">purge</button>
         </span>
-        <button class="btn active" id="autoscroll" title="Stay at the newest request as it arrives">tail</button>
-        <button class="btn" id="clear" title="Empties this page only. The trace file is untouched.">clear</button>
+        <button class="btn active" id="autoscroll" title="Follow the newest">tail</button>
+        <button class="btn" id="clear" title="Clear this page, not the trace">clear</button>
       </div>
       <main id="pairs"><div class="empty" role="status">Loading trace</div></main>
     </section>
+    <div id="grip-detail"></div>
     <aside id="detail" aria-label="Request"></aside>
   </div>
   <div id="pulse"></div>

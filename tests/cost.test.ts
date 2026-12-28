@@ -23,6 +23,7 @@ function msgPair(u: Usage = {}, opts: any = {}): any {
     `"cache_read_input_tokens":${u.cacheRead ?? 0},` +
     `"cache_creation_input_tokens":${(u.cacheWrite5m ?? 0) + (u.cacheWrite1h ?? 0)},` +
     `"cache_creation":{"ephemeral_5m_input_tokens":${u.cacheWrite5m ?? 0},"ephemeral_1h_input_tokens":${u.cacheWrite1h ?? 0}}` +
+    (opts.webSearches ? `,"server_tool_use":{"web_search_requests":${opts.webSearches}}` : "") +
     (opts.speed ? `,"speed":"${opts.speed}"` : "") + `}`;
   const model = opts.model || "claude-sonnet-4-6";
   const sse = [
@@ -137,6 +138,13 @@ describe("threadCostSplit", () => {
     expect(s.byModel["claude-opus-4-8"].requests).toBe(1);
     expect(s.byModel["claude-sonnet-4-6"].total).toBeCloseTo(4.65);
     expect(s.total).toBeCloseTo(s.input + s.output + s.cacheRead + s.cacheWrite);
+  });
+
+  test("web searches are a part of the bill, so the parts still add up", () => {
+    const p = msgPair({ input: 1_000_000 }, { id: "w", webSearches: 5 });
+    const s = threadCostSplit([p]);
+    expect(s.web).toBeCloseTo(0.05);
+    expect(s.total).toBeCloseTo(s.input + s.output + s.cacheRead + s.cacheWrite + s.web);
   });
 
   test("unpriced models are counted, never folded into the total", () => {

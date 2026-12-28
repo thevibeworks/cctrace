@@ -1,13 +1,16 @@
+// Counted under the other filters: a chip's number is the number of rows a
+// press on it shows (docs/design/filtering.md).
 function catCounts() {
   const counts = { all: 0, background: 0, backgroundFailed: 0 };
   for (const c of CATS) counts[c.id] = 0;
   for (const p of pairs) {
+    if ((p.prior && !showPrior) || !matchesText(p)) continue;
     counts[p._cat] = (counts[p._cat] || 0) + 1;
     if (!BACKGROUND[p._cat]) { counts.all++; continue; }
     counts.background++;
     if (!p.response || p.response.status >= 400) counts.backgroundFailed++;
   }
-  if (showBackground) counts.all += counts.background;
+  if (showBackground || filter) counts.all += counts.background;
   return counts;
 }
 
@@ -17,17 +20,20 @@ function catCounts() {
 function renderCats() {
   const counts = catCounts();
   const chip = (id, label, color, n) =>
-    '<button class="btn cat' + (activeCat === id ? ' active' : '') + '" data-cat="' + id + '">' +
+    '<button class="chip cat' + (activeCat === id ? ' active' : '') + (n ? '' : ' none') + (id === 'all' ? ' strip-all' : '') + '" aria-pressed="' + (activeCat === id) + '" data-cat="' + id + '">' +
     (color ? '<i class="cat-dot" style="--cat:' + color + '"></i>' : '') + label + ' <span class="n">' + n + '</span></button>';
   let html = chip('all', 'All', '', counts.all);
   for (const c of CATS) {
-    if (BACKGROUND[c.id] && !showBackground && activeCat !== c.id) continue;
+    if (BACKGROUND[c.id] && !showBackground && !filter && activeCat !== c.id) continue;
     const n = counts[c.id] || 0;
-    if (n > 0 || activeCat === c.id) html += chip(c.id, catName(c), c.color, n);
+    if (pairs.some(p => p._cat === c.id) || activeCat === c.id) html += chip(c.id, catName(c), c.color, n);
   }
+  const left = catsEl.scrollLeft;
   catsEl.innerHTML = html;
+  settleStrip(catsEl, left);
   catsEl.querySelectorAll('.cat').forEach(el => {
-    el.onclick = () => { activeCat = el.dataset.cat; render(); refreshDetailNav(); };
+    // Pressed again it lets go, like every chip.
+    el.onclick = () => { activeCat = activeCat === el.dataset.cat ? 'all' : el.dataset.cat; filtersChanged(); };
   });
   // What is hidden is counted, where it would have been, with the control
   // that shows it. A failure in there is said out loud.
@@ -36,8 +42,7 @@ function renderCats() {
   bgToggle.innerHTML = counts.background + '<span class="bg-word"> background</span> ' + (showBackground ? 'shown' : 'hidden') +
     (counts.backgroundFailed ? ' <span class="err">(' + counts.backgroundFailed + ' failed)</span>' : '') +
     ' <span class="bg-act">' + (showBackground ? 'hide' : 'show') + '</span>';
-  bgToggle.title = 'Background requests\nTelemetry, bootstrap, account and quota checks, MCP registry, token counts and opaque tunnels: ' +
-    'traffic the client makes on its own, not the conversation.';
+  bgToggle.title = tipOf('Background', String(counts.background), CATS.filter(c => BACKGROUND[c.id] && counts[c.id]).sort((a, b) => counts[b.id] - counts[a.id]).slice(0, 6).map(c => [catName(c).toLowerCase(), String(counts[c.id])]));
 }
 
 // ---- Boot + notice (item 5) ----
@@ -104,7 +109,9 @@ function connect() {
       // Requests in flight when this page connected: the server hands
       // them over so a page that arrives MID-request knows the model is
       // working, instead of waiting for a start event it already missed.
+      dataIn = true;
       openStarts.clear();
+      liveCalls = msg.progress || {};
       for (const s of msg.starts || []) if (s && s.id) openStarts.set(s.id, s);
       for (const p of pairs) {
         openStarts.delete(p.id);
@@ -152,6 +159,22 @@ function connect() {
         rpLiveRefresh();
         renderPulse(); // the status bar's "in flight" is exactly this
       }
+    } else if (msg.type === 'progress') {
+      liveCalls = msg.calls || {};
+      renderPulse();
+    } else if (msg.type === 'accounts') {
+      META.accounts = msg.accounts;
+      renderCtx();
+      renderPulse();
+    } else if (msg.type === 'pricing') {
+      // Newer prices: every figure on the page is worked out again.
+      window.__PRICING__ = META.pricing = msg.pricing;
+      META.pricingAges = msg.pricingAges;
+      for (const p of pairs) delete p._sc;
+      sessionRevision++;
+      render();
+      if (view === 'session') showSession(sessionSelKey);
+      if (view === 'context') showContext(sessionSelKey);
     } else if (msg.type === 'start-end') {
       // The server gave up on an in-flight request (no pair after its
       // TTL) — the one retirement a page cannot see for itself.
@@ -167,7 +190,7 @@ function connect() {
       const wasAtBottom = wasAtEdge && convoAtBottom();
       // The response retires its start even when the page rejects the
       // pair — the server retires silently on land, nothing else would.
-      if (msg.pair && msg.pair.id) openStarts.delete(msg.pair.id);
+      if (msg.pair && msg.pair.id) { openStarts.delete(msg.pair.id); delete liveCalls[msg.pair.id]; }
       if (!ingestPair(msg.pair)) return;
       renderStats();
       renderCats();

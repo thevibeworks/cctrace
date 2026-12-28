@@ -5,10 +5,9 @@
 // module state; cross-calls only to other inlined functions by name).
 //
 // Prices are USD per million tokens, embedded so snapshots work offline.
-// Sources: platform.claude.com/docs/en/about-claude/pricing (2026-09-28),
-// cross-checked against models.dev (the live catalog, src/pricing-catalog.ts);
-// Fable 5.2, Sonnet 5.5 cache reads and Haiku 5.5 from the Claude Code
-// changelog (2.1.321, 2.1.296, 2.1.293).
+// Source: platform.claude.com/docs/en/about-claude/pricing, read 2026-12-28;
+// every row of it is pinned in tests/pricing.test.ts. At run time the live
+// lists win (src/pricing-catalog.ts): Anthropic's own, then models.dev.
 // Cache rates follow Anthropic's multipliers: read = 0.1x input — 0.025x on
 // Claude Fable 5.1 / Mythos 5.1 / Fable 5.2 / Mythos 5.2, 0.05x on Opus 5.5
 // and Sonnet 5.5 — write = 1.25x (5m TTL) or 2x (1h TTL).
@@ -53,13 +52,19 @@ export function modelPricing(model: unknown, catalog?: any): any {
       const e = cat[t];
       if (e && typeof e.input === "number" && typeof e.output === "number") {
         const w = typeof e.cacheWrite === "number" ? e.cacheWrite : 0;
-        return {
+        const rates: any = {
           input: e.input,
           output: e.output,
           cacheRead: typeof e.cacheRead === "number" ? e.cacheRead : 0,
           cacheWrite5m: w,
-          cacheWrite1h: w > 0 ? e.input * 2 : 0,
+          cacheWrite1h: typeof e.cacheWrite1h === "number" ? e.cacheWrite1h : w > 0 ? e.input * 2 : 0,
+          source: e.official ? "Anthropic" : "models.dev",
         };
+        // What only the provider's own list states (pricing-catalog.ts).
+        if (typeof e.webSearch === "number") rates.webSearch = e.webSearch;
+        if (e.fast) rates.fast = e.fast;
+        if (e.long) rates.long = e.long;
+        return rates;
       }
     }
   }
@@ -98,6 +103,7 @@ export function modelPricing(model: unknown, catalog?: any): any {
     cacheRead: io[0] * readX,
     cacheWrite5m: io[0] * 1.25,
     cacheWrite1h: io[0] * 2,
+    source: "built in",
   };
 }
 
@@ -126,30 +132,39 @@ export function modelPricing(model: unknown, catalog?: any): any {
  * model has no price.
  */
 export function pairRates(m: any): any {
-  let p = modelPricing(m && m.model);
-  if (!p) return null;
+  const list = modelPricing(m && m.model);
+  if (!list) return null;
+  let p = list;
   let f = 1;
   const mods: string[] = [];
   const prompt = (m.input || 0) + (m.cacheRead || 0) + (m.cacheWrite || 0);
-  if (/haiku-5-5(?!\d)/.test(String(m.model).toLowerCase()) && prompt > 100000) {
-    p = { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.625, cacheWrite1h: 1 };
-    mods.push("prompt over 100K");
+  const name = String(m.model).toLowerCase();
+  const long = list.long || (/haiku-5-5(?!\d)/.test(name) ? { above: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.625, cacheWrite1h: 1 } : null);
+  if (long && prompt > long.above) {
+    p = long;
+    mods.push("prompt over " + long.above / 1000 + "K");
   }
-  if (/^gpt-(5\.[4-9]|[6-9])(?!.*(mini|nano))/.test(String(m.model).toLowerCase()) && prompt > 272000) {
+  if (/^gpt-(5\.[4-9]|[6-9])(?!.*(mini|nano))/.test(name) && prompt > 272000) {
     p = { input: p.input * 2, output: p.output * 1.5, cacheRead: p.cacheRead * 2, cacheWrite5m: p.cacheWrite5m * 2, cacheWrite1h: p.cacheWrite1h * 2 };
     mods.push("prompt over 272K");
   }
-  if (m && m.fast) { f *= 2; mods.push("fast mode"); }
+  if (m && m.fast) {
+    if (list.fast && p === list) p = list.fast; else f *= 2;
+    mods.push("fast mode");
+  }
   if (m && m.geoUs) { f *= 1.1; mods.push("us inference"); }
-  if (!mods.length) return p;
-  return {
+  const out: any = {
     input: p.input * f,
     output: p.output * f,
     cacheRead: p.cacheRead * f,
     cacheWrite5m: p.cacheWrite5m * f,
     cacheWrite1h: p.cacheWrite1h * f,
-    mods,
+    // Per search, whatever the tokens cost.
+    webSearch: typeof list.webSearch === "number" ? list.webSearch : /claude/.test(name) ? 0.01 : 0,
+    source: list.source,
   };
+  if (mods.length) out.mods = mods;
+  return out;
 }
 
 /**
@@ -201,7 +216,8 @@ export function modelWindow(model: unknown, catalog?: any): number {
 
 /**
  * Estimated USD cost of one /v1/messages pair, from its extractMessageInfo
- * result. Returns {total, input, output, cacheRead, cacheWrite} or null when
+ * result. Returns {total, input, output, cacheRead, cacheWrite, source}, plus
+ * `web` when the reply searched ($10 per 1,000 searches), or null when
  * the model is unknown. Cache writes without a 5m/1h breakdown (older traces)
  * are billed at the 5m rate — the cheaper assumption, same as ccusage.
  */
@@ -217,7 +233,9 @@ export function pairCost(m: any): any {
   const output = ((m.output || 0) * p.output) / M;
   const cacheRead = ((m.cacheRead || 0) * p.cacheRead) / M;
   const cacheWrite = ((w5 + rest) * p.cacheWrite5m + w1 * p.cacheWrite1h) / M;
-  const out: any = { total: input + output + cacheRead + cacheWrite, input, output, cacheRead, cacheWrite };
+  const web = (m.webSearches || 0) * (p.webSearch || 0);
+  const out: any = { total: input + output + cacheRead + cacheWrite + web, input, output, cacheRead, cacheWrite, source: p.source };
+  if (web) out.web = web;
   if (p.mods && p.mods.length) out.mods = p.mods;
   return out;
 }
@@ -233,15 +251,13 @@ export function fmtCost(n: unknown): string {
   return "$" + (s.endsWith("0") ? s.replace(/0+$/, "").padEnd(4, "0") : s);
 }
 
-/** One-line tooltip breaking a pairCost down by component. */
+/** The tip behind a cost: what it is made of, biggest first, and whose
+ * prices it was worked out from. */
 export function costTitle(c: any): string {
   if (!c) return "";
-  const bit = (label: string, v: number) => (v > 0 ? label + " " + fmtCost(v) : "");
-  const mods = c.mods && c.mods.length ? " (" + c.mods.join(", ") + ")" : "";
-  return (
-    "estimated" + mods + ": " +
-    [bit("input", c.input), bit("output", c.output), bit("cache read", c.cacheRead), bit("cache write", c.cacheWrite)]
-      .filter(Boolean)
-      .join(" + ")
-  );
+  const parts: any[] = [["output", c.output], ["cache read", c.cacheRead], ["cache write", c.cacheWrite], ["uncached", c.input], ["web search", c.web]];
+  return "Cost\t\u2248" + fmtCost(c.total) + "\n" +
+    parts.filter((x) => x[1] > 0).sort((a, b) => b[1] - a[1]).map((x) => x[0] + ": " + fmtCost(x[1])).join("\n") +
+    (c.mods && c.mods.length ? "\nrate: " + c.mods.join(", ") : "") +
+    (c.source ? "\nprices: " + c.source : "");
 }

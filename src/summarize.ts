@@ -31,7 +31,7 @@ export function fmtCompact(n: unknown): string {
     const k = n / 1000;
     return (k >= 100 ? String(Math.round(k)) : k.toFixed(1)) + "k";
   }
-  return (n / 1000000).toFixed(2) + "m";
+  return n < 1000000000 ? (n / 1000000).toFixed(2) + "m" : (n / 1000000000).toFixed(2) + "b";
 }
 
 /** 850 -> "850ms", 8412 -> "8.41s" — same wall-clock format as the UI. */
@@ -185,6 +185,7 @@ export function extractMessageInfo(pair: any): any {
     cacheWrite5m: n(cc.ephemeral_5m_input_tokens),
     cacheWrite1h: n(cc.ephemeral_1h_input_tokens),
     thinking: n(u.output_tokens_details && u.output_tokens_details.thinking_tokens),
+    webSearches: n(u.server_tool_use && u.server_tool_use.web_search_requests),
     cachePct: totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : null,
     stopReason: stopReason || null,
     serviceTier: u.service_tier || u0.service_tier || null,
@@ -218,22 +219,22 @@ export function extractEffort(req: any): any {
   if (!req || typeof req !== "object") return null;
   const oc = req.output_config;
   if (oc && typeof oc === "object" && typeof oc.effort === "string")
-    return { v: oc.effort, title: "requested reasoning effort — output_config.effort" };
+    return { v: oc.effort, title: "output_config.effort" };
   const th = req.thinking;
   if (th && typeof th === "object") {
-    if (typeof th.effort === "string") return { v: th.effort, title: "requested reasoning effort — thinking.effort" };
+    if (typeof th.effort === "string") return { v: th.effort, title: "thinking.effort" };
     if (typeof th.budget_tokens === "number")
       return {
         v: fmtCompact(th.budget_tokens) + " budget",
-        title: th.budget_tokens.toLocaleString() + "-token thinking budget — thinking.budget_tokens",
+        title: "thinking.budget_tokens",
       };
-    if (th.type === "adaptive") return { v: "adaptive", title: "model decides how much to reason — thinking.type = adaptive" };
+    if (th.type === "adaptive") return { v: "adaptive", title: "thinking.type" };
   }
   const r = req.reasoning;
   if (r && typeof r === "object" && typeof r.effort === "string")
-    return { v: r.effort, title: "requested reasoning effort — reasoning.effort" };
+    return { v: r.effort, title: "reasoning.effort" };
   if (typeof req.reasoning_effort === "string")
-    return { v: req.reasoning_effort, title: "requested reasoning effort — reasoning_effort" };
+    return { v: req.reasoning_effort, title: "reasoning_effort" };
   return null;
 }
 
@@ -257,13 +258,13 @@ export function hasCacheControl(body: any): boolean {
  *   miss — cache_control was set but nothing read OR written
  *          (cacheable prefix below the ~1k-token minimum)         [amber]
  * Returns {kind, v, c, title, expiresAt} — v is the compact value
- * ("↓116.9k 97% ↑1.2k"), title the spelled-out tooltip — or null when the
- * request doesn't use the cache at all. Takes extractMessageInfo's result +
- * the request body. With endMs (response wall-clock, ms) the tooltip adds
- * the ABSOLUTE hold-until time (5m / 1h TTL from this request; absolute so
- * it can never go stale in a rendered page — every later hit refreshes the
- * clock, so only the newest request's expiry means anything) and expiresAt
- * carries the latest of those deadlines in epoch ms.
+ * ("↓116.9k 97% ↑1.2k"), title the tip in the page's tip grammar (tipHtml in
+ * hover.js) — or null when the request doesn't use the cache at all. Takes
+ * extractMessageInfo's result + the request body. With endMs (response
+ * wall-clock, ms) the tip adds the ABSOLUTE deadline (5m / 1h TTL from this
+ * request; absolute so it can never go stale in a rendered page — every later
+ * hit refreshes the clock, so only the newest request's expiry means
+ * anything) and expiresAt carries it in epoch ms.
  */
 export function summarizeCache(m: any, body: any, endMs?: any): any {
   if (!m || m.error) return null;
@@ -271,68 +272,46 @@ export function summarizeCache(m: any, body: any, endMs?: any): any {
   const write = m.cacheWrite || 0;
   if (!read && !write) {
     if (!hasCacheControl(body)) return null;
-    return {
-      kind: "miss",
-      v: "miss",
-      c: "warn",
-      title:
-        "prompt cache: cache_control is set but nothing was read or written — " +
-        "the cacheable prefix is likely below the ~1k-token minimum",
-    };
+    return { kind: "miss", v: "miss", c: "warn", title: "Cache\tmiss\nread: 0\nwritten: 0\nlikely: prefix under the minimum" };
   }
+  const w5 = m.cacheWrite5m || 0;
+  const w1 = m.cacheWrite1h || 0;
   const bits: string[] = [];
-  const tip: string[] = [];
-  if (read) {
-    bits.push("↓" + fmtCompact(read) + (m.cachePct != null ? " " + m.cachePct + "%" : ""));
-    tip.push(
-      read.toLocaleString() + " tokens read from cache" +
-        (m.cachePct != null ? " (" + m.cachePct + "% of prompt, billed at 0.1x input)" : ""),
-    );
-  }
+  if (read) bits.push("↓" + fmtCompact(read) + (m.cachePct != null ? " " + m.cachePct + "%" : ""));
   if (write) {
-    let w = "↑" + fmtCompact(write);
     const ttl: string[] = [];
-    if (m.cacheWrite5m > 0) ttl.push(fmtCompact(m.cacheWrite5m) + " 5m");
-    if (m.cacheWrite1h > 0) ttl.push(fmtCompact(m.cacheWrite1h) + " 1h");
-    if (m.cacheWrite1h > 0) w += " (" + ttl.join(" + ") + ")";
-    bits.push(w);
-    tip.push(write.toLocaleString() + " tokens written to cache" + (ttl.length ? " (" + ttl.join(" + ") + ")" : ""));
+    if (w5 > 0) ttl.push(fmtCompact(w5) + " 5m");
+    if (w1 > 0) ttl.push(fmtCompact(w1) + " 1h");
+    bits.push("↑" + fmtCompact(write) + (w1 > 0 ? (w5 > 0 ? " (" + ttl.join(" + ") + ")" : " 1h") : ""));
   }
   const kind = read > 0 ? "hit" : "cold";
-  // A hit that covers <90% of the prompt is a warning, not a win: most of
-  // the context was re-billed at full input price (prefix changed early).
+  // Under 90% of the prompt from cache is worth a look: the rest was written
+  // again, at 1.25x or 2x the input price.
   const weak = kind === "hit" && typeof m.cachePct === "number" && m.cachePct < 90;
-  // Hold-until deadlines, absolute wall-clock. Writes without a TTL split
-  // are assumed 5m (same convention as pricing); a pure read refreshed the
-  // entry's TTL, guaranteeing at least another 5m from this request.
+  // The deadline, absolute wall-clock. Writes without a TTL split are assumed
+  // 5m (same convention as pricing); a pure read refreshed the entry's TTL,
+  // which is at least another 5m from this request.
   let expiresAt: any = null;
-  const hold: string[] = [];
+  let warm = "";
   if (typeof endMs === "number" && isFinite(endMs) && endMs > 0) {
-    const hhmm = (t: number) => {
-      const d = new Date(t);
-      const p = (x: number) => (x < 10 ? "0" : "") + x;
-      return p(d.getHours()) + ":" + p(d.getMinutes());
-    };
-    if (write) {
-      if (m.cacheWrite5m > 0 || m.cacheWrite1h === 0) hold.push("~" + hhmm(endMs + 300000) + " (5m)");
-      if (m.cacheWrite1h > 0) hold.push("~" + hhmm(endMs + 3600000) + " (1h)");
-      expiresAt = endMs + (m.cacheWrite1h > 0 ? 3600000 : 300000);
-    } else {
-      hold.push("at least ~" + hhmm(endMs + 300000) + " (read refreshed the TTL)");
-      expiresAt = endMs + 300000;
-    }
+    expiresAt = endMs + (w1 > 0 ? 3600000 : 300000);
+    const d = new Date(expiresAt);
+    const p = (x: number) => (x < 10 ? "0" : "") + x;
+    warm = "\nwarm until: " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
+  // The price column is the same arithmetic as the cost beside it, so a
+  // model's own cache multiplier is in it and none is quoted here.
+  const c = pairCost(m) || {};
+  const row = (label: string, n: number, cost?: number) => (n > 0 ? "\n" + label + ": " + fmtCompact(n) + (cost && cost > 0 ? "\t" + fmtCost(cost) : "") : "");
   return {
     kind,
     v: bits.join(" "),
     c: kind === "hit" && !weak ? "ok" : "warn",
     expiresAt,
-    title:
-      "prompt cache: " + tip.join(" · ") +
-      (read
-        ? (weak ? " — low hit rate: under 90% of the prompt came from cache, the rest was re-billed at full input price" : "")
-        : " — cold: no prefix reuse (conversation start, or the cached prefix changed/expired)") +
-      (hold.length ? " — held until " + hold.join(" / ") + "; every later hit refreshes the clock" : ""),
+    title: "Cache\t" + (kind === "cold" ? "cold" : m.cachePct + "% hit") +
+      "\n= " + [read, write, m.input || 0].join(" ") +
+      row("read", read, c.cacheRead) + row(w1 > 0 && !w5 ? "written, 1h" : "written", write, c.cacheWrite) +
+      row("uncached", m.input || 0, c.input) + warm,
   };
 }
 
@@ -479,9 +458,9 @@ export function summarizePair(pair: any, cat: string, opts?: any): any[] {
       chips.push({ t: m.error, c: "err" });
       return chips;
     }
-    if (m.thinking > 0) chips.push({ t: "think " + fmtCompact(m.thinking), title: m.thinking.toLocaleString() + " thinking tokens" });
-    chips.push({ t: "in " + fmtCompact(m.input), title: m.input.toLocaleString() + " uncached input tokens" });
-    chips.push({ t: "out " + fmtCompact(m.output), title: m.output.toLocaleString() + " output tokens" });
+    if (m.thinking > 0) chips.push({ t: "think " + fmtCompact(m.thinking), title: "Thinking tokens\t" + m.thinking.toLocaleString() });
+    chips.push({ t: "in " + fmtCompact(m.input), title: "Uncached tokens\t" + m.input.toLocaleString() });
+    chips.push({ t: "out " + fmtCompact(m.output), title: "Output tokens\t" + m.output.toLocaleString() });
     const endMs = resp && typeof resp.timestamp === "number" ? resp.timestamp * 1000 : null;
     const cache = summarizeCache(m, pair.request && pair.request.body, endMs);
     if (cache) {
@@ -499,18 +478,16 @@ export function summarizePair(pair: any, cat: string, opts?: any): any[] {
     const cost = pairCost(m);
     if (cost && cost.total > 0) chips.push({ t: fmtCost(cost.total), title: costTitle(cost) });
     if (m.stopReason && m.stopReason !== "end_turn" && m.stopReason !== "tool_use")
-      chips.push({ t: m.stopReason, c: "warn", title: "stop reason" });
+      chips.push({ t: m.stopReason, c: "warn" });
     if (resp.truncated)
       chips.push({
         t: "stopped early",
         c: "warn",
-        title:
-          "stream ended before completion — the partial response up to that point was captured (cctrace keeps capturing after a CLI abort)",
       });
   } else if (cat === "tokens") {
     const t = extractTokenCount(pair);
     if (t.model) chips.push({ t: shortModel(t.model), c: "model", title: String(t.model) });
-    if (t.tokens != null) chips.push({ t: "= " + t.tokens.toLocaleString() + " tok", c: "ok", title: "counted input tokens" });
+    if (t.tokens != null) chips.push({ t: "= " + t.tokens.toLocaleString() + " tok", c: "ok", title: "Counted input tokens" });
   } else if (cat === "usage") {
     const u = extractUsageInfo(pair);
     if (u) {
@@ -536,7 +513,7 @@ export function summarizePair(pair: any, cat: string, opts?: any): any[] {
   if (resp.body && resp.body.tunneled) {
     chips.push({
       t: "tunnel ↑" + fmtBytes(resp.body.bytesUp) + " ↓" + fmtBytes(resp.body.bytesDown),
-      title: "opaque TLS tunnel — payload not captured (use --capture-external or --intercept-host to decrypt this host)",
+      title: "Not decrypted\n---\n> --intercept-host HOST captures it",
     });
   }
 

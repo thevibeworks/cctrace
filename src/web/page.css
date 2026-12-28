@@ -127,13 +127,21 @@ body:not(.replaying) #replay-bar.no-tape:not(.rp-full) { display: none; }
 
 /* ---- outline | reading ---- */
 #session-main { position: relative; flex: 1; min-height: 0; display: flex; }
-#threads { flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 6px 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
-:is(.threads-collapsed, .present) #threads { display: none; }
+#threads { flex: 0 0 var(--w-outline, 300px); max-width: 45%; min-width: 0; overflow-y: auto; padding: 6px 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
+:is(.threads-collapsed, .present) #threads, :is(.threads-collapsed, .present):not(.finding) #session-main > .grip { display: none; }
+/* The line between two panes is the grip: nothing to see until it is needed. */
+.grip { position: relative; z-index: 8; flex: 0 0 0; width: 0; cursor: col-resize; touch-action: none; }
+.grip::before { content: ""; position: absolute; inset: 0 -4px; }
+.grip::after { content: ""; position: absolute; inset: 0 -1px; background: var(--here); opacity: 0; }
+.grip:is(:hover, :focus-visible)::after, .resizing .grip:focus::after { opacity: 1; }
+.grip:focus { outline: 0; }
+.resizing { cursor: col-resize; user-select: none; }
+.resizing iframe, .resizing .tip { display: none !important; }
 #threads-dismiss { display: none; }
 /* What was found takes the outline's place while there are words to find. */
-#finds { display: none; flex: 0 0 300px; min-width: 0; overflow-y: auto; padding: 0 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
+#finds { display: none; flex: 0 0 var(--w-outline, 300px); max-width: 45%; min-width: 0; overflow-y: auto; padding: 0 0 24px; background: var(--rack); border-right: 1px solid var(--border-strong); }
 .finding #finds { display: block; }
-.finding #threads, .detail-open.view-session #finds { display: none; }
+.finding #threads, .detail-open.view-session #finds, .detail-open.view-session.finding #session-main > .grip { display: none; }
 .finds-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 8px 0 12px; font-size: var(--text-sm); color: var(--text-muted); }
 .fhit { display: block; width: 100%; padding: 6px 12px 7px; text-align: left; color: var(--text-muted); font-size: var(--text-sm); text-decoration: none; }
 .fhit:hover { background: var(--hover); }
@@ -145,7 +153,10 @@ body:not(.replaying) #replay-bar.no-tape:not(.rp-full) { display: none; }
 .fh-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.45; }
 .fh-text mark { background: var(--here-soft); color: var(--text); border-radius: 2px; }
 ::highlight(find) { background-color: var(--here-soft); color: var(--text); }
-#reading { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* The text starts beside the outline that points into it, never centred in
+   what is left of a wide window: the eye goes from a row to its words. A wide
+   pane widens the work (lines, tables, code), not the prose. */
+#reading { --measure: clamp(46rem, 60cqw, 62rem); container-type: inline-size; position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #session-heading { flex: none; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 var(--pad) 0 8px; }
 #session-heading .icon-btn, #session-heading .btn, #session-heading .field { height: 24px; }
 #thread-jump { max-width: 240px; }
@@ -217,9 +228,10 @@ body:not(.replaying) #replay-bar.no-tape:not(.rp-full) { display: none; }
 
 /* ---- the conversation ----
    Address in the margin, words at a 46rem measure. The ask is the heading
-   of its turn, under the only heavy rule on the page. */
-#convo { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 72px; }
-.turn, #convo > .broken-item { display: grid; grid-template-columns: 40px minmax(0, 46rem); column-gap: 14px; justify-content: center; }
+   of its turn, under the only heavy rule on the page. The right padding is
+   the jump rail's column. */
+#convo { --gutter: 40px; flex: 1; min-height: 0; overflow-y: auto; padding: 0 60px 72px 12px; }
+.turn, #convo > .broken-item { display: grid; grid-template-columns: var(--gutter) minmax(0, var(--measure, 46rem)); column-gap: 14px; justify-content: start; }
 .addr { justify-self: end; padding-top: 4px; font-size: var(--text-xs); line-height: 18px; color: var(--text-faint); text-decoration: none; }
 a.addr:hover { color: var(--accent); text-decoration: underline; }
 .turn.is-ask { margin-top: 26px; }
@@ -263,6 +275,31 @@ a.addr:hover { color: var(--accent); text-decoration: underline; }
 .mark-err .step { color: var(--red); }
 .mark-model .step { border-top: 1px solid var(--border); padding-top: 6px; }
 .setup { padding-top: 2px; }
+.missing { max-width: 40rem; padding: 40px 24px; color: var(--text-muted); line-height: 1.6; }
+.missing h2 { font-size: var(--text-title); line-height: 1.25; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+.missing :is(p, ul) { margin-top: 12px; } .missing ul { list-style: none; } .missing li + li { margin-top: 8px; }
+.missing a { color: var(--accent); }
+.is-missing :is(#session-heading, #jumps, #replay-bar, #threads, #session-main > .grip) { display: none !important; }
+
+/* ---- the jump rail: its own column, right of the words ---- */
+#jumps {
+  position: absolute; z-index: 5; top: 46px; right: 14px; display: flex; flex-direction: column; gap: 1px;
+}
+.jump { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; width: 32px; height: 28px; border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text-muted); }
+.jump:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.jump:disabled { color: var(--border-strong); cursor: default; }
+.jump .ui-icon { width: 15px; height: 15px; }
+.jump :is(.jl, kbd) { display: none; }
+.jump .jn { font: var(--text-xs)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.jump .jn:empty { display: none; }
+.jump:has(.jn:not(:empty)) { flex-direction: column; gap: 1px; height: 36px; }
+.jump[data-jump="err"]:not(:disabled) { color: var(--red); }
+/* Room for words: the rail says what each jump is and which key does it. */
+@container (min-width: 68rem) {
+  #jumps { right: auto; left: calc(12px + 40px + 14px + var(--measure) + 28px); width: 172px; padding-left: 10px; border-left: 1px solid var(--border); }
+  .jump, .jump:has(.jn:not(:empty)) { flex-direction: row; justify-content: flex-start; gap: 8px; width: 100%; height: 26px; padding: 0 6px; }
+  .jump :is(.jl, kbd) { display: block; } .jump kbd { margin-left: auto; padding: 0; border: 0; color: var(--text-faint); }
+}
 #tail-pill { display: none; flex: none; height: 30px; font-size: var(--text-sm); font-weight: 600; color: var(--sheet); background: var(--ink); }
 #tail-pill.show { display: block; }
 
@@ -306,6 +343,7 @@ summary::-webkit-details-marker { display: none; }
 .fold-body .msg-text { font: var(--text-sm)/1.55 var(--font-mono); color: var(--text-muted); }
 .msg-md { white-space: normal; }
 .msg-md > * + * { margin-top: 0.7em; }
+#convo .step > :is(.msg-text, .pre-wrap) > :is(p, ul, ol, h1, h2, h3, h4, blockquote), #convo .ask .msg-text { max-width: 47rem; }
 .msg-md :is(h1, h2, h3, h4) { font-size: var(--text-heading); font-weight: 600; margin-top: 1.2em; }
 .msg-md :is(ul, ol) { padding-left: 1.5em; }
 .msg-md li + li { margin-top: 0.25em; }
@@ -321,12 +359,20 @@ summary::-webkit-details-marker { display: none; }
 .think, .sys-note { color: var(--text-muted); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm); line-height: 1.55; }
 .pre-wrap { position: relative; }
+/* A block's copy button shows for a pointer that moved onto it, not for a
+   block that scrolled under a still one (panes.js). */
 .copy-btn { position: absolute; top: 2px; right: 0; display: none; padding: 4px; color: var(--text-faint); border-radius: var(--radius-sm); background: var(--bg); }
-.pre-wrap:hover > .copy-btn { display: block; }
-.ask .copy-btn { right: -64px; top: 24px; }
+.pointing .pre-wrap:hover > .copy-btn, .copy-btn:focus-visible { display: block; }
 .copy-btn svg { display: block; width: 13px; height: 13px; }
 .copy-btn:hover { color: var(--accent); }
 .copy-btn.copied { color: var(--green); }
+/* In the conversation it is a word, one per ask and one per answer, always in
+   the same place. */
+.txt-copy { font: var(--text-xs) var(--font-mono); color: var(--text-faint); }
+.txt-copy:hover { color: var(--accent); }
+.txt-copy.copied { color: var(--green); }
+.ask .txt-copy { position: absolute; top: 32px; right: 0; }
+.receipt { display: flex; gap: 16px; justify-content: space-between; }
 .msg-box { border: 1px solid var(--border); border-radius: var(--radius); margin: 4px 0; }
 .msg-box-h { display: flex; justify-content: space-between; padding: 3px 10px; font-size: var(--text-xs); color: var(--text-faint); border-bottom: 1px solid var(--border); }
 .msg-box-x { font-size: var(--text-xs); color: var(--accent); }
@@ -367,7 +413,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm);
 
 /* ==== Requests ==== */
 #filter { width: 220px; flex: none; }
-#cats { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .cat .n { margin-left: 1px; }
 .bg-act { color: var(--accent); }
 #bg-toggle[aria-pressed="true"] { background: none; color: var(--text-muted); }
@@ -448,8 +493,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm);
 }
 
 /* ==== Evidence: one request, beside whatever you were reading ==== */
-#detail { display: none; flex: 0 0 min(46%, 640px); min-width: 0; flex-direction: column; border-left: 1px solid var(--border); overflow-y: auto; }
+#detail { display: none; flex: 0 0 var(--w-detail, min(46%, 640px)); max-width: 70%; min-width: 0; flex-direction: column; border-left: 1px solid var(--border); overflow-y: auto; }
 .detail-open #detail { display: flex; }
+body:not(.detail-open) #views > .grip { display: none; }
 .detail-top { position: sticky; top: 0; z-index: 3; flex: none; display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 8px 0 var(--pad); background: var(--bg); border-bottom: 1px solid var(--border); }
 .d-addr { font-size: var(--text-code); font-weight: 500; }
 .d-pos { flex: 1; padding-left: 8px; font-size: var(--text-xs); color: var(--text-faint); }
@@ -549,8 +595,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm);
 
 /* The balance | the deck | the inspector. */
 .cx-cols { position: relative; flex: 1; min-height: 0; display: flex; }
-.cx-margin { flex: 0 0 280px; min-width: 0; overflow-y: auto; padding: 12px var(--pad) 24px; background: var(--rack); border-right: 1px solid var(--border-strong); font-size: var(--text-sm); }
-.cx-summary-hidden .cx-margin, .cx-summary-dismiss, .cx-summary-head { display: none; }
+.cx-margin { flex: 0 0 var(--w-summary, 280px); max-width: 40%; min-width: 0; overflow-y: auto; padding: 12px var(--pad) 24px; background: var(--rack); border-right: 1px solid var(--border-strong); font-size: var(--text-sm); }
+.cx-summary-hidden .cx-margin + .grip, .grip:has(+ .cx-insp[hidden]), .cx-summary-hidden .cx-margin, .cx-summary-dismiss, .cx-summary-head { display: none; }
 .cx-canvas { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .cx-modes { flex: none; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 var(--pad); border-bottom: 1px solid var(--border); }
 .cx-tabs { display: flex; align-self: stretch; gap: 16px; }
@@ -670,7 +716,7 @@ button.cx-mrow:hover { color: var(--accent); }
 .cx-ev-time { flex: 0 0 58px; text-align: right; }
 
 /* The inspector: the picked thing, with its facets down the left edge. */
-.cx-insp { flex: 0 0 44%; min-width: 320px; max-width: 600px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); }
+.cx-insp { flex: 0 0 var(--w-insp, min(44%, 600px)); min-width: 280px; max-width: 75%; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); }
 .cx-insp-h { flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--border); font-size: var(--text-sm); }
 .cx-insp-t { flex: 1 1 0; min-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .cx-insp-n, .cx-insp-addr, .cx-insp-tok { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--text-xs) var(--font-mono); color: var(--text-faint); }
@@ -697,17 +743,9 @@ button.cx-mrow:hover { color: var(--accent); }
 .cx-since { font-size: var(--text-xs); color: var(--text-faint); white-space: nowrap; cursor: pointer; }
 .cx-since:hover { color: var(--accent); }
 
-/* ==== Hover: the tip, the peek, the lightbox ==== */
-.tip, .peek { position: fixed; z-index: 100; display: none; background: var(--overlay); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); pointer-events: none; font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
-.tip { max-width: 380px; padding: 8px 11px; line-height: 1.5; white-space: pre-wrap; }
-.tip.show, .peek.show { display: block; }
-.tip-head { color: var(--text); font-weight: 500; }
-.tip-gap { height: 6px; }
-.tip-sep { margin: 6px -11px; border-top: 1px solid var(--border); }
-.tip-hint { font-size: var(--text-xs); color: var(--text-faint); }
-.tip-kv { display: flex; gap: 12px; }
-.tip-k { flex: 0 0 92px; color: var(--text-faint); }
-.tip-v { flex: 1; min-width: 0; font-size: var(--text-xs); line-height: 18px; color: var(--text); }
+/* ==== Hover: the peek, the lightbox (the tip is in frame.css) ==== */
+.peek { position: fixed; z-index: 100; display: none; background: var(--overlay); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); pointer-events: none; font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.peek.show { display: block; }
 .peek { max-width: 560px; padding: 8px 12px; }
 .peek-h { color: var(--text); font-weight: 500; }
 .peek-l { margin-top: 6px; font-size: var(--text-xs); color: var(--text-faint); }
@@ -719,40 +757,43 @@ button.cx-mrow:hover { color: var(--accent); }
 .lbx-n { position: absolute; bottom: 14px; font-size: var(--text-sm); color: #ddd; }
 
 /* ==== The live line: what the run is doing now ==== */
-#pulse { display: none; flex: none; align-items: center; gap: 12px; height: 30px; padding: 0 var(--pad); border-top: 1px solid var(--border); font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; overflow: hidden; }
+#pulse { display: none; flex: none; align-items: center; gap: 0; height: 30px; padding: 0 var(--pad); border-top: 1px solid var(--border); font-size: var(--text-sm); color: var(--text-muted); white-space: nowrap; overflow: hidden; }
 .pulse-on #pulse { display: flex; }
-.p-state { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+/* Slots keep their widths, so a figure that changes moves nothing. */
+.p-slot { display: inline-flex; align-items: center; gap: 7px; flex: none; padding-right: 14px; }
+.p-slot + .p-slot { padding-left: 14px; border-left: 1px solid var(--border); }
+.p-k { font-size: var(--text-xs); color: var(--text-faint); }
+.p-v, .p-t, .p-lim { font: var(--text-sm)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.p-state { min-width: 178px; }
+.p-label { color: var(--text); font-weight: 600; }
+.p-t { margin-left: auto; }
+.p-more { font: var(--text-xs) var(--font-mono); }
 .p-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--text-faint); flex: none; }
 .p-flight .p-dot { background: var(--accent); animation: heartbeat 1.4s ease-in-out infinite; }
 .p-tools .p-dot { background: var(--lane-tools); }
-.p-label { order: -1; color: var(--text); }
-.p-dot { order: -2; }
-.p-t { order: -1; font-family: var(--font-mono); }
-.p-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.p-gap { flex: 1; }
-.p-cache { display: inline-flex; align-items: center; gap: 8px; }
-.p-bar { width: 72px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--surface-2); }
-.p-fill { display: block; height: 100%; background: var(--green); }
-.p-left { min-width: 40px; text-align: right; font-family: var(--font-mono); }
-.p-warn .p-fill { background: var(--amber); }
-.p-warn .p-left { color: var(--amber); }
-.p-exp .p-fill { background: var(--red); }
+.p-rate { min-width: 106px; justify-content: flex-end; } .p-rate .p-v { color: var(--text); }
+.p-ttft { min-width: 130px; justify-content: space-between; }
+.p-slot.p-act { flex: 0 1 auto; display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.p-bar { width: 72px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.p-fill { display: block; height: 100%; background: var(--ink-3); }
+.p-left { min-width: 48px; color: var(--text); }
+.p-warn .p-left { font-weight: 700; } .p-warn .p-fill { background: var(--ink); }
 .p-exp .p-left { color: var(--red); }
+.p-acct .p-v { color: var(--text); } .p-full { color: var(--red); }
 
 /* ==== Narrow ==== */
 @container (max-width: 1000px) {
-  .cx-margin { flex-basis: 232px; }
+  .cx-margin { flex-basis: var(--w-summary, 232px); }
   .cx-deck-hint, .cx-selected-at { display: none; }
 }
 @media (max-width: 1500px) {
   .detail-open #thread-jump { max-width: 150px; }
 }
 @media (max-width: 1100px) {
-  #threads, #finds { flex-basis: 250px; }
+  #threads, #finds { flex-basis: var(--w-outline, 250px); }
   #thread-jump { max-width: 170px; }
   #sfind { width: 110px; }
-  #convo { padding-left: 12px; padding-right: 16px; }
-  .detail-open.view-session #threads { display: none; }
+  .detail-open.view-session :is(#threads, #session-main > .grip) { display: none; }
 }
 @container (max-width: 760px) {
   .cx-band { flex-wrap: wrap; padding-top: 4px; padding-bottom: 4px; }
@@ -765,12 +806,14 @@ button.cx-mrow:hover { color: var(--accent); }
   .cx-modes { flex-wrap: wrap; height: auto; min-height: 40px; }
   .cx-tabs { min-height: 40px; }
   .tj-toolbar { flex-wrap: wrap; padding-bottom: 6px; }
+  .grip { display: none; }
   .cx-insp-h { height: 44px; }
   .cx-insp { position: absolute; inset: 0; z-index: 11; max-width: none; background: var(--bg); border: 0; }
   .cx-insp[hidden] { display: none; }
 }
 @media (max-width: 760px) {
-  #tb-find, #replay-toggle span, #threads, #finds { display: none !important; }
+  #tb-find, #replay-toggle span, #threads, #finds, .grip { display: none !important; }
+  #threads, #detail { max-width: none; }
   #session-main .threads-mobile-open { display: block; }
   .threads-mobile-open #threads { display: block !important; position: absolute; inset: 0 40px 0 0; z-index: 20; background: var(--bg); }
   .threads-mobile-open #threads-dismiss { display: block; position: absolute; inset: 0; z-index: 19; background: rgba(0,0,0,0.4); }
@@ -778,6 +821,9 @@ button.cx-mrow:hover { color: var(--accent); }
   #session-heading { height: 40px; }
   #session-heading .icon-btn, #session-heading .btn, #session-heading .field { height: 36px; }
   .facts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  /* The rail is under the thumb: a row above the tabs. */
+  #jumps { position: static; flex-direction: row; justify-content: space-around; border-top: 1px solid var(--border); }
+  .jump, .jump:has(.jn:not(:empty)) { flex-direction: row; gap: 3px; width: auto; min-width: 40px; height: 40px; }
   #convo { padding: 0 12px 48px 4px; }
   .turn, #convo > .broken-item { grid-template-columns: 32px minmax(0, 1fr); column-gap: 8px; }
   .ask { padding-right: 14px; }

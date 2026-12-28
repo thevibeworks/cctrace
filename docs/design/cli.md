@@ -137,6 +137,10 @@ cctrace title set <session-id|key> "<title>" [--dir DIR]
                                           # record one title (atomic); titles.json per
                                           # store dir, shown in dashboard/history/picker/
                                           # header
+cctrace account [--json]                  # whose quota the runs of 30 days spent: email, plan,
+                                          # runs, tokens, cost, what was used of each limit at
+                                          # the last reply, projects live on it. All off the
+                                          # wire (src/account.ts), nothing to configure
 cctrace perf [target] [--json | --chunks] [--dir DIR]
                                           # how fast the model calls were (first output,
                                           # tokens/s, gaps) and what tracing them cost,

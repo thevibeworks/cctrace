@@ -42,7 +42,7 @@ function toolBody(b, results) {
 }
 
 function renderBlockS(b, results, md, meta) {
-  if (!b || (b.type !== 'tool_use' && b.type !== 'server_tool_use')) return renderBlock(b, md);
+  if (!b || (b.type !== 'tool_use' && b.type !== 'server_tool_use')) return renderBlock(b, md, true);
   const name = b.name || '?', inp = b.input || {};
   let title = name;
   let pv = toolPreview(name, b.input, wsRoot()) || snippet(b.input, 110);
@@ -62,7 +62,7 @@ function renderBlockS(b, results, md, meta) {
     const dest = b.id && agentThreadIndex[b.id];
     const stat = b.id && agentThreadStats[b.id];
     if (stat) extra += '<span class="fold-stat">' + escapeHtml(stat) + '</span>';
-    if (dest) extra += '<a class="fold-link" href="' + threadHash(dest) + '" onclick="event.stopPropagation()" title="Read this subagent\u2019s own thread">open thread</a>';
+    if (dest) extra += '<a class="fold-link" href="' + threadHash(dest) + '" onclick="event.stopPropagation()">open thread</a>';
   } else if (name === 'Skill') {
     title = 'Skill ' + (inp.skill || inp.command || '');
     pv = typeof inp.args === 'string' && inp.args ? inp.args : '';
@@ -117,7 +117,7 @@ function stepMeta(turn, results) {
   const p = turn.pairId ? pairOf(turn.pairId) : null;
   const err = errs ? '<span class="err">' + errs + ' error' + (errs === 1 ? '' : 's') + '</span>' : '';
   if (!p) {
-    return '<span class="w-meta" title="No captured request matches this reply: the history was repacked, or the reply was edited before it entered it.">' + err + '<span>unattributed</span></span>';
+    return '<span class="w-meta">' + err + '<span>unattributed</span></span>';
   }
   const sc = stepCost(p);
   const gap = convoTime && convoTime.byPair[turn.pairId] || {};
@@ -130,24 +130,36 @@ function stepTip(turn, p, gap) {
   const u = turn.usage || {};
   const eff = extractEffort(p.request && p.request.body);
   const sc = stepCost(p);
-  const bits = [];
   const a = places().at[turn.pairId];
-  bits.push((a ? addrStr(a.ord, a.step) + ' \u00b7 ' : '') + fmtDateTime(new Date(p.request.timestamp * 1000)));
-  if (u.model) bits.push('model: ' + shortModel(u.model) + (eff ? ', effort ' + eff.v : ''));
   const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-  const t = threadOfPair(turn.pairId);
-  const win = t ? ctxWindowOf(t) : 0;
-  // The share names its denominator; an unknown window gets no share.
-  bits.push('context: ' + fmtCompact(prompt) + (win ? ', ' + pctOf(prompt, win) + ' of a ' + fmtCompact(win) + ' window' : ''));
-  if (u.cacheRead) bits.push('from cache: ' + fmtCompact(u.cacheRead));
-  bits.push('output: ' + fmtCompact(u.output || 0));
-  if (sc && sc.total > 0) bits.push('cost: ' + fmtCost(sc.total));
-  bits.push('model time: ' + fmtSpan(p.duration || 0));
-  if (p.response && typeof p.response.firstTokenMs === 'number') bits.push('first token: ' + fmtMs(p.response.firstTokenMs));
-  if (gap && gap.tools) bits.push('tool time: ' + fmtSpan(gap.tools));
-  if (gap && gap.waiting) bits.push('waiting: ' + fmtSpan(gap.waiting));
-  return bits.join('\n') + '\n---\n> Enter, or the number in the margin, opens the request';
+  const t = threadOfPair(turn.pairId), win = t ? ctxWindowOf(t) : 0;
+  const rate = streamRate(p, { output: u.output || 0 });
+  const first = p.response && typeof p.response.firstTokenMs === 'number' ? fmtMs(p.response.firstTokenMs) : '';
+  return tipOf(a ? addrStr(a.ord, a.step) || 'Step' : 'Step', sc && sc.total > 0 ? '\u2248' + fmtCost(sc.total) : '', [
+    ['model', u.model ? shortModel(u.model) : '', eff ? eff.v : ''],
+    ['prompt', prompt ? fmtCompact(prompt) : '', u.cacheRead ? Math.round(u.cacheRead / prompt * 100) + '% cached' : 'uncached'],
+    ['output', u.output ? fmtCompact(u.output) : '', rate ? fmtRate(rate) : ''],
+    ['reply', fmtSpan(p.duration || 0), first ? 'first ' + first : ''],
+    ['window', win && prompt ? pctOf(prompt, win) : '', 'of ' + fmtCompact(win)],
+    gap && gap.tools ? ['tools', fmtSpan(gap.tools), gap.waiting ? 'waited ' + fmtSpan(gap.waiting) : ''] : ['waiting', gap && gap.waiting ? fmtSpan(gap.waiting) : ''],
+  ], 'Enter opens the request');
 }
+
+// The words of a turn as they were written (markdown and all), not as they
+// were rendered.
+const COPY_WORD = '<button class="txt-copy" onclick="copyTurn(event, this)">copy</button>';
+window.copyTurn = function(ev, btn) {
+  ev.preventDefault(); ev.stopPropagation();
+  const el = btn.closest('.turn'), t = getThreads().find(x => x.key === sessionSelKey);
+  const turn = el && t ? threadAddr(t).vis[+el.dataset.vi] : null;
+  if (!turn || !navigator.clipboard) return;
+  const blocks = turn.role === 'user' ? askParts(turn.blocks).blocks : turn.blocks || [];
+  const text = blocks.filter(b => b && b.type === 'text').map(b => b.text).join('\n\n');
+  navigator.clipboard.writeText(text).then(() => {
+    btn.classList.add('copied'); btn.textContent = 'copied';
+    setTimeout(() => { btn.classList.remove('copied'); btn.textContent = 'copy'; }, 1200);
+  });
+};
 
 // What an ask came to, under its final answer.
 function receipt(L, turn, p) {
@@ -160,9 +172,9 @@ function receipt(L, turn, p) {
   const ci = p ? p._ci || (p._ci = extractCallInfo(p)) : null;
   if (ci && ci.stopReason && ci.stopReason !== 'end_turn') bits.push('<span class="warn">stopped: ' + escapeHtml(ci.stopReason) + '</span>');
   if (p && p.response && p.response.truncated) bits.push('<span class="err">cut off mid-stream</span>');
-  if (!p) bits.push('<span title="No captured request matches this reply">unattributed</span>');
+  if (!p) bits.push('unattributed');
   const gap = p && convoTime && convoTime.byPair[turn.pairId] || {};
-  return '<div class="receipt"' + (p ? ' data-tip="' + escapeHtml(stepTip(turn, p, gap)) + '"' : '') + '>' + bits.join(' \u00b7 ') + '</div>';
+  return '<div class="receipt"' + (p ? ' data-tip="' + escapeHtml(stepTip(turn, p, gap)) + '"' : '') + '><span>' + bits.join(' \u00b7 ') + '</span>' + COPY_WORD + '</div>';
 }
 
 // The margin address. On a step it opens the request; on an ask it is the
@@ -170,7 +182,7 @@ function receipt(L, turn, p) {
 function addrLink(t, place, pairId) {
   if (!place || place.ord == null) return '<span class="addr"></span>';
   const a = addrStr(place.ord, place.kind === 'ask' ? 0 : place.step);
-  return '<a class="addr" href="' + threadHash(t.key) + '/~' + a + '"' + (pairId ? ' data-open="' + escapeHtml(pairId) + '" title="Open the request behind ' + a + '"' : ' title="Link to ask ' + a + '"') + '>' + a + '</a>';
+  return '<a class="addr" href="' + threadHash(t.key) + '/~' + a + '"' + (pairId ? ' data-open="' + escapeHtml(pairId) + '" title="Open request"' : ' title="Link to ask"') + '>' + a + '</a>';
 }
 
 // Harness text inside a user turn is not the human speaking: it comes out as
@@ -252,7 +264,7 @@ function renderAsk(t, turn, vi, place, ts, opts) {
   // A sentence is a heading; a page of instructions is text.
   const words = parts.blocks.reduce((s, b) => s + (b && b.text || ''), '');
   const long = words.length > 220 || words.trim().split('\n').length > 3;
-  return open + (body ? '<div class="ask' + (long ? ' long' : '') + '">' + (ts ? '<time class="mono" title="' + fmtDateTime(new Date(ts * 1000)) + '">' + fmtTime(new Date(ts * 1000)).slice(0, 5) + '</time>' : '') + body + '</div>' : '') +
+  return open + (body ? '<div class="ask' + (long ? ' long' : '') + '">' + (ts ? '<time class="mono" title="' + fmtDateTime(new Date(ts * 1000)) + '">' + fmtTime(new Date(ts * 1000)).slice(0, 5) + '</time>' : '') + (words.trim() ? COPY_WORD : '') + body + '</div>' : '') +
     noteLine(notes) + '</div></div>';
 }
 
@@ -404,6 +416,7 @@ function syncOutlineCur() {
   }
   if (cur) cur.classList.add('cur');
   tapeSync(vi);
+  syncJumps();
 }
 let rpReadQueued = false;
 function rpSyncRead() {
@@ -462,7 +475,10 @@ function convoJump(act) {
   const cbox = convoEl.getBoundingClientRect();
   const dir = act === 'uprev' || act === 'tprev' ? -1 : 1;
   let target = null;
-  for (const el of convoEl.querySelectorAll(act === 'uprev' || act === 'unext' ? '.turn.is-ask' : '.turn[data-pair], .turn.is-ask')) {
+  // From the last answer or error the walk starts over at the first.
+  const around = act === 'final' || act === 'err';
+  if (around) target = convoEl.querySelector(JUMP_SEL[act]);
+  for (const el of convoEl.querySelectorAll(JUMP_SEL[act] || '.turn[data-pair], .turn.is-ask')) {
     const r = el.getBoundingClientRect();
     if (!r.height) continue;
     const rel = r.top - cbox.top - 12;
@@ -523,28 +539,28 @@ function threadFacts(t) {
   const out = [];
   const extra = Math.max(0, Object.keys(t.models || {}).length - 1);
   const wf = threadWireFacts(t, t.model);
+  const names = Object.keys(t.models || {});
   out.push(fact(escapeHtml(shortModel(t.model || '?')) + (extra ? ' +' + extra : '') + effortHtml(wf.effs.join(' / ')),
-    'model\n' + (modelTitle(t) || 'id: ' + (t.model || '?')) + (wf.effs.length ? '\neffort requested: ' + wf.effs.join(' / ') : '') + (wf.ctx1m ? '\ncontext: 1m (anthropic-beta context-1m)' : ''), 'fact-model'));
-  if (u.cost) {
-    const all = threadsCost();
-    out.push(fact(escapeHtml(fmtCost(u.cost)) + (all > u.cost * 1.005 ? ' of ' + escapeHtml(fmtCost(all)) : ''), 'cost\nEstimated at list price over this thread\u2019s requests' + (all > u.cost * 1.005 ? '\nThe rest is subagents, other threads and the client\u2019s background calls' : '')));
-  }
+    tipOf(t.model || '?', '', names.length > 1 ? names.slice(0, 5).map(m => [shortModel(m), plural(t.models[m].requests, 'request'), t.models[m].cost ? fmtCost(t.models[m].cost) : ''])
+      : [['effort', wf.effs.join(', ')], ['context', wf.ctx1m ? '1m beta' : '']]), 'fact-model'));
+  const all = u.cost ? threadsCost() : 0, others = all > u.cost * 1.005;
+  if (u.cost) out.push(fact(escapeHtml(fmtCost(u.cost)) + (others ? ' of ' + escapeHtml(fmtCost(all)) : ''),
+    tipOf('Cost', '\u2248' + fmtCost(all || u.cost), [['this thread', fmtCost(u.cost)], ['other threads', others ? fmtCost(all - u.cost) : ''], ['prices', pricesFrom()]])));
   out.push(fact(u.requests + ' request' + (u.requests === 1 ? '' : 's')));
   const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
   out.push(fact(fmtCompact(prompt) + ' in' + (u.cacheRead ? ', ' + Math.round(u.cacheRead / prompt * 100) + '% cached' : ''),
-    'prompt tokens\nuncached: ' + (u.input || 0).toLocaleString() + '\ncache read: ' + (u.cacheRead || 0).toLocaleString() + '\ncache write: ' + (u.cacheWrite || 0).toLocaleString(), u.cacheWrite && !u.cacheRead ? 'warn' : ''));
-  out.push(fact(fmtCompact(u.output || 0) + ' out', 'output tokens: ' + (u.output || 0).toLocaleString()));
-  if (convoTime.steps > 1) {
-    out.push(fact(fmtSpanCoarse(convoTime.wall), 'where the time went\nmodel: ' + fmtSpan(convoTime.model) +
-      (convoTime.tools ? '\ntools: ' + fmtSpan(convoTime.tools) : '') + (convoTime.waiting ? '\nwaiting: ' + fmtSpan(convoTime.waiting) : '') +
-      (convoTime.between ? '\nbetween turns: ' + fmtSpan(convoTime.between) : '') + '\n---\nFrom wire timestamps alone. Tools is the gap from a reply that called tools to the next request.'));
-  }
+    'Prompt tokens\t' + fmtCompact(prompt) + '\n= ' + [u.cacheRead || 0, u.cacheWrite || 0, u.input || 0].join(' ') +
+    '\nread: ' + fmtCompact(u.cacheRead || 0) + '\nwritten: ' + fmtCompact(u.cacheWrite || 0) + '\nuncached: ' + fmtCompact(u.input || 0), u.cacheWrite && !u.cacheRead ? 'warn' : ''));
+  out.push(fact(fmtCompact(u.output || 0) + ' out'));
+  if (convoTime.steps > 1) out.push(fact(fmtSpanCoarse(convoTime.wall), tipOf('Time', fmtSpan(convoTime.wall), [
+    ['model', fmtSpan(convoTime.model)], ['tools', convoTime.tools ? fmtSpan(convoTime.tools) : ''],
+    ['waiting', convoTime.waiting ? fmtSpan(convoTime.waiting) : ''], ['between asks', convoTime.between ? fmtSpan(convoTime.between) : '']])));
   // A failed request and a failed tool call are different problems.
-  if (u.wireErrors) out.push(fact(u.wireErrors + ' failed request' + (u.wireErrors === 1 ? '' : 's'), 'requests that failed\n' + u.wireErrors + ' of ' + u.requests + ': no response, HTTP 4xx/5xx, or an in-stream error', 'err'));
-  if (u.truncated) out.push(fact(u.truncated + ' cut off', 'streams the upstream dropped mid-response', 'err'));
-  if (u.toolErrors) out.push(fact(u.toolErrors + ' tool error' + (u.toolErrors === 1 ? '' : 's'), 'tool errors\n' + u.toolErrors + ' of ' + u.toolUses + ' tool calls returned an error', 'err'));
-  if (u.rewound) out.push(fact(u.rewound + ' superseded', 'Exchanges that left the history: /rewind, an edited message, or an injected exchange. Their requests are kept.'));
-  if (u.unattributed) out.push(fact(u.unattributed + ' unplaced', 'Requests whose reply matches no turn in the reconstruction'));
+  if (u.wireErrors) out.push(fact(u.wireErrors + ' failed request' + (u.wireErrors === 1 ? '' : 's'), '', 'err'));
+  if (u.truncated) out.push(fact(u.truncated + ' cut off', '', 'err'));
+  if (u.toolErrors) out.push(fact(u.toolErrors + ' tool error' + (u.toolErrors === 1 ? '' : 's'), tipOf('Tool errors', u.toolErrors + ' of ' + u.toolUses), 'err'));
+  if (u.rewound) out.push(fact(u.rewound + ' superseded'));
+  if (u.unattributed) out.push(fact(u.unattributed + ' unplaced'));
   return out.join('');
 }
 
@@ -565,7 +581,7 @@ function renderConvoPane(t) {
   // One string per top-level node, so a live re-render patches only the
   // nodes whose html changed (applyConvoParts).
   const parts = [];
-  const wide = (cls, inner, tip) => '<div class="turn turn-mark ' + cls + '"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '') + '><span class="addr"></span><div class="step">' + inner + '</div></div>';
+  const wide = (cls, inner) => '<div class="turn turn-mark ' + cls + '"><span class="addr"></span><div class="step">' + inner + '</div></div>';
   const wire = (id, label) => '<a href="#/p/' + encodeURIComponent(id) + '">' + label + '</a>';
   if (t.agentOf) {
     parts.push(wide('agent-note', 'Subagent' + (t.agentOf.agentType ? ' ' + escapeHtml(t.agentOf.agentType) : '') + (t.agentOf.description ? ': ' + escapeHtml(t.agentOf.description) : '') +
@@ -593,31 +609,27 @@ function renderConvoPane(t) {
   }
   const eps = t.epochs || [];
   for (let i = 1; i < eps.length; i++) epochAt[eps[i].from] = eps[i];
-  const failLine = (list) => wide('mark-err', wire(list[0].pairId, list.length > 1 ? list.length + ' failed requests' : 'Failed request') + (list[0].status ? ' \u00b7 ' + escapeHtml(list[0].status) : ''),
-    'No reply from these requests entered the conversation: retries at the same point in the history.');
+  const failLine = (list) => wide('mark-err', wire(list[0].pairId, list.length > 1 ? list.length + ' failed requests' : 'Failed request') + (list[0].status ? ' \u00b7 ' + escapeHtml(list[0].status) : ''));
   let vi = 0;
   t.turns.forEach((turn, ti) => {
     for (const c of compactAt[ti] || []) {
       const rw = c.mode === 'rewind';
-      parts.push(wide('mark-cut', wire(c.pairId, rw ? 'History stepped back' : 'Context compacted') + ' \u00b7 ' + c.fromTurns + ' to ' + c.toTurns + ' messages',
-        rw ? 'Rewound by /rewind or an edited message. The turns above left the history; their requests are kept.'
-          : (c.mode === 'rewrite' ? 'The history was replaced by a continuation summary' : 'Older messages were folded, the recent tail kept') + '. Everything above survives only in that form.'));
+      parts.push(wide('mark-cut', wire(c.pairId, rw ? 'History stepped back' : 'Context compacted') + ' \u00b7 ' + c.fromTurns + ' to ' + c.toTurns + ' messages' + (rw ? '' : c.mode === 'rewrite' ? ', replaced by a summary' : ', older ones folded')));
     }
     for (const pid of rewoundAt[ti] || []) {
-      parts.push(wide('mark-sup', wire(pid, 'A request that left the conversation'), 'What it said is not in the history any more: /rewind, an edited message, or an exchange the client put in. The request is kept.'));
+      parts.push(wide('mark-sup', wire(pid, 'A request that left the conversation')));
     }
     if (failedAt[ti]) parts.push(failLine(failedAt[ti]));
     if (turn.toolResultsOnly) return; // results fold into their tool_use
     if (epochAt[vi] !== undefined) {
-      parts.push(wide('mark-model', 'Model changed to ' + escapeHtml(shortModel(epochAt[vi].model) || '?') + effortHtml(threadWireFacts({ turns: a.vis.slice(epochAt[vi].from, epochAt[vi].to + 1) }, epochAt[vi].model).effs.join(' / ')),
-        'A /model switch: the same conversation, answered by a different model from here.'));
+      parts.push(wide('mark-model', 'Model changed to ' + escapeHtml(shortModel(epochAt[vi].model) || '?') + effortHtml(threadWireFacts({ turns: a.vis.slice(epochAt[vi].from, epochAt[vi].to + 1) }, epochAt[vi].model).effs.join(' / '))));
     }
     try { parts.push(renderSessionTurn(t, turn, vi, a, { results: a.results, calls: a.calls, isSummary: !!sumTurnAt[ti], hoisted: vi === first })); }
     catch (e) { parts.push(brokenItem('turn', turn && turn.pairId, e)); }
     vi++;
   });
   if (failedAt[t.turns.length]) parts.push(failLine(failedAt[t.turns.length]));
-  const facts = threadFacts(t) + (convoNudges ? '<button class="fact fact-btn" id="notes-toggle" onclick="toggleNotes()" title="Harness notes&#10;The nudges the CLI repeats on almost every step: token budget, terminal caveat, output style.">' + notesLabel() + '</button>' : '');
+  const facts = threadFacts(t) + (convoNudges ? '<button class="fact fact-btn" id="notes-toggle" onclick="toggleNotes()" title="Repeated harness nudges">' + notesLabel() + '</button>' : '');
   if (sessionChips.innerHTML !== facts) sessionChips.innerHTML = facts;
   const said = a.vis.filter(x => x.role === 'assistant').length;
   applyConvoParts(t, parts, foldState, sameThread);

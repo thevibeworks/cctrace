@@ -10,6 +10,7 @@ function route() {
   const h = location.hash;
   let m;
   if ((m = h.match(/^#\/p\/(.+)$/))) {
+    missingKey = null;
     setView('requests');
     openDetail(dec(m[1]));
   } else if ((m = h.match(/^#\/session(?:\/([^/@~][^/]*))?(?:\/([^/@~][^/]*))?(?:\/@(.+)|\/~(\d+)(?:\.(\d+))?)?$/))) {
@@ -17,6 +18,7 @@ function route() {
     // as a session-id prefix.
     const key = dec(m[1]), sub = dec(m[2]), anchor = dec(m[3]);
     setView('session');
+    if (!checkKey(key, sub)) { paintMissing(); return; }
     if (anchor) {
       // A moment (@pair) or a slice (@a..b): enter replay paused, at that
       // pair's end or at the window's end with the slice set. Pair ids
@@ -47,13 +49,16 @@ function route() {
     // deck rides an '='-marked tail so it can never be read as a key.
     if (m[3]) setCtxMode(m[3]);
     setView('context');
+    if (!checkKey(dec(m[1]), dec(m[2]))) { paintMissing(); return; }
     showContext(dec(m[1]), dec(m[2]));
   } else if ((m = h.match(/^#\/trajectory(?:\/([^/@][^/]*))?(?:\/([^/@][^/]*))?$/))) {
     setCtxMode('stream');
     setView('context');
+    if (!checkKey(dec(m[1]), dec(m[2]))) { paintMissing(); return; }
     showContext(dec(m[1]), dec(m[2]));
     history.replaceState(null, '', ctxHash(sessionSelKey, 'stream'));
-  } else if (h.indexOf('#/requests') === 0 || (pairs.length && !hasConversation())) {
+  } else if ((missingKey = null, h.indexOf('#/requests') === 0) || (pairs.length && !hasConversation())) {
+    readRequestFilters(h);
     setView('requests');
     closeDetail();
   } else {
@@ -82,7 +87,7 @@ function setView(v) {
   $id('page-title').textContent = v === 'session' ? 'Session' : v === 'context' ? 'Context' : 'Requests';
 }
 // Every tab opens on the current selection: same thread, same step.
-tabRequests.onclick = () => { location.hash = '#/requests'; };
+tabRequests.onclick = () => { location.hash = requestsHash(); };
 tabSession.onclick = () => { location.hash = threadHash(sessionSelKey); };
 tabContext.onclick = () => { location.hash = ctxHash(sessionSelKey, ctxMode); };
 function ctxHash(key, mode) {
@@ -132,7 +137,7 @@ function openEvidence(id) {
   openDetail(id);
 }
 function closeEvidence() {
-  if (view === 'requests') location.hash = '#/requests';
+  if (view === 'requests') location.hash = requestsHash();
   else closeDetail();
 }
 window.closeEvidence = closeEvidence;
@@ -201,6 +206,7 @@ function escape() {
   if (contextEl.classList.contains('cx-summary-mobile-open')) { contextEl.classList.remove('cx-summary-mobile-open'); paintCtxSummary(); return true; }
   if (view === 'requests' && selMode && !detailId) { setSelMode(false); return true; }
   if (detailId) { closeEvidence(); return true; }
+  if (view === 'requests' && !stepId && (filter || activeCat !== 'all')) { clearRequestFilters(); return true; }
   if (view === 'context') {
     // One layer at a time: the inspector, the brushed range, the zoom, the pin.
     const t = getThreads().find(x => x.key === sessionSelKey);
@@ -313,7 +319,7 @@ function rowCursor() {
 }
 
 function keySession(e) {
-  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', K: 'uprev', J: 'unext', p: 'uprev', u: 'unext' };
+  const jumps = { g: 'top', G: 'bottom', s: 'sys', k: 'tprev', j: 'tnext', K: 'uprev', J: 'unext', p: 'uprev', u: 'unext', a: 'final', e: 'err' };
   if (jumps[e.key]) { convoJump(jumps[e.key]); return; }
   if (e.key === 'f' || e.key === 'F') { setFocus(!document.body.classList.contains('present')); return; }
   if (e.key === '{' || e.key === '}') { switchSession(e.key === '}' ? 1 : -1); return; }

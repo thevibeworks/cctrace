@@ -67,13 +67,40 @@ selPurge.onclick = () => {
 };
 if (IS_SNAPSHOT) selectToggle.style.display = 'none';
 
-filterEl.oninput = () => { filter = filterEl.value; render(); refreshDetailNav(); };
+// The filters are in the URL, so a filtered list can be sent, reloaded and
+// gone back to.
+function requestsHash() {
+  const q = new URLSearchParams();
+  if (filter) q.set('q', filter);
+  if (activeCat !== 'all') q.set('cat', activeCat);
+  const s = q.toString();
+  return '#/requests' + (s ? '?' + s : '');
+}
+function readRequestFilters(h) {
+  const at = h.indexOf('?');
+  if (at < 0) return;
+  const q = new URLSearchParams(h.slice(at + 1));
+  filter = filterEl.value = q.get('q') || '';
+  activeCat = CAT_BY_ID[q.get('cat')] ? q.get('cat') : 'all';
+  requestsDirty = true;
+}
+function filtersChanged() {
+  if (view === 'requests' && !detailId) history.replaceState(null, '', requestsHash());
+  render();
+  refreshDetailNav();
+}
+function clearRequestFilters() {
+  filter = filterEl.value = '';
+  activeCat = 'all';
+  filtersChanged();
+}
+wireStrip(catsEl);
+filterEl.oninput = () => { filter = filterEl.value; filtersChanged(); };
 bgToggle.onclick = () => {
   showBackground = !showBackground;
   try { localStorage.setItem('cctrace-background', showBackground ? '1' : '0'); } catch (_) {}
   if (!showBackground && BACKGROUND[activeCat]) activeCat = 'all';
-  render();
-  refreshDetailNav();
+  filtersChanged();
 };
 priorToggle.onclick = () => {
   showPrior = !showPrior;

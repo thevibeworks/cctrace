@@ -109,10 +109,38 @@ describe("modelPricing", () => {
   });
 });
 
+// platform.claude.com/docs/en/about-claude/pricing, read 2026-12-28: input,
+// output, cache read, 5m write, 1h write. Every row, so an edit to the
+// embedded table that breaks an old model shows here.
+describe("the embedded table is the official one", () => {
+  const OFFICIAL: Record<string, number[]> = {
+    "claude-fable-5-2": [8, 40, 0.2, 10, 16], "claude-mythos-5-2": [8, 40, 0.2, 10, 16],
+    "claude-fable-5-1": [10, 50, 0.25, 12.5, 20], "claude-mythos-5-1": [10, 50, 0.25, 12.5, 20],
+    "claude-fable-5": [10, 50, 1, 12.5, 20], "claude-mythos-5": [10, 50, 1, 12.5, 20],
+    "claude-opus-5-6": [4, 20, 0.2, 5, 8], "claude-opus-5-5": [4, 20, 0.2, 5, 8], "claude-opus-5": [5, 25, 0.5, 6.25, 10],
+    "claude-opus-4-8": [5, 25, 0.5, 6.25, 10], "claude-opus-4-7": [5, 25, 0.5, 6.25, 10], "claude-opus-4-6": [5, 25, 0.5, 6.25, 10],
+    "claude-opus-4-5": [5, 25, 0.5, 6.25, 10], "claude-opus-4-1": [15, 75, 1.5, 18.75, 30], "claude-opus-4": [15, 75, 1.5, 18.75, 30],
+    "claude-sonnet-5-6": [2, 10, 0.1, 2.5, 4], "claude-sonnet-5-5": [2, 10, 0.1, 2.5, 4], "claude-sonnet-5": [2, 10, 0.2, 2.5, 4],
+    "claude-sonnet-4-6": [3, 15, 0.3, 3.75, 6], "claude-sonnet-4-5": [3, 15, 0.3, 3.75, 6], "claude-sonnet-4": [3, 15, 0.3, 3.75, 6],
+    "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125, 0.2], "claude-haiku-4-5": [1, 5, 0.1, 1.25, 2],
+  };
+  for (const [model, rates] of Object.entries(OFFICIAL)) {
+    test(model, () => {
+      const p = modelPricing(model, {});
+      [p.input, p.output, p.cacheRead, p.cacheWrite5m, p.cacheWrite1h].forEach((v, i) => expect(v).toBeCloseTo(rates[i]!, 6));
+    });
+  }
+  test("a web search is billed per search, on top of the tokens", () => {
+    const c = pairCost({ model: "claude-opus-5-6", input: 0, output: 1000, cacheRead: 0, cacheWrite: 0, webSearches: 3 });
+    expect(c.web).toBeCloseTo(0.03);
+    expect(c.total).toBeCloseTo(0.05);
+  });
+});
+
 describe("pairRates: the wire's pricing modifiers", () => {
   test("no modifier = the model's own rates, untouched", () => {
-    expect(pairRates({ model: "claude-opus-5" })).toEqual(modelPricing("claude-opus-5"));
-    expect(pairRates({ model: "claude-opus-5", fast: false, geoUs: false })).toEqual(modelPricing("claude-opus-5"));
+    expect(pairRates({ model: "claude-opus-5" })).toEqual({ ...modelPricing("claude-opus-5"), webSearch: 0.01 });
+    expect(pairRates({ model: "claude-opus-5", fast: false, geoUs: false })).toEqual({ ...modelPricing("claude-opus-5"), webSearch: 0.01 });
     expect(pairRates({ model: "gpt-4o", fast: true })).toBeNull();
   });
   test("fast mode (usage.speed fast) doubles every rate — $10/$50, cache multipliers on top", () => {
@@ -180,15 +208,15 @@ describe("pairRates: the wire's pricing modifiers", () => {
     });
     test("only haiku 5.5 has the tier", () => {
       const big = { input: 50000, cacheRead: 150000, cacheWrite: 0 };
-      expect(pairRates({ model: "claude-haiku-4-5", ...big })).toEqual(modelPricing("claude-haiku-4-5"));
-      expect(pairRates({ model: "claude-sonnet-5-5", ...big })).toEqual(modelPricing("claude-sonnet-5-5"));
+      expect(pairRates({ model: "claude-haiku-4-5", ...big })).toEqual({ ...modelPricing("claude-haiku-4-5"), webSearch: 0.01 });
+      expect(pairRates({ model: "claude-sonnet-5-5", ...big })).toEqual({ ...modelPricing("claude-sonnet-5-5"), webSearch: 0.01 });
     });
     test("stacks with the wire modifiers and prices the bill", () => {
       const c = pairCost({ model: "claude-haiku-5-5", input: 120000, output: 1000, cacheRead: 0, cacheWrite: 0, geoUs: true });
       expect(c.input).toBeCloseTo((120000 * 0.5 * 1.1) / 1e6);
       expect(c.output).toBeCloseTo((1000 * 2.5 * 1.1) / 1e6);
       expect(c.mods).toEqual(["prompt over 100K", "us inference"]);
-      expect(costTitle(c)).toStartWith("estimated (prompt over 100K, us inference): ");
+      expect(costTitle(c)).toContain("\nrate: prompt over 100K, us inference\n");
     });
   });
 });
@@ -243,14 +271,14 @@ describe("fmtCost", () => {
 
 describe("costTitle", () => {
   test("lists only non-zero components", () => {
-    const t = costTitle({ input: 0.5, output: 0.2, cacheRead: 0, cacheWrite: 0 });
-    expect(t).toBe("estimated: input $0.50 + output $0.20");
+    const t = costTitle({ total: 0.7, input: 0.5, output: 0.2, cacheRead: 0, cacheWrite: 0 });
+    expect(t).toBe("Cost\t≈$0.70\nuncached: $0.50\noutput: $0.20"); // biggest first
   });
   test("names the wire's modifiers when a pair was billed under them", () => {
     const c = pairCost({ model: "claude-opus-5", input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, fast: true });
     expect(c.input).toBeCloseTo(10);
     expect(c.mods).toEqual(["fast mode"]);
-    expect(costTitle(c)).toBe("estimated (fast mode): input $10.00");
+    expect(costTitle(c)).toBe("Cost\t≈$10.00\nuncached: $10.00\nrate: fast mode\nprices: built in");
     // an unmodified pair carries no mods key at all
     expect("mods" in pairCost({ model: "claude-opus-5", input: 10, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe(false);
   });

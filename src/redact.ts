@@ -41,6 +41,11 @@ const IDENTITY_KEY = /^(device_id|account_uuid|session_id|user_id|machine_id|ins
 // the docs/demo publish gate.
 export const CLASSIFIER_CONTEXT_KEEP = ["v", "platform", "permission_mode"];
 
+// The replies in which a provider tells its client who it is (account.ts reads
+// them): under --redact-ids every email in them goes, whatever its key.
+const IDENTITY_URL = /\/api\/claude_cli\/bootstrap|\/backend-api\/(wham|codex)\/usage/;
+const EMAIL_RE = /[^\s"'<>:,\\]+@[^\s"'<>,\\]+/g;
+
 let REDACT_IDENTITY = false;
 /** Turn capture-time identity masking on (per run — the CLI's --redact-ids). */
 export function setIdentityRedaction(on: boolean): void {
@@ -155,7 +160,15 @@ export function redactUrl(raw: string): string {
  *  never mutates the input. */
 export function redactPair(pair: TracePair): TracePair {
   const req = pair.request;
-  const res = pair.response;
+  let res = pair.response;
+  if (res && REDACT_IDENTITY && IDENTITY_URL.test(req.url)) {
+    const { body, bodyRaw } = res as { body?: unknown; bodyRaw?: string };
+    res = {
+      ...res,
+      ...(body !== undefined ? { body: JSON.parse(JSON.stringify(body).replace(EMAIL_RE, MASK)) } : {}),
+      ...(bodyRaw !== undefined ? { bodyRaw: bodyRaw.replace(EMAIL_RE, MASK) } : {}),
+    };
+  }
   return {
     ...pair,
     request: {

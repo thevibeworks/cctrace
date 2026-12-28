@@ -62,7 +62,7 @@ function latOf(p) {
 function transferTip(p) {
   const s = sizesOf(p);
   if (!s || s.tunneled) return '';
-  return '\nsent: ' + s.up.toLocaleString() + ' B\nreceived: ' + s.down.toLocaleString() + ' B' + (s.exact ? '' : ' (estimated)');
+  return '\nsent: ' + (s.exact ? '' : '~') + fmtBytes(s.up) + '\nreceived: ' + (s.exact ? '' : '~') + fmtBytes(s.down);
 }
 
 // ---- where a request sits ----
@@ -105,20 +105,14 @@ function callSubject(p) {
 }
 
 const RQ_COLS = [
-  ['rq-addr', 'Step', 'The address of the request in its thread: ask, then step'],
-  ['rq-what', 'Request', ''],
-  ['rq-model', 'Model', ''],
-  ['rq-n rq-in', 'In', 'Prompt tokens: uncached, cache read and cache written. Bytes sent, for requests that are not model calls'],
-  ['rq-n rq-out', 'Out', 'Output tokens. Bytes received, for requests that are not model calls'],
-  ['rq-n rq-cache', 'Cached', 'Share of the prompt that was read from cache'],
-  ['rq-n rq-cost', 'Cost', 'Estimated at list price'],
-  ['rq-n rq-ttft', 'First token', 'Time to the first streamed token'],
-  ['rq-n rq-dur', 'Time', 'Duration. The bar is drawn on a 30s scale; its light part is the wait for the first token'],
-  ['rq-n rq-at', 'At', ''],
+  ['rq-addr', 'Step'], ['rq-what', 'Request'], ['rq-model', 'Model'],
+  ['rq-n rq-in', 'In', 'Prompt tokens, or bytes sent'], ['rq-n rq-out', 'Out', 'Output tokens, or bytes received'],
+  ['rq-n rq-cache', 'Cached', 'Share of the prompt'], ['rq-n rq-cost', 'Cost', 'Estimate at list price'],
+  ['rq-n rq-ttft', 'First token'], ['rq-n rq-dur', 'Time', 'Bar: 30s wide, light until the first token'], ['rq-n rq-at', 'At'],
 ];
 function rqHead() {
   return '<div class="rq rq-head">' + RQ_COLS.map(([cls, label, tip]) =>
-    '<span class="' + cls + '"' + (tip ? ' title="' + escapeHtml(label + '\n' + tip) + '"' : '') + '>' + label + '</span>').join('') + '</div>';
+    '<span class="' + cls + '"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '') + '>' + label + '</span>').join('') + '</div>';
 }
 
 // The pen: the row's own stroke on a shared scale, so a slow request is seen
@@ -143,8 +137,8 @@ function rowNotes(pair, m) {
   if (!pair.response) out.push(['err', 'no response', '']);
   else if (status >= 400) out.push(['err', String(status), (pair.response.body && pair.response.body.error && pair.response.body.error.type) || 'HTTP ' + status]);
   if (m && m.error && status < 400) out.push(['err', m.error, '']);
-  if (m && m.stopReason && m.stopReason !== 'end_turn' && m.stopReason !== 'tool_use') out.push(['warn', m.stopReason, 'stop reason']);
-  if (pair.response && pair.response.truncated) out.push(['warn', 'stopped early', 'The stream ended before completion; what arrived was captured']);
+  if (m && m.stopReason && m.stopReason !== 'end_turn' && m.stopReason !== 'tool_use') out.push(['warn', m.stopReason]);
+  if (pair.response && pair.response.truncated) out.push(['warn', 'stopped early']);
   return out.map(([cls, t, tip]) => '<span class="rq-note ' + cls + '"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '') + '>' + escapeHtml(t) + '</span>').join('');
 }
 
@@ -162,15 +156,15 @@ function modelCells(pair, place) {
     const expired = cc.expiresAt && pair.id === newestMessagesId() && Date.now() > cc.expiresAt;
     cache = expired ? 'expired' : cc.kind === 'miss' ? 'miss' : pct + '%';
     ccls = expired || cc.c !== 'ok' ? ' warn' : '';
-    ctip = cc.title + (expired ? '\nIts hold time has passed: resuming now writes the prefix again.' : '');
+    ctip = cc.title;
   }
   const t = place.thread;
   const who = t && t.kind !== 'chat' ? '<span class="rq-who">' + escapeHtml(t.kind === 'agent' ? (t.label || 'subagent') : (t.label || t.kind)) + '</span>' : '';
   const subject = callSubject(pair) || escapeHtml(shortUrl(pair.request.url));
   return '<span class="rq-what">' + who + '<span class="rq-s">' + subject + '</span>' + rowNotes(pair, m) + '</span>' +
     '<span class="rq-model" title="' + escapeHtml(String(m.model || '')) + '">' + escapeHtml(shortModel(m.model || '')) + (eff ? ' <span class="rq-eff">' + escapeHtml(eff.v) + '</span>' : '') + '</span>' +
-    '<span class="rq-n rq-in" title="' + escapeHtml('prompt\ntotal: ' + prompt.toLocaleString() + '\nuncached: ' + (m.input || 0).toLocaleString() + '\ncache read: ' + (m.cacheRead || 0).toLocaleString() + '\ncache write: ' + (m.cacheWrite || 0).toLocaleString() + transferTip(pair)) + '">' + (prompt ? fmtCompact(prompt) : '') + '</span>' +
-    '<span class="rq-n rq-out" title="' + escapeHtml('output\ntokens: ' + (m.output || 0).toLocaleString() + (m.thinking ? '\nthinking: ' + m.thinking.toLocaleString() : '')) + '">' + (m.output ? fmtCompact(m.output) : '') + '</span>' +
+    '<span class="rq-n rq-in" title="' + escapeHtml('Prompt tokens\t' + prompt.toLocaleString() + transferTip(pair)) + '">' + (prompt ? fmtCompact(prompt) : '') + '</span>' +
+    '<span class="rq-n rq-out" title="' + escapeHtml(tipOf('Output tokens', (m.output || 0).toLocaleString(), [['thinking', (m.thinking || 0).toLocaleString()]])) + '">' + (m.output ? fmtCompact(m.output) : '') + '</span>' +
     '<span class="rq-n rq-cache' + ccls + '"' + (ctip ? ' title="' + escapeHtml(ctip) + '"' : '') + '>' + escapeHtml(cache) + '</span>' +
     '<span class="rq-n rq-cost"' + (sc && sc.total > 0 ? ' title="' + escapeHtml(costTitle(sc)) + '"' : '') + '>' + (sc && sc.total > 0 ? escapeHtml(columnCost(sc.total)) : '') + '</span>';
 }
@@ -262,7 +256,7 @@ function appendMark(i) {
   shownMarks.add(i);
   div.className = 'rq-turn' + (m.injected ? ' inj' : '') + (again ? ' again' : '');
   div.dataset.mark = String(i);
-  div.innerHTML = '<a href="' + threadHash(m.key) + '/~' + addrStr(m.ord) + '" title="Read this ask in Session"><span class="rq-addr"><b>' + addrStr(m.ord) + '</b></span>' +
+  div.innerHTML = '<a href="' + threadHash(m.key) + '/~' + addrStr(m.ord) + '" title="Read in Session"><span class="rq-addr"><b>' + addrStr(m.ord) + '</b></span>' +
     '<span class="rq-ask">' + escapeHtml(promptLine(m.text) || (m.head == null ? 'The prompt is not in this trace' : 'No text')) + '</span></a><span class="rq-meta">' + escapeHtml(markMeta(m)) + '</span>';
   pairsEl.appendChild(div);
 }
@@ -272,7 +266,7 @@ function appendSaid(id) {
   const pl = places().at[id];
   const div = document.createElement('div');
   div.className = 'rq-turn said';
-  div.innerHTML = '<a href="' + threadHash(pl.thread.key) + '/~' + addrStr(pl.ord, pl.step) + '" title="Read it in Session"><span class="rq-addr"><b></b></span><span class="rq-ask">' +
+  div.innerHTML = '<a href="' + threadHash(pl.thread.key) + '/~' + addrStr(pl.ord, pl.step) + '" title="Read in Session"><span class="rq-addr"><b></b></span><span class="rq-ask">' +
     escapeHtml(promptLine(places().said[id])) + '</span></a><span class="rq-meta">you stepped in</span>';
   pairsEl.appendChild(div);
 }
@@ -308,7 +302,7 @@ function render() {
   }
   const list = visibleList();
   if (!list.length) {
-    pairsEl.innerHTML = '<div class="empty">' + (filter || activeCat !== 'all' ? 'No request matches this filter' : 'No model calls yet') + '</div>';
+    pairsEl.innerHTML = '<div class="empty">' + (filter || activeCat !== 'all' ? 'No request matches this filter. <button class="btn" onclick="clearRequestFilters()">clear it</button>' : 'No model calls yet') + '</div>';
     return;
   }
   pairsEl.innerHTML = rqHead();

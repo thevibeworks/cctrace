@@ -253,13 +253,14 @@ describe("summarizeCache", () => {
   test("hit: read > 0 is green with hit% and read/write arrows", () => {
     const c = summarizeCache(m({ cacheRead: 90000, cacheWrite: 1200, cacheWrite5m: 1200, cachePct: 97 }), cachedBody);
     expect(c).toMatchObject({ kind: "hit", c: "ok", v: "↓90.0k 97% ↑1.2k" });
-    expect(c.title).toContain("read from cache");
+    // the page's tip grammar: a name with its figure, a bar, rows
+    expect(c.title).toBe("Cache\t97% hit\n= 90000 1200 0\nread: 90.0k\nwritten: 1.2k");
   });
 
   test("weak hit: under 90% of the prompt from cache is a warning", () => {
     const c = summarizeCache(m({ cacheRead: 40000, cachePct: 62 }), cachedBody);
     expect(c).toMatchObject({ kind: "hit", c: "warn" });
-    expect(c.title).toContain("low hit rate");
+    expect(c.title).toStartWith("Cache\t62% hit\n");
     // 90 is the boundary: exactly 90% still counts as healthy
     expect(summarizeCache(m({ cacheRead: 40000, cachePct: 90 }), cachedBody).c).toBe("ok");
   });
@@ -290,17 +291,14 @@ describe("summarizeCache", () => {
     // unsplit write (older pairs / openai) assumes 5m, like pricing does
     const w5 = summarizeCache(m({ cacheWrite: 1000 }), cachedBody, end);
     expect(w5.expiresAt).toBe(end + 300000);
-    expect(w5.title).toContain("held until");
-    expect(w5.title).toContain("(5m)");
+    expect(w5.title).toMatch(/\nwarm until: \d\d:\d\d$/);
     // a 1h write holds the longest deadline
     const w1h = summarizeCache(m({ cacheWrite: 3000, cacheWrite5m: 1000, cacheWrite1h: 2000 }), cachedBody, end);
     expect(w1h.expiresAt).toBe(end + 3600000);
-    expect(w1h.title).toContain("(1h)");
-    expect(w1h.title).toContain("(5m)");
+    expect(w1h.title).toContain("\nwritten: 3.0k"); // both TTLs, one figure
     // a pure read refreshed the entry: at least +5m guaranteed
     const rd = summarizeCache(m({ cacheRead: 40000, cachePct: 95 }), cachedBody, end);
     expect(rd.expiresAt).toBe(end + 300000);
-    expect(rd.title).toContain("read refreshed the TTL");
     // no endMs: no hold claim at all
     expect(summarizeCache(m({ cacheWrite: 1000 }), cachedBody).expiresAt).toBeNull();
   });
@@ -406,7 +404,7 @@ describe("extractEffort", () => {
   test("classic extended thinking: budget_tokens", () => {
     const eff = extractEffort({ thinking: { type: "enabled", budget_tokens: 31999 } });
     expect(eff.v).toBe("32.0k budget");
-    expect(eff.title).toContain("31,999");
+    expect(eff.title).toBe("thinking.budget_tokens"); // the wire field it came from
   });
 
   test("adaptive without an explicit effort", () => {
@@ -450,7 +448,6 @@ describe("summarizePair", () => {
     const stopped = chips.find((c: any) => c.t === "stopped early");
     expect(stopped).toBeTruthy();
     expect(stopped.c).toBe("warn");
-    expect(stopped.title).toContain("keeps capturing after a CLI abort");
     // absent when the stream completed normally
     expect(summarizePair(streamingPair(), "messages").some((c: any) => c.t === "stopped early")).toBe(false);
   });
@@ -459,19 +456,18 @@ describe("summarizePair", () => {
     const chips = summarizePair(streamingPair(), "messages");
     const texts = chips.map((c: any) => c.t);
     // One compact ≡ cache chip: read + hit% + write. Last chip is the cost.
-    expect(texts.slice(0, 5)).toEqual(["opus-4-6", "think 44", "in 3", "out 76", "≡ ↓19.6k 50% ↑19.6k (19.6k 1h)"]);
+    expect(texts.slice(0, 5)).toEqual(["opus-4-6", "think 44", "in 3", "out 76", "≡ ↓19.6k 50% ↑19.6k 1h"]);
     expect(texts[5]).toMatch(/^\$0\./);
-    expect(chips[5].title).toContain("estimated");
+    expect(chips[5].title).toStartWith("Cost\t≈$");
     // a hit covering only 50% of the prompt is a WARNING, not a win —
     // half the context was re-billed at full input price
     expect(chips[4].c).toBe("warn");
-    expect(chips[4].title).toContain("low hit rate");
-    expect(chips[4].title).toContain("read from cache");
-    expect(chips[4].title).toContain("written to cache");
+    expect(chips[4].title).toMatch(/^Cache\t\d\d% hit\n= [\d ]+\nread: /);
+    // the figures beside the tokens are their price: a 1h write costs 2x
+    expect(chips[4].title).toContain("\nread: 19.6k\t$0.0098\nwritten, 1h: 19.6k\t$0.196\n");
     // hold-until is absolute wall-clock from the response timestamp
     // (1751900005s + 1h for the 1h write), never a relative countdown
-    expect(chips[4].title).toContain("held until");
-    expect(chips[4].title).toContain("(1h)");
+    expect(chips[4].title).toMatch(/\nwarm until: \d\d:\d\d$/);
   });
 
   test("messages: ttft is a row column now, never a chip", () => {
@@ -503,7 +499,7 @@ describe("summarizePair", () => {
     };
     const chips = summarizePair(pair, "external");
     expect(chips[0].t).toBe("tunnel ↑1.4KB ↓52.2MB");
-    expect(chips[0].title).toContain("payload not captured");
+    expect(chips[0].title).toStartWith("Not decrypted\n");
   });
 
   test("messages: error chip short-circuits token chips", () => {
@@ -573,7 +569,7 @@ describe("extractSessionId", () => {
   });
 
   test("current JSON user_id format", () => {
-    const uid = JSON.stringify({ device_id: "d".repeat(64), account_uuid: "ac09a023-ee4c-4b26-bd92-683d452a3b79", session_id: UUID });
+    const uid = JSON.stringify({ device_id: "d".repeat(64), account_uuid: "aaaaaaaa-0000-4000-8000-000000000001", session_id: UUID });
     expect(extractSessionId(withUserId(uid))).toBe(UUID);
   });
 

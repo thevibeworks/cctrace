@@ -69,6 +69,7 @@ export const codex: ClientPlugin = {
     ],
     sessionHeader: "session-id",
     threadHeader: "thread-id",
+    accountHeader: "chatgpt-account-id",
   },
   // Every provider's base_url enrolls (not just the active model_provider):
   // -c model_provider=X switches at launch, and enrolling the user's own

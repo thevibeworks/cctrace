@@ -5,7 +5,7 @@ import { sliceWindow, pairEndMs } from "./replay";
 import { createSpecAccumulator, renderSpecMarkdown } from "./spec";
 import { renderTranscript } from "./transcript";
 import { categorizeUrl } from "./categorize";
-import { extractSessionId } from "./summarize";
+import { extractCallInfo, extractSessionId } from "./summarize";
 import { firstPromptOfPair } from "./session";
 import { wireTables } from "./clients";
 import { createPriorLoader, loadTraceFiles, tracePairs, findPair, listTraceEntries, partsOnce, runFiles } from "./history";
@@ -14,10 +14,14 @@ import { listLiveInstances, listPastRuns, listAllRuns, requestStop, SCAN_PORTS, 
 import { storePictureCached, startArchive, cancelArchive, currentArchiveJob, storeDirArg, STORE_TOP } from "./maintenance";
 import { getDashboardHtml } from "./dashboard";
 import { defaultBind, harden, refuse } from "./guard";
-import { fillShapesOnce } from "./shapes";
+import { fillShapesOnce, liveAccount } from "./shapes";
 import { resolveView, findTraceCarrier, traceSizes, VIEW_BYTES } from "./view";
 import { titleLookup } from "./title";
 import { createLiveBodies } from "./live-bodies";
+import { Calibration, LiveReader, type LiveReading } from "./live-rate";
+import type { StreamTap } from "./stream";
+import { sidMatches, whereIs } from "./whereis";
+import { readAccounts, runAccounts } from "./account";
 import { projectTraceDir } from "./store";
 import { statSync, existsSync } from "fs";
 import { dirname, basename, resolve } from "path";
@@ -136,7 +140,42 @@ export function createServer(config: ServerConfig) {
   const startTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const START_TTL_MS = 10 * 60 * 1000;
 
+  /** Started replies that are streaming, read for the page's live figures. */
+  const streams = new Map<string, LiveReader>();
+  const calibration = new Calibration();
+  const PROGRESS_MS = 500;
+  let progressTimer: ReturnType<typeof setInterval> | null = null;
+  const readStreams = (): Record<string, LiveReading> => {
+    const out: Record<string, LiveReading> = {};
+    for (const [id, reader] of streams) {
+      try { reader.advance(); out[id] = reader.reading(calibration); } catch { streams.delete(id); }
+    }
+    return out;
+  };
+  /** Runs only while something streams AND a page is open to show it. */
+  const watchStreams = () => {
+    const wanted = streams.size > 0 && clients.size > 0;
+    if (wanted && !progressTimer) {
+      progressTimer = setInterval(() => broadcast({ type: "progress", calls: readStreams() }), PROGRESS_MS);
+      (progressTimer as { unref?: () => void }).unref?.();
+    } else if (!wanted && progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = null;
+    }
+  };
+  /** The bill arrived: what the estimate missed corrects the next one. */
+  const learnRate = (pair: TracePair) => {
+    const reader = streams.get(pair.id);
+    if (!reader || pair.response?.truncated) return;
+    try {
+      reader.advance();
+      const ci = extractCallInfo(pair);
+      calibration.learn(reader.model, reader.visible, (ci?.output || 0) - (ci?.thinking || 0));
+    } catch { /* an estimate is a courtesy */ }
+  };
+
   function dropStart(id: string) {
+    if (streams.delete(id)) watchStreams();
     const t = startTimers.get(id);
     if (t) {
       clearTimeout(t);
@@ -193,6 +232,7 @@ export function createServer(config: ServerConfig) {
     for (const p of fresh) {
       knownIds.add(p.id);
       // The response exists now: this request is no longer in flight.
+      if (streams.size) learnRate(p);
       if (openStarts.size) dropStart(p.id);
       pairs.push(p);
       const changed = bodies?.add(p) ?? [];
@@ -266,6 +306,7 @@ export function createServer(config: ServerConfig) {
     pairs,
     traceBytes: config.traceSize?.(),
     starts: [...openStarts.values()],
+    progress: readStreams(),
   });
 
   if (config.initialPairs?.length) mergePairs(config.initialPairs);
@@ -351,6 +392,32 @@ export function createServer(config: ServerConfig) {
     broadcast({ type: "start", start });
   };
 
+  const onLiveStream = (id: string, tap: StreamTap) => {
+    const start = openStarts.get(id);
+    if (!start) return;
+    streams.set(id, new LiveReader(tap, start.model || "", start.ts * 1000));
+    watchStreams();
+  };
+
+  /** Does this server hold the session, and did it record it itself? A
+   * preloaded guess (--continue) is not held until the wire confirms it. */
+  const holding = (want: string): "recorded" | "merged" | null => {
+    for (const sid of seenSessions) if (sidMatches(sid, want)) return "recorded";
+    for (const p of pairs) {
+      if ((p as TracePair & { speculative?: boolean }).speculative) continue;
+      const sid = extractSessionId(p, WIRE);
+      if (sid && sidMatches(sid, want)) return "merged";
+    }
+    return null;
+  };
+
+  const accounts = () => (config.dataDir ? readAccounts(config.dataDir) : {});
+  /** Registry rows with who paid for them, the newest account first. */
+  const withAccounts = <T extends InstanceInfo>(list: T[]) => {
+    const all = accounts();
+    return list.map((i) => ({ ...i, accounts: runAccounts(i, all) }));
+  };
+
   const onLivePair = (pair: TracePair) => {
     // A pair the server already holds is not news: capture ids are unique,
     // but a --tail follower re-scanning a truncated file replays old lines
@@ -378,6 +445,15 @@ export function createServer(config: ServerConfig) {
       termWrite(`[cctrace] session ${sid.slice(0, 8)} continued — merged ${prior.length} prior pairs from ${files}`);
       broadcast({ type: "history", pairs: prior });
     }).catch(() => {});
+  };
+
+  /** The provider just said who an account is: the open pages want to know. */
+  const accountsChanged = () => broadcast({ type: "accounts", accounts: accounts() });
+
+  /** Newer prices: for the next page, and for the ones already open. */
+  const setPricing = (pricing: PageMeta["pricing"], pricingAges: PageMeta["pricingAges"]) => {
+    config.meta = { ...config.meta, pricing, pricingAges };
+    broadcast({ type: "pricing", pricing, pricingAges });
   };
 
   const app = {
@@ -541,10 +617,24 @@ export function createServer(config: ServerConfig) {
         const list = config.dataDir
           ? await listLiveInstances(config.dataDir, { scanPorts: SCAN_PORTS })
           : [];
-        return Response.json(list.map((i) => ({
+        // A long trace takes longer than a page should wait for a label: what
+        // is not known in time is there at the next refresh.
+        const late = Bun.sleep(400).then(() => "");
+        const known = await Promise.all(list.map(async (i) => {
+          const account = await Promise.race([liveAccount(config.dataDir!, i), late]);
+          return account ? { ...i, account } : i;
+        }));
+        return Response.json(withAccounts(known).map((i) => ({
           ...i,
           self: config.instanceId ? i.id === config.instanceId : i.pid === process.pid,
         })));
+      }
+      if (url.pathname === "/api/where") {
+        // Where a session can be read. The page asks when it was opened for
+        // one it does not hold; it never shows another in its place.
+        const want = url.searchParams.get("sid") || "";
+        const found = config.dataDir ? await whereIs(config.dataDir, want) : [];
+        return Response.json(found.map((p) => ({ ...p, self: !!config.instanceId && p.id === config.instanceId })));
       }
       if (url.pathname === "/api/shutdown" && req.method === "POST") {
         // Stop THIS run. Authenticated by this run's own instance id, the
@@ -605,7 +695,7 @@ export function createServer(config: ServerConfig) {
         if (config.dataDir) fillShapesOnce(config.dataDir, list);
         const titleOf = config.dataDir ? titleLookup(config.dataDir) : () => "";
         const partsOf = partsOnce();
-        return Response.json(list.map((i) => {
+        return Response.json(withAccounts(list).map((i) => {
           const carrier = i.logFile ? findTraceCarrier(i.logFile, i.sessionId, storeDirFor(config.dataDir, i), partsOf) : null;
           const title = titleOf(i);
           return {
@@ -721,6 +811,8 @@ export function createServer(config: ServerConfig) {
           const html = renderSnapshot(result.pairs, {
             version: config.meta?.version,
             pricing: config.meta?.pricing,
+            pricingAges: config.meta?.pricingAges,
+            accounts: accounts(),
             latestVersion: config.meta?.latestVersion,
             project: run.project || undefined,
             projectPath: run.projectPath || undefined,
@@ -763,23 +855,33 @@ export function createServer(config: ServerConfig) {
         // The page connects its WebSocket origin-relative, so no port is
         // baked in — behind container/host port forwards the bound port is
         // not the port the browser sees.
-        return new Response(getLiveHtml({ ...config.meta, liveBodies: config.liveBodies }), {
+        return new Response(getLiveHtml({ ...config.meta, liveBodies: config.liveBodies, accounts: accounts() }), {
           headers: { "Content-Type": "text/html" },
         });
       }
       if (url.pathname === "/s" || url.pathname.startsWith("/s/")) {
-        // Short session jump — the URL a statusline can afford to print:
-        // /s/<sid-prefix> lands on that session's conversation, /s on the
-        // newest one. A pure rewrite to the hash route: the page already
-        // resolves sid prefixes (falling back to the newest thread) and
-        // enters the live sessions view scrolled to the newest turn, so
-        // the server adds no state — and the self-describing /trace#…
-        // URL is what the browser bar, history, and bookmarks keep.
-        const rest = url.pathname.slice(3);
-        return Response.redirect(
-          new URL(`/trace#/session${rest ? `/${rest}` : ""}`, req.url).href,
-          302,
-        );
+        // The session link a statusline can afford to print. It names ONE
+        // session, so it goes to the run that has it: this one, else the run
+        // recording it now, else its saved trace. Two sessions behind one
+        // prefix, or none, end on this run's page, which says so and offers
+        // what there is (missingHtml in session.js). It never settles for
+        // whatever session happens to live on this port.
+        const rest = url.pathname.slice(3); // <sid>[/<thread>], still escaped
+        const want = decodeURIComponent(rest.split("/")[0]!);
+        const hash = "#/session" + (rest ? "/" + rest : "");
+        const go = (to: string) => Response.redirect(new URL(to, req.url).href, 302);
+        const held = want ? holding(want) : "recorded";
+        if (held === "recorded" || !config.dataDir) return go("/trace" + hash);
+        const places = await whereIs(config.dataDir, want);
+        const only = places.length === 1 ? places[0]! : null;
+        if (only?.kind === "live" && only.id !== config.instanceId) {
+          const to = new URL("/trace" + hash, req.url);
+          to.port = String(only.port);
+          return Response.redirect(to.href, 302);
+        }
+        if (held) return go("/trace" + hash);
+        if (only?.kind === "saved") return go("/view/" + encodeURIComponent(only.id) + hash);
+        return go("/trace" + hash);
       }
       return new Response("Not found", { status: 404 });
     },
@@ -792,9 +894,11 @@ export function createServer(config: ServerConfig) {
         // wait while tens of megabytes stream (docs/design/web-ui.md).
         ws.send(JSON.stringify({ type: "loading", pairs: pairs.length, bytes: config.traceSize?.() ?? 0 }));
         ws.send(JSON.stringify(initMessage()));
+        watchStreams();
       },
       close(ws: ServerWebSocket<unknown>) {
         clients.delete(ws);
+        watchStreams();
       },
       message() {},
     },
@@ -833,7 +937,10 @@ export function createServer(config: ServerConfig) {
     port: server.port ?? config.port,
     ingest: onLivePair,
     ingestStart: onLiveStart,
-    stop: () => { for (const timer of startTimers.values()) clearTimeout(timer); server.stop(true); },
+    ingestStream: onLiveStream,
+    setPricing,
+    accountsChanged,
+    stop: () => { if (progressTimer) clearInterval(progressTimer); for (const timer of startTimers.values()) clearTimeout(timer); server.stop(true); },
   };
 }
 

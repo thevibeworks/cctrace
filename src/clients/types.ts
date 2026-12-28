@@ -38,6 +38,9 @@ export interface ClientWire {
    * sessionHeader. A "session_<uuid>" value yields the bare uuid.
    */
   sessionBodyField?: string;
+  /** Request header naming the account, for clients that do not send it in the
+   * Anthropic body metadata (account.ts). */
+  accountHeader?: string;
   /** Request header carrying the thread/conversation id. */
   threadHeader: string;
   /**

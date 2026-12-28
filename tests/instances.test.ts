@@ -234,14 +234,13 @@ describe("port sweep", () => {
     expect(list.length).toBe(1);
   });
 
-  test("an old cctrace (404) becomes a minimal row; closed/other ports don't", async () => {
+  test("a port that can't name itself is not a run: a 404 is any web server", async () => {
     const list = await listLiveInstances(dir, {
       probe: never,
       scanPorts: [9317, 9318, 9319],
       scan: scanOf({ 9317: { kind: "old" }, 9318: { kind: "other" } }),
     });
-    expect(list.length).toBe(1);
-    expect(list[0]).toMatchObject({ port: 9317, pid: 0, project: "" });
+    expect(list).toEqual([]);
   });
 
   test("a swept instance already listed by id is not duplicated", async () => {
@@ -270,10 +269,11 @@ describe("probeInstance", () => {
     } finally { s.stop(); }
   });
 
-  test("404 -> alive (an older cctrace without /api/self)", async () => {
+  test("404 -> alive for an entry without an id (a cctrace before /api/self), dead for one with", async () => {
     const s = serve(() => new Response("Not found", { status: 404 }));
     try {
-      expect(await probeInstance(info({ port: s.port }))).toBe("alive");
+      expect(await probeInstance(info({ port: s.port, id: undefined }))).toBe("alive");
+      expect(await probeInstance(info({ port: s.port, id: "me" }))).toBe("dead");
     } finally { s.stop(); }
   });
 

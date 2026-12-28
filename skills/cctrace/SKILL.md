@@ -92,9 +92,12 @@ with `HTTPS_PROXY="" https_proxy=""` prefixed.
 
 Prints as `Live UI: http://localhost:<port>/trace` (8722 by default — TRAC on a phone keypad; concurrent
 instances land on 8723, 8724, ...). `GET /s/<sid8>` (0.40+) is the short
-session jump — a redirect to `/trace#/session/<sid8>` that lands on that
-session's conversation scrolled to the newest turn (`/s` alone: the newest
-session) — the link a statusline can afford to print.
+session jump, the link a statusline can afford to print: it goes to that
+session at its newest turn, in whichever run has it, live or saved (0.58+; before
+that, a server without the session showed its own newest one). `/s` alone is
+the newest session. `GET /api/where?sid=` answers the same as JSON. Build the
+link from `CCTRACE_SERVER_PORT`, the port this run really got, never from the
+port that was asked for: on a busy host the run walks on to the next free one.
 
 One bar on top: `project / title` (click it for the full project path,
 session id and trace path, and to switch to another live run), the tabs
@@ -146,12 +149,16 @@ Hash routes, for links you hand to a human:
   on the tape cuts a slice; `export` downloads a page holding exactly those
   requests, the small artifact for a bug report.
 - **Runs** (`/dashboard` on any live port): every live and finished run by
-  title, live first, grouped by project, client or day. Past runs open at
+  title, newest first, filtered by text, workspace and account
+  (`#runs?q=&live&ws=&acct=`). Past runs open at
   `/view/<run-id>`. A live row has a two-step **stop** (a capture run ends
   like Ctrl-C and seals its trace). **Storage** shows bytes by state and
   archives. JSON: `/api/instances` (live), `/api/runs` (finished), `/api/store`;
   actions: `POST /api/instances/stop {id[,force]}`, `POST /api/store/archive`
   (`{"dir":...}` for one project, `{"cancel":true}` to stop).
+
+`cctrace account --json` says which account each run spends and what was left
+of its limits.
 
 For an agent the fetchable forms are better than the page:
 `GET /api/session.md?sid=<full-sid>` (transcript),

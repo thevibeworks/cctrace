@@ -29,6 +29,11 @@ import arrowUp from "./lucide/arrow-up.svg" with { type: "text" };
 import arrowDown from "./lucide/arrow-down.svg" with { type: "text" };
 import cornerLeftUp from "./lucide/corner-left-up.svg" with { type: "text" };
 import cornerLeftDown from "./lucide/corner-left-down.svg" with { type: "text" };
+import arrowUpToLine from "./lucide/arrow-up-to-line.svg" with { type: "text" };
+import arrowDownToLine from "./lucide/arrow-down-to-line.svg" with { type: "text" };
+import terminal from "./lucide/terminal.svg" with { type: "text" };
+import flag from "./lucide/flag.svg" with { type: "text" };
+import circleX from "./lucide/circle-x.svg" with { type: "text" };
 import fileText from "./lucide/file-text.svg" with { type: "text" };
 import gitBranch from "./lucide/git-branch.svg" with { type: "text" };
 import brain from "./lucide/brain.svg" with { type: "text" };
@@ -45,5 +50,5 @@ import refreshCw from "./lucide/refresh-cw.svg" with { type: "text" };
 import chevronRight from "./lucide/chevron-right.svg" with { type: "text" };
 
 export const UI_ICONS = Object.fromEntries(
-  Object.entries({ x, zoomIn, zoomOut, scan, panelTopClose, panelTopOpen, panelRightClose, panelRightOpen, panelLeftClose, panelLeftOpen, listTree, listFilter, messagesSquare, chartNoAxesColumn, layoutGrid, ellipsis, play, pause, skipBack, skipForward, maximize, minimize, arrowLeft, arrowRight, chevronsUp, chevronsDown, arrowUp, arrowDown, cornerLeftUp, cornerLeftDown, fileText, gitBranch, brain, copy, check, sun, moon, monitor, eye, eyeOff, search, archive, refreshCw, chevronRight }).map(([name, svg]) => [name, svg.replace('<svg', '<svg class="ui-icon" aria-hidden="true"')]),
+  Object.entries({ x, zoomIn, zoomOut, scan, panelTopClose, panelTopOpen, panelRightClose, panelRightOpen, panelLeftClose, panelLeftOpen, listTree, listFilter, messagesSquare, chartNoAxesColumn, layoutGrid, ellipsis, play, pause, skipBack, skipForward, maximize, minimize, arrowLeft, arrowRight, chevronsUp, chevronsDown, arrowUp, arrowDown, cornerLeftUp, cornerLeftDown, arrowUpToLine, arrowDownToLine, terminal, flag, circleX, fileText, gitBranch, brain, copy, check, sun, moon, monitor, eye, eyeOff, search, archive, refreshCw, chevronRight }).map(([name, svg]) => [name, svg.replace('<svg', '<svg class="ui-icon" aria-hidden="true"')]),
 );

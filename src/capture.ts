@@ -1,6 +1,7 @@
 import { startProxy } from "./proxy";
 import { startMitm } from "./mitm";
 import { ensureCerts, buildCaBundle } from "./certs";
+import type { StreamTap } from "./stream";
 import type { TracePair, TraceStart } from "./types";
 
 export type CaptureMode = "mitm" | "base-url";
@@ -14,6 +15,8 @@ export interface CaptureOptions {
    * eventual pair will have; ignored by static/legacy-node captures.
    */
   onStart?: (start: TraceStart) => void;
+  /** Its reply began to stream: what the live page reads tok/s from. */
+  onStream?: (id: string, tap: StreamTap) => void;
   logAll: boolean;
   cacheDir: string;
   /** Upstream host for base-url mode; MITM reads it from each request. */
@@ -94,6 +97,7 @@ export async function createCapturer(mode: CaptureMode, opts: CaptureOptions): P
       caDir: certs.caDir,
       onPair: opts.onPair,
       onStart: opts.onStart,
+      onStream: opts.onStream,
       logAll: opts.logAll,
       interceptHosts: opts.interceptHosts,
       captureExternal: opts.captureExternal,
@@ -142,6 +146,7 @@ export async function createCapturer(mode: CaptureMode, opts: CaptureOptions): P
     targetHost: opts.targetHost,
     onPair: opts.onPair,
     onStart: opts.onStart,
+      onStream: opts.onStream,
     logAll: opts.logAll,
     retryMs: opts.retryMs,
   });

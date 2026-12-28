@@ -34,6 +34,17 @@ export interface InstanceInfo {
   mode: string;
   startedAt: string; // ISO
   sessionId?: string;
+  /** Every session id this run carried, oldest first: /clear and a nested
+   * `claude -p` start new ones, and a link to any of them must find the run. */
+  sessions?: string[];
+  /** Whose quota it spends: a key off its newest model call (account.ts). */
+  account?: string;
+  /** What each account paid, when the run changed accounts on the way. */
+  spend?: Record<string, { tokens: number; costUsd: number }>;
+  /** What was left of that account's limits at the run's last reply. */
+  quota?: { at: number; limits: Array<{ k: string; pct: number; resetsAt: number }> };
+  /** The cctrace that recorded it. Absent = before 0.58. */
+  version?: string;
   /** CLI being traced: claude | codex | grok. */
   client?: string;
   /** The human's first real prompt, stamped when it appears on the wire —
@@ -271,7 +282,7 @@ export type Probe = (info: InstanceInfo) => Promise<ProbeVerdict>;
 /** What actually answers /api/self on a port. */
 export type SelfProbe =
   | { kind: "self"; info: InstanceInfo } // a 0.10+ cctrace identified itself
-  | { kind: "old" }                      // 404: an older cctrace, no /api/self
+  | { kind: "old" }                      // 404: a pre-0.10 cctrace, or any other web server
   | { kind: "other" }                    // something non-cctrace squats there
   | { kind: "closed" }                   // connection refused — nothing there
   | { kind: "silent" };                  // timeout etc. — inconclusive
@@ -326,7 +337,9 @@ export async function probeInstance(info: InstanceInfo): Promise<ProbeVerdict> {
       // No id on the entry = written pre-0.10; any cctrace answering counts.
       return !info.id || r.info.id === info.id ? "alive" : "dead";
     case "old":
-      return "alive";
+      // Every cctrace that writes an id also answers /api/self, so a 404 on
+      // the port of an entry with one is some other server that took it over.
+      return info.id ? "dead" : "alive";
     case "other":
     case "closed":
       return "dead";
@@ -436,12 +449,10 @@ export async function listLiveInstances(dataDir: string, opts: ListOptions = {})
   await Promise.all(
     scanPorts.filter((p) => !covered.has(p)).map(async (port) => {
       const r = await scan(port);
-      if (r.kind === "self" && !seenIds.has(r.info.id)) {
-        out.push(r.info);
-      } else if (r.kind === "old") {
-        // An older cctrace is serving there but can't identify itself.
-        out.push({ pid: 0, port, project: "", projectPath: "", logFile: "", mode: "", startedAt: "" });
-      }
+      // Only what names itself. A 404 used to be listed as "an older cctrace",
+      // and every web server in the range (a ccx on 8791) became a live run;
+      // the cctrace that old (before 0.10) never served on these ports.
+      if (r.kind === "self" && !seenIds.has(r.info.id)) out.push(r.info);
     }),
   );
   return out.sort(byProjectThenTime);

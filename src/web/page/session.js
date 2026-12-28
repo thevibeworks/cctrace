@@ -130,11 +130,10 @@ function newestMainThread(threads) {
   return mainThread(scoped) || mainThread(threads);
 }
 
-// Resolve a URL key to a thread — shared by the sessions and context
-// views (one key grammar, one resolution): exact key, short key
-// ('<sid8>|<grouping>'), session-id prefix (+ optional sub thread-key),
-// then the newest session's main thread.
-function resolveThreadSel(threads, key, sub) {
+// The thread a URL key names, or null: exact key, short key
+// ('<sid8>|<grouping>'), session-id prefix (+ optional sub thread-key).
+// One key grammar for the session and context views.
+function findThread(threads, key, sub) {
   let sel = null;
   for (const t of threads) if (t.key === key) sel = t;
   if (!sel && key) {
@@ -157,7 +156,78 @@ function resolveThreadSel(threads, key, sub) {
     const st = threads.filter(t => t.sessionId && t.sessionId.lastIndexOf(key, 0) === 0);
     if (st.length) sel = (sub && st.find(t => t.key === sub || shortKeyStr(t.key) === sub)) || mainThread(st);
   }
-  return sel || newestMainThread(threads);
+  return sel;
+}
+// The page's own selection, which may have gone (a purge, a moment before the
+// thread began): then the newest session. A key out of the URL never comes
+// here unresolved; missingKey below catches it first.
+function resolveThreadSel(threads, key, sub) {
+  return findThread(threads, key, sub) || newestMainThread(threads);
+}
+
+// ---- A link to a session this page does not have ----
+// The URL named one session. Showing another in its place is the worst thing
+// this page can do, so it says what happened, finds the run that has the
+// session, and goes there when there is exactly one.
+let missingKey = null;   // the key from the URL that nothing here answers to
+let missingPlaces = null; // where it is: null = still asking
+let dataIn = false;      // the first load landed; before it nothing is missing
+function checkKey(key, sub) {
+  const known = !key || !dataIn || findThread(replay.active ? fullThreads() : getThreads(), key, sub);
+  if (known) { missingKey = null; return true; }
+  if (missingKey !== key) {
+    missingKey = key;
+    missingPlaces = null;
+    askWhere(key);
+  }
+  return false;
+}
+function askWhere(key) {
+  const sid = key.split('|')[0];
+  const done = (list) => {
+    if (missingKey !== key) return;
+    missingPlaces = list;
+    const to = list.filter(p => !p.self);
+    if (list.length === 1 && to.length === 1) { location.replace(placeUrl(to[0], sid)); return; }
+    paintMissing();
+  };
+  if (!/^https?:$/.test(location.protocol)) { done([]); return; }
+  fetch('/api/where?sid=' + encodeURIComponent(sid)).then(r => r.ok ? r.json() : []).then(done).catch(() => done([]));
+}
+function placeUrl(p, sid) {
+  const hash = '#/session/' + encodeURIComponent(sid.length > 8 ? sid : p.sessionId.slice(0, 8));
+  return p.kind === 'live' ? location.protocol + '//' + location.hostname + ':' + Number(p.port) + '/trace' + hash : '/view/' + encodeURIComponent(p.id) + hash;
+}
+function missingHtml() {
+  const sid = missingKey.split('|')[0];
+  const here = META.project ? 'This page is ' + META.project + (location.port ? ', port ' + location.port : '') + '.' : '';
+  const own = missingPlaces && missingPlaces.some(p => p.self);
+  const list = (missingPlaces || []).filter(p => !p.self);
+  // This very run is known to carry it, or nobody is: its first request may
+  // simply not have been sent yet.
+  const next = missingPlaces === null ? 'Looking for the run that has it\u2026'
+    : list.length ? 'More than one session starts with these characters:'
+    : IS_READING ? 'No run on this machine has it.'
+    : own ? 'Its requests are not on this page yet.' : 'No run on this machine has it yet. If it just started, it opens here with its first request.';
+  return '<div class="missing"><h2>Session <span class="mono">' + escapeHtml(sid.slice(0, 13)) + '</span> is not in this run</h2>' +
+    '<p>' + escapeHtml(here) + ' ' + next + '</p>' +
+    (list.length ? '<ul>' + list.map(p => '<li><a href="' + escapeHtml(placeUrl(p, p.sessionId)) + '"><span class="mono">' + escapeHtml(p.sessionId.slice(0, 13)) + '</span> ' +
+      escapeHtml(p.project) + (p.kind === 'live' ? ', live on :' + Number(p.port) : '') + '</a>' + (p.title ? '<div>' + escapeHtml(promptLine(p.title)) + '</div>' : '') + '</li>').join('') + '</ul>' : '') +
+    '<p>' + (pairs.length ? '<a href="#/session">Read this run instead</a> \u00b7 ' : '') + '<a href="/dashboard">All runs</a></p></div>';
+}
+function paintMissing() {
+  if (!missingKey) return;
+  if (view === 'context') { contextEl.innerHTML = missingHtml(); return; }
+  threadsEl.innerHTML = '';
+  sessionChips.innerHTML = '';
+  threadJump.hidden = true;
+  threadParent.hidden = true;
+  convoEl.innerHTML = missingHtml();
+  convoKey = null;
+  convoParts = null;
+  rpBar.classList.add('rp-empty');
+  tailPill.classList.remove('show');
+  document.body.classList.add('is-missing');
 }
 
 // A session's one conversation is "Main session"; when it holds several
@@ -202,7 +272,7 @@ function renderThreadNavigation(threads, selected) {
   threadJump.disabled = !threads.length;
   threadJump.hidden = threads.length < 2;
   threadJump.value = selected ? selected.key : '';
-  threadJump.title = selected ? (selected.label || selected.kind) : 'Jump to thread';
+  threadJump.title = 'Thread';
   const parent = selected && selected.agentOf && byKey.get(selected.agentOf.thread);
   threadParent.hidden = !parent;
   if (parent) {
@@ -210,13 +280,21 @@ function renderThreadNavigation(threads, selected) {
     threadParent.dataset.key = parent.key;
     threadParent.dataset.tuid = selected.agentOf.toolUseId || '';
     threadParent.innerHTML = UI_ICONS.arrowLeft + 'Parent';
-    threadParent.title = 'Back to ' + (parent.kind === 'chat' ? 'main session' : parent.label || parent.kind) + ' at the dispatch';
+    threadParent.title = 'Back to ' + (parent.kind === 'chat' ? 'main session' : parent.label || parent.kind);
     threadParent.setAttribute('aria-label', threadParent.title);
     threadParent.onclick = (e) => { closeThreadDrawer(); return window.jumpToParent(e, threadParent); };
   }
 }
 
 function showSession(key, sub) {
+  // A session that was missing when the link was opened may have begun since.
+  if (missingKey) {
+    const want = missingKey;
+    if (!checkKey(want, sub)) { paintMissing(); return; }
+    key = want;
+    pendingSessionFocus = true;
+  }
+  document.body.classList.remove('is-missing');
   if (replay.active && META.liveBodies === 'folded') {
     const all = fullThreads();
     const selected = resolveThreadSel(all, key || sessionSelKey, sub);

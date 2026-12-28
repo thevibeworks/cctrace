@@ -518,6 +518,18 @@ describe("contextTimeline", () => {
     expect(ev.fromTurns).toBe(24);
     expect(ev.toTurns).toBe(1);
   });
+  test("one compaction is one mark, however long the history takes to grow back", () => {
+    const turns = (n: number) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+    const tl = contextTimeline([24, 1, 3, 5, 7, 30, 4, 6].map((n) => msgPair(turns(n))));
+    expect(tl.steps.map((s: any) => s.mark || "")).toEqual(["", "compact", "", "", "", "", "compact", ""]);
+    expect(tl.events.filter((e: any) => e.kind === "compact").map((e: any) => [e.fromTurns, e.toTurns])).toEqual([[24, 1], [30, 4]]);
+  });
+  test("a cut the session layer reports one request late is still one mark", () => {
+    const turns = (n: number) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+    const pairs = [24, 5, 8, 10].map((n) => msgPair(turns(n)));
+    const tl = contextTimeline(pairs, [{ at: 3, pairId: pairs[2].id, fromTurns: 24, toTurns: 8, mode: "fold" }]);
+    expect(tl.steps.map((s: any) => s.mark || "")).toEqual(["", "compact", "", ""]);
+  });
   test("session-layer compaction labels win over the bare drop rule", () => {
     const long: any[] = [];
     for (let i = 0; i < 12; i++) long.push({ role: "user", content: "p" + i }, { role: "assistant", content: "r" + i });

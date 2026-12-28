@@ -46,6 +46,7 @@ function orow(o) {
     '<span class="ot">' + o.text + '</span>' + (o.state || '') + '</a>';
 }
 function plural(n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); }
+function oneLine(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
 function clip(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '\u2026' : s; }
 
 // An assistant turn with no text block is a pure tool-call turn — the
@@ -216,7 +217,7 @@ function turnRows(t) {
     const addr = place.kind === 'ask' || place.step ? addrStr(place.ord, place.kind === 'ask' ? 0 : place.step) : '';
     const hidden = folded ? L.members.filter(spoken).length - (place.kind === 'ask' ? 0 : 1) : 0;
     const canFold = isHead && L && L.members.filter(spoken).length > (place.kind === 'ask' ? 0 : 1);
-    const foldCtl = canFold ? '<span class="ofold" title="' + (folded ? 'Show' : 'Hide') + ' the steps under this ask">' + (folded ? hidden : '') + UI_ICONS.chevronRight + '</span>' : '';
+    const foldCtl = canFold ? '<span class="ofold">' + (folded ? hidden : '') + UI_ICONS.chevronRight + '</span>' : '';
     const base = { href: threadHash(t.key) + (addr ? '/~' + addr : ''), key: t.key, vi, addr, fold: canFold ? place.ord : null };
     if (turn.role === 'assistant') {
       const p = turn.pairId ? pairOf(turn.pairId) : null;
@@ -232,13 +233,10 @@ function turnRows(t) {
       let raw = '';
       for (const b of turn.blocks || []) if (b && b.type === 'text' && b.text) { raw = String(b.text); break; }
       const gap = convoTime && convoTime.byPair ? convoTime.byPair[turn.pairId] || {} : {};
-      const tip = (raw.length > 60 ? clip(raw, 600) + '\n---\n' : '') +
-        addr + ' \u00b7 ' + (place.kind === 'final' ? 'final answer' : 'step ' + place.step + ' of ' + (L ? L.steps : place.step)) + '\n' +
-        (p ? stepTip(turn, p, gap).split('\n---')[0].split('\n').slice(1).join('\n') : 'unattributed: no captured request matches this reply') +
-        (ci && ci.stopReason && place.kind === 'final' ? '\nstop: ' + ci.stopReason : '') +
-        (errs ? '\n' + errs + ' tool call' + (errs === 1 ? '' : 's') + ' of this step returned an error' : '') +
-        (cc ? '\ncache: ' + cc.title.replace(/^prompt cache: /, '') : '') +
-        (p && p.request.body && p.request.body._cctrace_stub ? '\nrequest body folded; the request that kept the history holds it' : '');
+      // The row had to cut the words, so the tip leads with them.
+      const tip = (raw.length > 60 ? clip(oneLine(raw), 320) + '\n---\n' : '') +
+        (p ? stepTip(turn, p, gap).split('\n---')[0].replace(raw.length > 60 ? '\t' : '\0', ': ') : addr + ', unattributed') +
+        (ci && ci.stopReason && place.kind === 'final' && ci.stopReason !== 'end_turn' ? '\nstopped: ' + ci.stopReason : '');
       html += orow(Object.assign(base, {
         cls: (place.kind === 'final' ? 'orow-final' : 'orow-step') + (isHead ? ' orow-ask' : '') + (turn.pairId && turn.pairId === stepId ? ' picked' : ''),
         pair: turn.pairId, text: stepLabel(turn) || 'Thinking', state: state + foldCtl, tip }));
@@ -247,7 +245,7 @@ function turnRows(t) {
     }
     if (place.said) {
       html += orow(Object.assign(base, { cls: 'orow-said', text: escapeHtml(promptLine(place.said).slice(0, 160)), state: '<span class="os">you</span>',
-        tip: clip(place.said, 600) + '\n---\nyou stepped in while turn ' + addrStr(place.ord) + ' ran' }));
+        tip: clip(oneLine(place.said), 320) }));
       continue;
     }
     // A user-role message. The harness writes some of these itself. The ones
@@ -265,39 +263,34 @@ function turnRows(t) {
       cls: (place.kind === 'ask' ? 'orow-ask' : 'orow-step') + (kind ? ' orow-harness' : ''),
       text: (kind ? '<span class="sys-tag">' + escapeHtml(kind) + '</span> ' : '') + escapeHtml(promptLine(line).slice(0, 160)),
       state: foldCtl,
-      tip: clip(line, 600) + '\n---\n' + addr + ' \u00b7 ' + (kind ? 'written by the harness (' + kind + '), not typed by the human' : 'ask') +
-        (a.ts[vi] ? '\n' + fmtDateTime(new Date(a.ts[vi] * 1000)) : '') +
-        (L ? '\ncame to: ' + plural(L.steps, 'step') + (L.cost > 0 ? ', ' + fmtCost(L.cost) : '') : '') }));
+      tip: clip(oneLine(line), 320) + '\n---' + (kind ? '\nwritten by: the harness' : '') + (a.ts[vi] ? '\nasked: ' + fmtDateTime(new Date(a.ts[vi] * 1000)).slice(5, 16) : '') +
+        (L ? '\nsteps: ' + L.steps + (L.cost > 0 ? '\t\u2248' + fmtCost(L.cost) : '') : '') }));
   }
   // Marks whose position lands past the last turn still render, in order.
   return html + marksAt(vis.length);
 }
 
-// Spelled-out hover summary for a thread: what it is, when it ran,
-// what it used, what went wrong.
+// A thread in one look: what it is, when, what it used, what went wrong.
 function threadTitle(t) {
   const u = t.usage || {};
-  const bits = [t.kind + (t.label ? ' \u00b7 ' + t.label : '')];
-  if (t.firstAt) {
-    bits.push(fmtDateTime(new Date(t.firstAt * 1000)) +
-      (t.lastAt && t.lastAt !== t.firstAt ? ' \u2013 ' + fmtTime(new Date(t.lastAt * 1000)) : ''));
-  }
-  bits.push(u.requests + ' req \u00b7 in ' + fmtCompact(u.input || 0) + ' \u00b7 out ' + fmtCompact(u.output || 0) +
-    (u.cacheRead ? ' \u00b7 cache \u2193' + fmtCompact(u.cacheRead) : ''));
-  if (u.cost) bits.push('est. cost ' + fmtCost(u.cost));
-  const mt = modelTitle(t);
-  if (mt) bits.push('models:\n' + mt);
-  else if (t.model) bits.push('model ' + shortModel(t.model));
-  const et = errTitle(u);
-  if (et) bits.push(et);
-  return bits.join('\n');
+  const names = Object.keys(t.models || {});
+  const day = t.firstAt ? fmtDateTime(new Date(t.firstAt * 1000)).slice(5, 16) : '';
+  const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
+  return tipOf(t.label || (t.kind === 'chat' ? 'Main session' : t.kind), u.cost ? '\u2248' + fmtCost(u.cost) : '', [
+    ['model', names.length > 1 ? names.length + ' models' : t.model ? shortModel(t.model) : ''],
+    ['requests', String(u.requests || 0)],
+    ['prompt', prompt ? fmtCompact(prompt) : '', u.cacheRead ? Math.round(u.cacheRead / prompt * 100) + '% cached' : ''],
+    ['output', u.output ? fmtCompact(u.output) : ''],
+    ['began', day],
+    ['failed', errTitle(u)],
+  ]);
 }
 
 function agentRow(t, stats) {
   const failed = stats && /error/.test(stats);
   return orow({ cls: 'orow-agent', href: threadHash(t.key), addr: UI_ICONS.gitBranch,
     text: escapeHtml(t.label || 'subagent'), state: failed ? '<span class="os err">' + escapeHtml(stats.split(' \u00b7 ').pop()) + '</span>' : '',
-    tip: threadTitle(t) + '\n---\n> opens this subagent\u2019s thread' });
+    tip: threadTitle(t) });
 }
 function threadRow(t, selected, depth, chats) {
   if (t.kind === 'agent' && !selected) return agentRow(t, agentThreadStats[(t.agentOf || {}).toolUseId]);
@@ -306,15 +299,6 @@ function threadRow(t, selected, depth, chats) {
   return orow({ cls: 'orow-thread' + (selected ? ' selected' : '') + (depth ? ' nested' : ''), href: threadHash(t.key),
     addr: t.kind === 'agent' ? UI_ICONS.gitBranch : '', text: escapeHtml(label || t.kind),
     state: errs ? '<span class="os err">' + errs + ' failed</span>' : '', tip: threadTitle(t) });
-}
-
-// Per-model breakdown for a thread's tooltip — one line per model when
-// /model switched mid-thread, undefined for the single-model case.
-function modelTitle(t) {
-  const keys = Object.keys(t.models || {});
-  if (keys.length < 2) return undefined;
-  return keys.map(m => shortModel(m) + ': ' + t.models[m].requests + ' req \u00b7 out ' + fmtCompact(t.models[m].output) +
-    (t.models[m].cost ? ' \u00b7 ' + fmtCost(t.models[m].cost) : '')).join('\n');
 }
 
 // Wire-level model config for a thread's hover: exact ids, the effort
@@ -346,14 +330,9 @@ function pairEffortHtml(p) {
   return eff ? effortHtml(eff.v, eff.title) : '';
 }
 
-// Spelled-out breakdown for an error count — the aggregate chip stays
-// compact, the tooltip says which kind of failure it was.
+// What failed, by kind: "2 requests, 1 tool call".
 function errTitle(u) {
-  const bits = [];
-  if (u.wireErrors) bits.push(u.wireErrors + ' failed request' + (u.wireErrors === 1 ? '' : 's') + ' (no response, HTTP 4xx/5xx, or an in-stream error event)');
-  if (u.truncated) bits.push(u.truncated + ' truncated stream' + (u.truncated === 1 ? '' : 's') + ' (upstream died mid-response)');
-  if (u.toolErrors) bits.push(u.toolErrors + ' failed tool call' + (u.toolErrors === 1 ? '' : 's') + (u.toolUses ? ' of ' + u.toolUses : ''));
-  return bits.join(' \u00b7 ');
+  return [u.wireErrors ? plural(u.wireErrors, 'request') : '', u.truncated ? u.truncated + ' cut off' : '', u.toolErrors ? plural(u.toolErrors, 'tool call') : ''].filter(Boolean).join(', ');
 }
 
 function pctOf(part, whole) {
@@ -532,17 +511,14 @@ function sessTitle(sid, g) {
     if (t.kind !== 'utility') turns += loopCountOf(t);
     for (const m in (t.models || {})) models[m] = 1;
   }
-  const bits = ['session ' + (sid || '(no id on the wire)')];
-  if (t0 !== Infinity) {
-    bits.push(fmtDateTime(new Date(t0 * 1000)) + (t1 && t1 !== t0 ? ' \u2013 ' + fmtTime(new Date(t1 * 1000)) : ''));
-  }
-  bits.push(g.length + ' thread' + (g.length === 1 ? '' : 's') + ' \u00b7 ' + turns + ' turns \u00b7 ' + req + ' req');
-  bits.push('in ' + fmtCompact(inTok) + ' \u00b7 out ' + fmtCompact(outTok) + (cost ? ' \u00b7 est. ' + fmtCost(cost) : ''));
-  const mk = Object.keys(models);
-  if (mk.length) bits.push('models: ' + mk.map(shortModel).join(', '));
-  const et = errTitle(errs);
-  if (et) bits.push(et);
-  return bits.join('\n');
+  return tipOf('Session ' + (sid ? sid.slice(0, 8) : '(no id)'), cost ? '\u2248' + fmtCost(cost) : '', [
+    ['ran', t0 === Infinity ? '' : fmtDateTime(new Date(t0 * 1000)).slice(5, 16), t1 && t1 !== t0 ? 'to ' + fmtTime(new Date(t1 * 1000)).slice(0, 5) : ''],
+    ['threads', String(g.length), plural(turns, 'ask')],
+    ['requests', String(req)],
+    ['tokens', fmtCompact(inTok) + ' in', fmtCompact(outTok) + ' out'],
+    ['models', Object.keys(models).map(shortModel).join(', ')],
+    ['failed', errTitle(errs)],
+  ]);
 }
 
 // A session among several: when it was, and what it opened with.

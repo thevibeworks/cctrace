@@ -15,7 +15,8 @@ meta)` is the same page with the pairs embedded as `window.__PAIRS__`.
     src/web/page.css     the trace page
     src/web/page/*.js    the trace page's script, in this order: state, frame,
                          live, format, requests, route, detail, session, hover,
-                         outline, convo, context, replay, controls, pulse
+                         outline, convo, panes, context, replay, controls, pulse
+    src/web/tip.js, strip.js               the tip, a scrolling strip (both pages)
     src/web/dashboard.css, dashboard.js    the runs page
 
 The files are imported as text, so they embed in `bun build --compile`. The
@@ -42,6 +43,20 @@ Left to right:
   menu: project path, session id, trace path (each copies in full), client,
   start, what the page folded or the server keeps folded, then the other live
   runs, then "All runs".
+- **Account**: whose quota the run spends (`src/account.ts`). The hover has the
+  email and the plan. It is worked out, never asked for:
+  - *Which one*: the organization named in the newest REPLY. The user id in the
+    request is what the client believes, and that is stale after credentials
+    are swapped (15 of 187 recorded runs named the wrong account that way). It
+    only tells the members of one team apart.
+  - *Who that is*: the provider's own answer to the client, email and plan, from
+    Claude Code's bootstrap or Codex's usage poll. Kept in
+    `<data-dir>/accounts.json`, so one run that saw it names all of them; the
+    newest answer stands.
+  - *Shown as* the part of the email before the @; the whole email when two would
+    read the same; with the plan when one login has two organizations. With an
+    API key or a relay there is no account on the wire, so it is the host. An
+    exported page names nobody.
 - **Tabs**: Session, Context, Requests, Runs. The identity has a fixed share
   of the width so the tabs do not move between views.
 - **Totals**: cost, tokens in, tokens out, of the whole run; requests, the
@@ -111,7 +126,23 @@ tokens in and the cached share, tokens out, wall-clock, and only if there are
 any: failed requests, cut-off streams, tool errors, superseded, unplaced. Each
 hover is its breakdown.
 
-**The conversation** (`#convo`), one grid: address margin, 46rem of words.
+**A session that is not here.** An address names one session. When this page
+does not have it, it asks `GET /api/where?sid=`, goes there if exactly one other
+run has it, lists them if several do, and otherwise says "Session deadbeef is
+not in this run". It never shows another session instead. On a live page the
+session may still arrive, and then it opens.
+
+**The jumps** (`#jumps`, `panes.js`), a column right of the text: top, system
+prompt, previous and next ask with the position, final answer, next error with
+the count, latest. Words and keys when the pane is wide enough, glyphs when it
+is not, a row above the live line on a phone. One that leads nowhere is dimmed.
+
+**Pane widths.** The outline, evidence, the balance and the inspector have a
+grip on their edge: drag it, or focus it and use the arrow keys (with Shift for
+bigger steps); double-click resets. Remembered as `cctrace-pane-<id>`.
+
+**The conversation** (`#convo`), one grid: address margin, 46 to 62rem of
+words, beside the outline.
 
 - `Setup`, one line: the system prompt, the tools and the instructions sent
   with the first ask. It opens to all of them.
@@ -127,6 +158,7 @@ hover is its breakdown.
 - Harness notes: one faint line each. The families that repeat every step
   (token budget, terminal caveat, output style, date, a client's status lines)
   are hidden, counted on the facts line, and shown in place from there.
+- `copy` stands at the end of an ask and of an answer, as a word.
 - A result is read inside its call. A long one is bounded and scrolls, with
   its size and `expand`. Edits render as diffs, todos as a list, plans as
   markdown, images at reading size with a lightbox.
@@ -279,8 +311,8 @@ Rows are grouped under the ask they served, the ask linking into Session. Two
 conversations that ran at once are not filed under each other. More than two
 minutes without a request is a hatched line that says how long.
 
-The band: the text filter (url, status, headers, bodies), the categories this
-trace has, then the counted background toggle, earlier runs, select, tail,
+The band (`filtering.md`): the text filter (url, status, headers, bodies), the
+categories this trace has, both kept in the address (`#/requests?q=&cat=`), then the counted background toggle, earlier runs, select, tail,
 clear. Background is telemetry, bootstrap, oauth, MCP registry, count tokens
 and external. It starts hidden, the count names failures among it, the choice
 is `cctrace-background`, and a text filter searches it regardless.
@@ -331,8 +363,8 @@ pairs, elsewhere it holds and offers "back to live". Rules:
 card, drawer, evidence, then the view's own mode, then the selection. It never
 changes the view.
 
-Session: `j` `k` steps, `u` `p` asks, `g` `G` ends, `s` setup, `Enter`
-evidence, `[` outline, `{` `}` sessions, `f` focus. Replay: `Space`, arrows,
+Session: `j` `k` steps, `J` `K` asks, `g` `G` ends, `s` setup, `a` final
+answer, `e` next error, `Enter` evidence, `[` outline, `{` `}` sessions, `f` focus. Replay: `Space`, arrows,
 `[` `]`, `Home` `End`. Context: arrows, `1` `2` `3`. Requests: `j` `k`,
 `Enter`. With a fold focused, `j` `k` walk the folds of its pane.
 
@@ -345,12 +377,22 @@ sideways.
 
 ## The live line
 
-At the bottom of Session on live pages, what the run is doing, read off the
-wire: `Working` (a forwarded request with no reply yet, with that request's
-own model and effort), `Running tools` (the last reply stopped on `tool_use`),
-or `Idle`, each with its elapsed time. At the right the prompt-cache window
-drains against the newest call's TTL. It redraws every second, which is why it
-alone may count down.
+At the bottom of Session on live pages, in slots that keep their place:
+
+1. **State** and its elapsed time: `Working` (forwarded, nothing back yet),
+   `Thinking`, `Writing`, `Calling Edit` (from the stream), `Running tools` (the
+   last reply stopped on `tool_use`), `Idle`.
+2. **Cache**: the prompt-cache window, draining against the newest call's TTL.
+3. **Speed**: while a reply streams, an estimate (`≈721 tok/s`, `src/live-rate.ts`,
+   how far off: `../performance.md`); after it, the figure from the billed
+   tokens. Nothing for a reply whose thinking nobody measured.
+4. **First token** of the call in flight, or of the last one.
+5. **Model** and effort of the call in flight.
+6. **Account**, and the share used of its limits.
+7. The tool that is running, with its object.
+
+It redraws every second, which is why it alone may count down. Only changed
+slots are redrawn, so a hover on one survives.
 
 ## The live wire
 
@@ -358,7 +400,7 @@ alone may count down.
 `loading` first (`{ pairs, bytes }`, 0.51 item 5 — a tiny frame sent
 BEFORE init so the loading shell can state the size of the wait,
 "receiving 480 requests · 71 MB", instead of showing a blank), then
-`init` on connect (`{ pairs, traceBytes, starts }`, the whole state, re-sent
+`init` on connect (`{ pairs, traceBytes, starts, progress }`, the whole state, re-sent
 wholesale when a speculative preload is evicted), `pair` per capture
 (`{ pair, traceBytes }`), `history` when a continuity merge or `--with`
 load lands (`{ pairs }`), `purged` after a select-to-purge (`{ ids }`),
@@ -373,7 +415,11 @@ on `categorizeUrl`). The server holds the open ones (`ingestStart` beside
 `ingest` from createServer), replays them in `init.starts` — always
 present, `[]` when nothing is in flight — so a page connecting
 mid-request still knows, and drops one when the pair with its id lands or
-after 10 minutes. A start is never written to the trace: it is live
+after 10 minutes. `progress` says how far the open calls are,
+`{ calls: { <start id>: { tokens, ttftMs, spanMs, quietMs, phase, tool?, blind? } } }`,
+every 500ms while something streams and a page is connected; the bytes are read
+only then. `pricing` (`{ pricing, pricingAges }`) replaces the page's prices
+when a newer list came in. A start is never written to the trace: it is live
 state, not wire data, so snapshots and `cctrace view` pages say nothing
 about "now" (docs/design/replay-stage.md).
 
@@ -383,17 +429,29 @@ about "now" (docs/design/replay-stage.md).
 registry. The bar names the run THIS server holds and its tabs open it; Runs
 and Storage are the page's own.
 
-One list, one grid for the header and every row: client glyph, title, project,
-ran, requests, tokens, cost, size, ended, actions. The title is the session
+One list, one grid for the header and every row: client glyph, shape, title,
+workspace, account, ran, requests, tokens, cost, size, last, actions. The title is the session
 title, else the first prompt, else the trace file in faint ink. A viewer is
 named by the run that produced its trace, joined on the path. A live row has
-no totals, so those columns say where it is instead ("live on :8722"). A run
+its totals so far, and says where it is ("live :8722"). A run recorded by a
+cctrace before 0.58 has no totals while it is live. A run
 whose trace no carrier holds says `trace gone` and is not a link.
 
-Grouped by project, client or day; the project column leaves when the group
-already says it. Live runs come first in their group, and a group with a live
-run comes before one without. Each group pages by 20. The filter covers title,
-prompt, project, client and session id.
+By time, newest first, a heading per day with its runs and cost; live runs are
+the newest there is. By workspace or by client is a choice, remembered; the
+workspace column leaves when the group already says it. Each group pages by 20.
+
+The band narrows it (`filtering.md`): text (title, prompt, project, client,
+account, session id), `live`, and a strip of the workspaces with their counts.
+The accounts stand in the bar, each with a meter per limit, ink when it is
+nearly spent; a press shows only its runs. The whole state is in the address.
+
+Account of a run: `account` in its registry entry, the key off its newest model
+call, and `spend` with each one's share when the run changed accounts ("alpha +1"
+in the row, both in the hover; the totals in the bar count each share where it
+was spent). Runs before 0.58 get theirs from the background process that also
+fills in shapes, by their first call; a live run of an older cctrace is read off
+its trace, once.
 
 A refresh that can't reach its server keeps the last picture and says so.
 

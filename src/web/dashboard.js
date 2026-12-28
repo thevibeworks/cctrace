@@ -2,21 +2,26 @@
 // and containers sharing this data dir. Loaded as text by src/dashboard.ts,
 // which prepends UI, ICONS, CLIENT_WIRE, clientLabel and promptLine.
 //
-// One list, one grouping: "live" is a state on the row, not a section. A
-// group with a live run comes first, and the live run comes first in it.
+// One list, newest first. "live" is a state on the row, not a section: a live
+// run is the newest thing there is. What narrows the list (words, live, a
+// workspace, an account) is always in view, says how many runs are behind it,
+// and is in the URL (docs/design/filtering.md).
 //
 // Values from the registry (prompts, titles, project names) are wire or user
 // derived and hostile: every row is built through textContent. The only
 // innerHTML is our own icon glyphs.
 
-var GROUP_STEP = 20;
-var groupBy = localStorage.getItem('cctrace-dash-group') || 'project';
-if (['project', 'client', 'day'].indexOf(groupBy) < 0) groupBy = 'project';
+var GROUP_STEP = { day: 60, project: 20, client: 20 };
+// A new key: before 0.58 the list opened by project, and a stored "project"
+// may only mean that nobody had chosen.
+var groupBy = localStorage.getItem('cctrace-dash-order') || 'day';
+if (['project', 'client', 'day'].indexOf(groupBy) < 0) groupBy = 'day';
 var lastPast = null;
 var lastLive = null;
 var lastSelf = null;
 var query = '';
 var liveOnly = false;
+var picked = { ws: [], acct: [] };   // workspace names, account names
 // Keyed by group key / project dir, both of which are user paths: plain
 // objects would let one named __proto__ write nowhere.
 var shown = Object.create(null);   // group key -> rows that group is showing
@@ -118,7 +123,9 @@ function traceName(i) { return i.logFile ? String(i.logFile).split('/').pop() : 
 
 // ---- the list ----
 function isViewer(i) { return i.mode === 'view' || i.mode === 'tail'; }
-function runTime(i) { return (i._live ? i.startedAt : (i.endedAt || i.startedAt)) || ''; }
+// A live run is happening now, whenever it began.
+function runTime(i) { return i._live ? '9' + (i.startedAt || '') : (i.endedAt || i.startedAt || ''); }
+function runDay(i) { return i._live ? new Date().toISOString() : runTime(i); }
 function allRuns() {
   var out = [];
   var k;
@@ -126,11 +133,51 @@ function allRuns() {
   for (k = 0; k < (lastPast || []).length; k++) { lastPast[k]._live = false; out.push(lastPast[k]); }
   return out;
 }
-function matchesRun(i) {
-  if (liveOnly && !i._live) return false;
-  if (!query) return true;
-  return [i.project, i.projectPath, i.client, clientLabel(i.client, CLIENT_WIRE), i.title, i.firstPrompt, i.sessionId]
-    .join(' ').toLowerCase().indexOf(query) !== -1;
+// Who paid for a run, the newest account first (src/account.ts).
+function acctsOf(i) { return isViewer(i) ? [] : i.accounts || []; }
+// Every filter on its own, so a chip can count what it would show under the
+// others.
+var FILTERS = {
+  q: function (i) {
+    return !query || [i.project, i.projectPath, i.client, clientLabel(i.client, CLIENT_WIRE), i.title, i.firstPrompt, i.sessionId, (i.sessions || []).join(' '), acctsOf(i).map(function (a) { return a.name + ' ' + a.email; }).join(' ')]
+      .join(' ').toLowerCase().indexOf(query) !== -1;
+  },
+  live: function (i) { return !liveOnly || !!i._live; },
+  ws: function (i) { return !picked.ws.length || picked.ws.indexOf(projectName(i)) !== -1; },
+  acct: function (i) { return !picked.acct.length || acctsOf(i).some(function (a) { return picked.acct.indexOf(a.name) !== -1; }); }
+};
+function matchesRun(i, but) {
+  for (var k in FILTERS) if (k !== but && !FILTERS[k](i)) return false;
+  return true;
+}
+function filtering() { return !!(query || liveOnly || picked.ws.length || picked.acct.length); }
+// One press shows only this; pressed again, everything. With a modifier it is
+// added to what is chosen, or taken out.
+function pick(kind, value, add) {
+  var had = picked[kind].indexOf(value) !== -1;
+  if (add) picked[kind] = had ? picked[kind].filter(function (v) { return v !== value; }) : picked[kind].concat(value);
+  else picked[kind] = had && picked[kind].length === 1 ? [] : [value];
+  filtersChanged();
+}
+function filtersChanged() {
+  shown = Object.create(null);
+  var q = new URLSearchParams();
+  if (query) q.set('q', query);
+  if (liveOnly) q.set('live', '1');
+  picked.ws.forEach(function (v) { q.append('ws', v); });
+  picked.acct.forEach(function (v) { q.append('acct', v); });
+  var s = q.toString();
+  history.replaceState(null, '', location.pathname + '#runs' + (s ? '?' + s : ''));
+  renderRuns();
+}
+function readFilters() {
+  var at = location.hash.indexOf('?');
+  if (location.hash.indexOf('#runs') !== 0) return;
+  var q = new URLSearchParams(at < 0 ? '' : location.hash.slice(at + 1));
+  query = (q.get('q') || '').toLowerCase();
+  liveOnly = q.get('live') === '1';
+  picked = { ws: q.getAll('ws'), acct: q.getAll('acct') };
+  $id('run-filter').value = query;
 }
 function dayKey(iso) {
   var d = new Date(iso);
@@ -144,17 +191,17 @@ function dayLabel(iso) {
   var now = new Date();
   if (key === dayKey(now.toISOString())) return 'Today';
   if (key === dayKey(new Date(now.getTime() - 86400000).toISOString())) return 'Yesterday';
-  return key;
+  return new Date(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 function groupKey(i) {
   if (groupBy === 'client') return i.client || 'claude';
   if (groupBy === 'project') return i.projectPath || i.project || '(unknown)';
-  return dayKey(runTime(i));
+  return dayKey(runDay(i));
 }
 function groupLabel(i) {
   if (groupBy === 'client') return clientLabel(i.client, CLIENT_WIRE);
   if (groupBy === 'project') return projectName(i);
-  return dayLabel(runTime(i));
+  return dayLabel(runDay(i));
 }
 
 // Two-step, because the graceful path still ENDS somebody's session: the
@@ -227,8 +274,8 @@ function copyButton(path) {
 
 // One grid for the header and every row, so a column is a column. The
 // project column goes when the group already says it.
-var COLUMNS = [['', 'r-mark'], ['Shape', 'r-shape'], ['Run', 'r-title'], ['Project', 'r-proj'], ['Ran', 'r-num r-ran'], ['Requests', 'r-num r-req'],
-  ['Tokens', 'r-num r-tok'], ['Cost', 'r-num r-cost'], ['Size', 'r-num r-size'], ['Ended', 'r-num r-when'], ['', 'r-act']];
+var COLUMNS = [['', 'r-mark'], ['Shape', 'r-shape'], ['Run', 'r-title'], ['Workspace', 'r-proj'], ['Account', 'r-acct'], ['Ran', 'r-num r-ran'], ['Requests', 'r-num r-req'],
+  ['Tokens', 'r-num r-tok'], ['Cost', 'r-num r-cost'], ['Size', 'r-num r-size'], ['Last', 'r-num r-when'], ['', 'r-act']];
 function headRow() {
   var row = el('div', 'run run-head');
   for (var k = 0; k < COLUMNS.length; k++) row.appendChild(el('span', COLUMNS[k][1], COLUMNS[k][0]));
@@ -238,7 +285,7 @@ function runRow(i) {
   var live = !!i._live;
   var openable = live || (i.traceExists !== false && i.id);
   var tracePath = i.traceCarrier || i.logFile;
-  var row = el(openable ? 'a' : 'div', 'run' + (live ? ' is-live' : '') + (openable ? '' : ' gone'));
+  var row = el(openable ? 'a' : 'div', 'run' + (live && !isViewer(i) ? ' is-live' : '') + (openable ? '' : ' gone'));
   var cell = function (cls, text, tip) {
     var c = el('span', cls, text);
     if (tip) c.title = tip;
@@ -252,38 +299,41 @@ function runRow(i) {
   var name = runTitle(i);
   cell('r-title' + (name ? '' : ' r-none'), name || traceName(i) || 'No prompt recorded');
   cell('r-proj', projectName(i), projectParts(i).full);
+  var paid = acctsOf(i);
+  var acct = cell('r-acct', paid.length ? paid[0].name + (paid.length > 1 ? ' +' + (paid.length - 1) : '') : '');
+  if (paid.length > 1) acct.title = 'Accounts\t' + paid.length + paid.map(function (a) { return '\n' + a.name + ': $' + a.costUsd.toFixed(2); }).join('');
   var t0 = Date.parse(i.startedAt), t1 = live ? Date.now() : Date.parse(i.endedAt);
   cell('r-num r-ran', span(t1 - t0));
+  // Whatever the registry knows. A run recorded before 0.58 has its totals
+  // only once it has ended.
+  cell('r-num r-req', i.pairs > 0 ? i.pairs.toLocaleString() : '', i.messages > 0 ? plural(i.messages, 'model call') : '');
+  cell('r-num r-tok', tok((i.tokensIn || 0) + (i.tokensOut || 0)), i.tokensIn ? 'Tokens\nprompt: ' + tok(i.tokensIn) + '\noutput: ' + (tok(i.tokensOut) || '0') : '');
+  cell('r-num r-cost', i.costUsd > 0.005 ? '$' + i.costUsd.toFixed(2) : '');
   var act = el('span', 'r-act');
+  var facts = [name || traceName(i), '---', 'path: ' + projectParts(i).full];
+  if (i.sessionId) facts.push('session: ' + String(i.sessionId).slice(0, 8));
   if (live) {
-    // A live run has no totals yet; it has a place.
-    var at = cell('r-live');
+    cell('r-num r-size', '');
+    var at = cell('r-num r-when r-live');
     at.appendChild(el('span', 'live-dot'));
-    at.appendChild(document.createTextNode((isViewer(i) ? 'viewer' : 'live') + ' on '));
-    at.appendChild(el('span', 'mono', ':' + i.port));
-    if (i.self) at.appendChild(el('span', 'r-self', 'this server'));
-    cell('r-num r-when', 'since ' + hm(i.startedAt).slice(6), hm(i.startedAt));
+    at.appendChild(document.createTextNode((isViewer(i) ? 'viewer' : 'live') + ' :' + i.port));
     // The sibling's TRACE view: its root would redirect back to a dashboard.
     row.href = 'http://' + location.hostname + ':' + Number(i.port) + '/trace';
     var asked = i.id ? stopping[i.id] : 0;
     if (asked) act.appendChild(el('span', 'pending', 'stopping\u2026'));
     if (i.id) act.appendChild(stopButton(i, asked && Date.now() - asked > FORCE_AFTER_MS));
-    row.title = [name, projectParts(i).full, i.logFile, i.sessionId ? 'session ' + i.sessionId : '',
-      i.pid ? 'cctrace pid ' + i.pid + (i.agentPid ? ', agent pid ' + i.agentPid : '') : ''].filter(Boolean).join('\n');
+    facts.push('since: ' + hm(i.startedAt), 'port: ' + i.port + (i.self ? '\tthis page' : ''), 'cctrace: ' + (i.version || 'before 0.58'));
   } else {
-    // Whatever the tombstone knows; an old one just shows less.
-    cell('r-num r-req', i.pairs > 0 ? i.pairs.toLocaleString() : '', i.messages > 0 ? plural(i.messages, 'model call') : '');
-    cell('r-num r-tok', tok((i.tokensIn || 0) + (i.tokensOut || 0)), (tok(i.tokensIn) || '0') + ' in, ' + (tok(i.tokensOut) || '0') + ' out');
-    cell('r-num r-cost', i.costUsd > 0.005 ? '$' + i.costUsd.toFixed(2) : '');
-    if (openable) cell('r-num r-size', bytes(i.traceBytes), /\.(zst|gz)$/.test(tracePath || '') ? 'on disk, compressed' : 'on disk');
-    else cell('r-num r-size', 'trace gone', 'No file on this host carries this run\u2019s trace');
-    cell('r-num r-when', hm(i.endedAt), 'started ' + hm(i.startedAt));
+    if (openable) cell('r-num r-size', bytes(i.traceBytes));
+    else cell('r-num r-size', 'gone', 'No trace file on this host');
+    cell('r-num r-when', groupBy === 'day' ? hm(i.endedAt).slice(6) : hm(i.endedAt));
+    facts.push('ran: ' + hm(i.startedAt) + '\tto ' + hm(i.endedAt).slice(6));
     if (openable) {
       row.href = '/view/' + encodeURIComponent(i.id);
       if (tracePath) act.appendChild(copyButton(tracePath));
     }
-    row.title = [name, projectParts(i).full, tracePath, i.sessionId ? 'session ' + i.sessionId : ''].filter(Boolean).join('\n');
   }
+  row.title = facts.join('\n');
   row.appendChild(act);
   return row;
 }
@@ -293,20 +343,94 @@ function skeleton(box, n) {
   for (var k = 0; k < n; k++) box.appendChild(el('div', 'sk'));
 }
 
-function paintTotals() {
-  var live = (lastLive || []).length, past = (lastPast || []).length;
-  var bar = $id('totals');
-  bar.textContent = live + ' live, ' + past.toLocaleString() + ' recorded';
-  bar.title = 'Finished runs are kept in the registry for 30 days';
-  $id('live-n').textContent = String(live);
+// ---- the filters ----
+function chip(text, n, on, onpress, live) {
+  var b = el('button', 'chip' + (n ? '' : ' none'));
+  b.setAttribute('aria-pressed', String(!!on));
+  if (live) b.appendChild(el('i', 'live-dot'));
+  b.appendChild(document.createTextNode(text + ' '));
+  b.appendChild(el('span', 'n', n.toLocaleString()));
+  b.onclick = onpress;
+  return b;
+}
+// The workspaces, in the order the list has them: the one that was busy last
+// comes first. The number is how many runs a press would leave.
+function paintPlaces(sorted) {
+  var box = $id('places'), left = box.scrollLeft;
+  var names = [], at = Object.create(null);
+  sorted.forEach(function (i) {
+    var name = projectName(i);
+    if (!at[name]) { at[name] = { n: 0, live: 0, full: projectParts(i).full }; names.push(name); }
+    if (i._live && !isViewer(i)) at[name].live++;
+    if (matchesRun(i, 'ws')) at[name].n++;
+  });
+  box.textContent = '';
+  var all = chip('All', sorted.filter(function (i) { return matchesRun(i, 'ws'); }).length, !picked.ws.length, function () { picked.ws = []; filtersChanged(); });
+  all.className += ' strip-all';
+  box.appendChild(all);
+  names.forEach(function (name) {
+    var c = chip(name, at[name].n, picked.ws.indexOf(name) !== -1, function (ev) { pick('ws', name, ev.metaKey || ev.ctrlKey || ev.shiftKey); }, at[name].live);
+    c.title = at[name].full + (at[name].live ? '\nlive: ' + at[name].live : '') + '\n---\n> Ctrl or Cmd adds it';
+    box.appendChild(c);
+  });
+  settleStrip(box, left);
+}
+// The accounts with what is left of each, off the newest reply any run of
+// theirs got. A limit whose reset has passed is empty again.
+function paintAccounts(sorted) {
+  var box = $id('accts'), ids = [], by = Object.create(null);
+  sorted.forEach(function (i) {
+    acctsOf(i).forEach(function (s, n) {
+      var a = by[s.id];
+      if (!a) { a = by[s.id] = { name: s.name, email: s.email, plan: s.plan, live: 0, liveIn: [], quota: null, cost: 0, runs: 0 }; ids.push(s.id); }
+      a.runs++;
+      a.cost += s.costUsd;
+      if (n) return; // the limits and "live" are the newest account's
+      if (i._live) { a.live++; if (a.liveIn.indexOf(projectName(i)) === -1) a.liveIn.push(projectName(i)); }
+      if (i.quota && (!a.quota || i.quota.at > a.quota.at)) a.quota = i.quota;
+    });
+  });
+  box.textContent = '';
+  ids.forEach(function (id) {
+    var a = by[id], b = el('button', 'acc');
+    b.setAttribute('aria-pressed', String(picked.acct.indexOf(a.name) !== -1));
+    b.appendChild(el('b', '', a.name));
+    var tip = [a.name + '\t$' + a.cost.toFixed(2)];
+    if (a.email) tip.push(a.email);
+    if (a.plan) tip.push('plan: ' + a.plan);
+    ((a.quota && a.quota.limits) || []).forEach(function (l) {
+      var pct = l.resetsAt && l.resetsAt < Date.now() ? 0 : l.pct;
+      var m = el('span', 'lim' + (pct >= 90 ? ' full' : ''), l.k);
+      var bar = el('i');
+      bar.setAttribute('style', '--p:' + Math.min(100, pct) + '%');
+      m.appendChild(bar);
+      m.appendChild(document.createTextNode(pct + '%'));
+      b.appendChild(m);
+      tip.push(l.k + ' limit: ' + pct + '%' + (l.resetsAt > Date.now() ? '\tresets ' + hm(new Date(l.resetsAt).toISOString()) : ''));
+    });
+    tip.push('runs: ' + a.runs + (a.live ? '\t' + a.live + ' live' : ''));
+    if (a.live) tip.push('live in: ' + a.liveIn.slice(0, 3).join(', ') + (a.liveIn.length > 3 ? ' +' + (a.liveIn.length - 3) : ''));
+    b.title = tip.join('\n');
+    b.onclick = function (ev) { pick('acct', a.name, ev.metaKey || ev.ctrlKey || ev.shiftKey); };
+    box.appendChild(b);
+  });
+}
+function paintFilters(sorted) {
+  $id('live-n').textContent = String(sorted.filter(function (i) { return i._live && matchesRun(i, 'live'); }).length);
+  $id('live-only').setAttribute('aria-pressed', String(liveOnly));
+  $id('clear-filters').hidden = !filtering();
+  paintPlaces(sorted);
+  paintAccounts(sorted);
 }
 
 function renderRuns() {
   var box = $id('runs');
   if (lastLive === null && lastPast === null) return skeleton(box, 16);
-  paintTotals();
   var all = allRuns();
   markAmbiguous(all);
+  var newest = function (a, b) { return String(runTime(b)).localeCompare(String(runTime(a))); };
+  all.sort(newest);
+  paintFilters(all);
   box.textContent = '';
   box.className = 'list by-' + groupBy;
   if (!all.length) {
@@ -315,16 +439,17 @@ function renderRuns() {
       : 'No runs recorded. Start one with: cctrace'));
     return;
   }
-  var newest = function (a, b) { return String(runTime(b)).localeCompare(String(runTime(a))); };
-  var liveFirst = function (a, b) { return !a._live !== !b._live ? (a._live ? -1 : 1) : newest(a, b); };
-  var list = all.filter(matchesRun).sort(liveFirst);
+  var list = all.filter(function (i) { return matchesRun(i); });
   if (!list.length) {
-    box.appendChild(el('div', 'empty', liveOnly && !query ? 'Nothing is live right now' : 'No runs match this filter'));
+    var none = el('div', 'empty', liveOnly && !query && !picked.ws.length && !picked.acct.length ? 'Nothing is live right now. ' : 'No run matches all of these filters. ');
+    var clear = el('button', 'btn', 'clear them');
+    clear.onclick = clearFilters;
+    none.appendChild(clear);
+    box.appendChild(none);
     return;
   }
   box.appendChild(headRow());
-  // The sorted list decides the group order too: a group with a live run
-  // comes first, then the group that was busy last.
+  // The sorted list decides the group order too: what was busy last leads.
   var groups = [], byKey = Object.create(null);
   for (var k = 0; k < list.length; k++) {
     var key = groupKey(list[k]);
@@ -337,18 +462,20 @@ function renderRuns() {
     var gl = el('span', 'gl', grp.label);
     if (groupBy === 'project') gl.title = projectParts(grp.first).full;
     gh.appendChild(gl);
-    gh.appendChild(el('span', 'gn', plural(grp.items.length, 'run')));
+    var spent = grp.items.reduce(function (n, i) { return n + (i.costUsd || 0); }, 0);
+    gh.appendChild(el('span', 'gn', plural(grp.items.length, 'run') + (spent > 0.005 ? ', $' + spent.toFixed(2) : '')));
     box.appendChild(gh);
     // Paging is per GROUP: one busy project must not spend the whole page.
-    var cap = shown[grp.key] || GROUP_STEP;
+    var step = GROUP_STEP[groupBy];
+    var cap = shown[grp.key] || step;
     for (var m = 0; m < grp.items.length && m < cap; m++) box.appendChild(runRow(grp.items[m]));
     if (grp.items.length > cap) {
       var hidden = grp.items.length - cap;
-      var more = el('button', 'more', hidden + ' more, show ' + Math.min(GROUP_STEP, hidden));
+      var more = el('button', 'more', hidden + ' more, show ' + Math.min(step, hidden));
       more.dataset.key = grp.key;
       more.onclick = function (ev) {
         var k2 = ev.currentTarget.dataset.key;
-        shown[k2] = (shown[k2] || GROUP_STEP) + GROUP_STEP;
+        shown[k2] = (shown[k2] || GROUP_STEP[groupBy]) + GROUP_STEP[groupBy];
         renderRuns();
       };
       box.appendChild(more);
@@ -660,8 +787,10 @@ function dashboardRoute() {
     if (x[1]) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
 }
-window.addEventListener('hashchange', dashboardRoute);
+window.addEventListener('hashchange', function () { dashboardRoute(); readFilters(); renderRuns(); });
 dashboardRoute();
+readFilters();
+wireStrip($id('places'));
 
 var MENUS = [[$id('who-btn'), $id('who-menu')], [$id('actions-toggle'), $id('act-menu')]];
 function closeMenus(but) {
@@ -682,9 +811,16 @@ document.addEventListener('click', function (e) {
 });
 document.addEventListener('keydown', function (e) {
   var typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
-  if (e.key === 'Escape') { if (typing) e.target.blur(); closeMenus(); return; }
+  if (e.key === 'Escape') {
+    var open = MENUS.some(function (m) { return m[1].classList.contains('open'); });
+    closeMenus();
+    if (typing) e.target.blur();
+    else if (!open && filtering()) clearFilters();
+    return;
+  }
   if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === '/' && location.hash !== '#store') { $id('run-filter').focus(); e.preventDefault(); }
+  if ((e.key === '[' || e.key === ']') && location.hash !== '#store') stepPlace(e.key === ']' ? 1 : -1);
   var dir = e.key === 'j' ? 1 : e.key === 'k' ? -1 : 0;
   if (dir) {
     var rows = Array.prototype.slice.call(document.querySelectorAll('a.run'));
@@ -708,16 +844,22 @@ themeButton.onclick = function () {
 };
 $id('run-filter').oninput = function (ev) {
   query = ev.target.value.trim().toLowerCase();
-  shown = Object.create(null);
-  renderRuns();
+  filtersChanged();
 };
-var liveChip = $id('live-only');
-liveChip.onclick = function () {
-  liveOnly = !liveOnly;
-  liveChip.setAttribute('aria-pressed', String(liveOnly));
-  shown = Object.create(null);
-  renderRuns();
-};
+$id('live-only').onclick = function () { liveOnly = !liveOnly; filtersChanged(); };
+function clearFilters() {
+  query = ''; liveOnly = false; picked = { ws: [], acct: [] };
+  $id('run-filter').value = '';
+  filtersChanged();
+}
+$id('clear-filters').onclick = clearFilters;
+// The next or previous workspace, from anywhere on the page.
+function stepPlace(dir) {
+  var names = Array.prototype.slice.call($id('places').querySelectorAll('.chip')).filter(function (c) { return !c.classList.contains('none'); });
+  var at = names.findIndex(function (c) { return c.getAttribute('aria-pressed') === 'true'; });
+  var next = names[at + dir];
+  if (next) next.onclick({});
+}
 var grp = $id('grp');
 function paintGrp() {
   var bs = grp.querySelectorAll('button');
@@ -727,7 +869,7 @@ grp.onclick = function (ev) {
   var g = ev.target && ev.target.dataset && ev.target.dataset.g;
   if (!g) return;
   groupBy = g;
-  localStorage.setItem('cctrace-dash-group', g);
+  localStorage.setItem('cctrace-dash-order', g);
   paintGrp();
   shown = Object.create(null);
   renderRuns();

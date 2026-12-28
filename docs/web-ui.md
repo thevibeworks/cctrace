@@ -9,7 +9,8 @@ The top line says what you are looking at (`project / title`, the client's
 mark, live or saved), where you are (Session, Context, Requests, Runs) and what
 the run came to (cost, tokens, requests). Click the title for the project path,
 the session id and the trace path, each copied with a click, and for the other
-runs that are live right now. The `...` menu holds the theme, a mask for
+runs that are live right now. The label after it is the account whose quota the
+run spends. The `...` menu holds the theme, a mask for
 screen sharing, downloads (transcript, requests, an offline page, the wire
 spec) and the actions that rewrite the trace.
 
@@ -25,6 +26,9 @@ per step: "Read 4 files, ran 2 commands", then errors, cost and time. Click a
 line to see the calls and their results. The final answer is always in full,
 with a line under it for what the ask came to.
 
+- The column to the right of the text jumps: top, system prompt, previous and
+  next ask, final answer, next error, latest. The letters are their keys.
+- Drag the edge of any side panel to resize it. Double-click puts it back.
 - Click the number in the margin, or press `Enter`, and the request behind
   that step opens beside the text.
 - `Setup` at the top opens to the system prompt, the tools and your project
@@ -53,7 +57,7 @@ of more than two minutes with nothing on the wire.
 
 Telemetry, startup, sign-in, registry and token-count requests start hidden;
 the line above the table says how many and shows them. The filter searches
-urls, headers and bodies, hidden ones included. Click a row for its timing,
+urls, headers and bodies, hidden ones included, and stays in the link. Click a row for its timing,
 headers, bodies and conversation. **Timing** says where the call's time went, and
 how much of it was cctrace ([performance](performance.md)).
 
@@ -86,19 +90,26 @@ extends. Estimates wear `≈` and never replace what the provider reported.
 ## Runs
 
 `/dashboard`, on any live port, lists every live and finished run on this data
-dir by what it was about, live first, grouped by project, client or day. Click
-one to open it. `stop` ends a live run (it asks twice) and still seals its
-trace. **Storage** shows what the traces weigh and archives them.
+dir by what it was about, newest first. Click one to open it. The strip above
+the list has your workspaces: click one to see only its runs, Ctrl- or
+Cmd-click to add another, click it again for all. `[` and `]` step through them.
+The names in the bar are your accounts, with what is used of their 5-hour and
+7-day limits; click one for its runs, hover for the email and the plan. There is
+nothing to set up: every reply says which account it was charged to. What you
+filtered by is in the link. `stop` ends a live run (it asks twice) and still
+seals its trace. **Storage** shows what the traces weigh and archives them.
 
 ## Keyboard
 
 `?` shows every key. `/` finds, `Esc` closes the innermost thing. In Session:
-`j` `k` steps, `u` `p` asks, `g` `G` top and bottom, `s` setup, `f` focus.
+`j` `k` steps, `J` `K` asks, `g` `G` top and bottom, `s` system prompt, `a` final
+answer, `e` next error, `f` focus.
 
 ## Also
 
 - **Estimated cost** -- every messages request shows an estimated USD cost
-  (live models.dev pricing with an embedded offline fallback, cache
+  (Anthropic's own price list as Claude Code receives it, then models.dev, then
+  a table built in; web searches included; cache
   read/write TTLs priced separately; Fable 5.1 / Mythos 5.1 read the
   cache at 0.025x, Fable 5.2 / Mythos 5.2 are $8/$40 with 0.025x reads,
   Opus 5.5 is $4/$20 with 0.05x reads, Sonnet 5 is $2/$10 and Sonnet 5.5
@@ -122,8 +133,13 @@ trace. **Storage** shows what the traces weigh and archives them.
 - **Offline snapshots** -- the saved `.html` embeds the full trace and renders
   the same UI with no server.
 - **Live line** -- at the bottom of a live session: what the run is doing now
-  (working, running tools, idle), the model and effort of the request in
-  flight, and how long the prompt cache still holds.
+  (thinking, writing, which tool), how long the prompt cache still holds, how
+  fast the reply comes (`≈` while it streams, see
+  [performance](performance.md)), how soon it began, the model, and what the
+  account has used of its limits.
+- **A link to a session** -- `/s/<session id>` on any running cctrace opens
+  that session, in whichever run has it, live or saved. If none has it, the
+  page says so.
 - **Stays fresh** -- a daily background check against npm (never blocks
   startup, fail-soft) offers new releases with an `upgrade now? [y/N]`
   prompt on interactive runs; declining snoozes that version. The `...` menu

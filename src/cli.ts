@@ -5,7 +5,7 @@ import { mkdirSync, existsSync, unlinkSync, writeFileSync, statSync, readFileSyn
 import { spawn, type ChildProcess } from "child_process";
 import { createServer, renderSnapshot, verifySnapshot } from "./server";
 import { bindOptions, bindTo, type BindOptions } from "./guard";
-import { fillShapes } from "./shapes";
+import { fillShapes, liveAccount } from "./shapes";
 import { createCapturer, traceIdentityEnv, bypassHostEnv, type CaptureMode, type Capturer } from "./capture";
 import { isNativeBinary, resolveClaudeBashWrapper } from "./detect";
 import { ensureCerts, migrateCaDir, buildInterceptSet } from "./certs";
@@ -13,7 +13,7 @@ import { parseCliArgs, CliUsageError, captureTuning, perfMode } from "./args";
 import { loadPriorPairs, loadTraceFiles, newestPriorSessionId, readTracePairs, tracePairs, partsOnce, runFiles, runDiskBytes, isPart, type TraceParseStats } from "./history";
 import { parseWindow, runInWindow, foldRuns, createScanFold } from "./insights";
 import { CATALOG_FORMAT, createSpecAccumulator, diffSpecCatalogs, renderSpecDiff, renderSpecMarkdown } from "./spec";
-import { extractSessionId } from "./summarize";
+import { extractSessionId, fmtCompact } from "./summarize";
 import { termWrite, muteTerm, unmuteTerm } from "./termlog";
 import { writeView, resolveView, resolveTraceFiles, applySlice, followTrace, listTraceInfos, peekTrace, findTraceCarrier, truncationNotice, traceSizes, ViewError, VIEW_BYTES, type ViewOpts } from "./view";
 import { planTitles, setTitle, cleanTitle, titleFor, titleLookup, mainSessionId, type TitleJob } from "./title";
@@ -30,7 +30,9 @@ import {
   versionWithCommit, selfExecArgv, IS_COMPILED,
 } from "./version";
 import type { PageMeta } from "./ui";
-import { pricingCatalog, refreshPricingCache } from "./pricing-catalog";
+import { officialPrices, pricingAges, pricingCatalog, refreshPricingCache, saveOfficialPrices } from "./pricing-catalog";
+import { accountOf, accountTotals, learnAccount, quotaOf, readAccounts } from "./account";
+import type { StreamTap } from "./stream";
 import {
   planClean, applyClean, planMerge, applyMerge, planCompress, applyCompress,
   planPurge, applyPurge, purgePairsById, human, archiveTrace, planStaleSweep, sweepOrphanTmps, type MergeProgress, type ArchiveStamp, type FailedFile,
@@ -341,7 +343,7 @@ async function runView(args: string[]): Promise<boolean> {
       });
       return true;
     }
-    const result = await writeView(target, logDir, { pricing: pricingCatalog(DATA_DIR) }, { slice: parsed.values.slice as string | undefined, projectPath: viewProjectRoot(dirs), read });
+    const result = await writeView(target, logDir, { pricing: pricingCatalog(DATA_DIR), pricingAges: pricingAges(DATA_DIR) }, { slice: parsed.values.slice as string | undefined, projectPath: viewProjectRoot(dirs), read });
     log(`Rebuilt ${result.pairs.length} pairs from ${result.sources.join(", ")}`, C.cyan);
     if (result.truncated || result.folded) log(truncationNotice(result), result.folded ? C.dim : C.yellow);
     for (const w of result.warnings) log(`warning: ${w}`, C.yellow);
@@ -543,6 +545,7 @@ async function serveView(target: string, dirs: TraceDirs, opts: { port: number; 
     logFile: resolve(viewTracePath),
     mode: "view",
     client,
+    version: CCTRACE_VERSION,
     // What the trace is about, so the runs page can name this viewer.
     firstPrompt: openingPrompt(result.pairs),
     startedAt: new Date().toISOString(),
@@ -849,6 +852,21 @@ function runStore(args: string[]) {
 // `cctrace-title` skill). No args / --json: list sessions that still need a
 // title, each with its digest, for the skill to name. `set KEY "TITLE"`:
 // record one. cctrace never calls a model here.
+/** `cctrace account`: whose quota the runs spend. */
+async function runAccounts(args: string[]) {
+  const live = await Promise.all((await listLiveInstances(DATA_DIR)).map(async (r) => ({ ...r, account: await liveAccount(DATA_DIR, r) })));
+  const runs = [...listPastRuns(DATA_DIR), ...live].filter((r) => r.mode !== "view" && r.mode !== "tail");
+  const rows = accountTotals(runs, readAccounts(DATA_DIR));
+  if (args.includes("--json")) { await Bun.write(Bun.stdout, JSON.stringify(rows, null, 2) + "\n"); return; }
+  if (!rows.length) { log("No run in the registry says which account it used yet"); return; }
+  const table = [["ACCOUNT", "PLAN", "RUNS", "TOKENS", "COST", "LIMITS", "LIVE IN"], ...rows.map((r) => [
+    r.email || r.name, r.plan || "-", String(r.runs), fmtCompact(r.tokens), fmtCost(r.costUsd) || "-",
+    (r.quota?.limits ?? []).map((l) => `${l.k} ${l.resetsAt && l.resetsAt < Date.now() ? 0 : l.pct}%`).join("  ") || "-", [...new Set(r.live)].join(", ") || "-",
+  ])];
+  const wide = table[0]!.map((_, c) => Math.max(...table.map((row) => row[c]!.length)));
+  for (const row of table) console.log(row.map((x, c) => (c === row.length - 1 ? x : x.padEnd(wide[c]! + 2))).join(""));
+}
+
 async function runTitle(args: string[]) {
   const usage = `cctrace title [target] [--dir DIR | --all] [--force] [--json]\n         cctrace title set <session-id|key> "<title>" [--dir DIR]`;
 
@@ -1581,6 +1599,7 @@ interface LogSink {
   onPair: (pair: TracePair) => void;
   /** A forwarded model call with no response yet — live state only. */
   onStart: (start: TraceStart) => void;
+  onStream: (id: string, tap: StreamTap) => void;
   /** Write the categorized HTML report from everything collected. */
   writeHtml: () => Promise<string>;
   summary: ReturnType<typeof createTraceSummary>;
@@ -1599,7 +1618,7 @@ function pageMeta(client?: string): PageMeta {
     if (latest) meta.latestVersion = latest;
   }
   const pricing = pricingCatalog(DATA_DIR);
-  if (pricing) meta.pricing = pricing;
+  if (pricing) { meta.pricing = pricing; meta.pricingAges = pricingAges(DATA_DIR); }
   return meta;
 }
 
@@ -1626,6 +1645,7 @@ function makeLogSink(
   htmlFile: string,
   ingest?: (pair: TracePair) => void,
   ingestStart?: (start: TraceStart) => void,
+  ingestStream?: (id: string, tap: StreamTap) => void,
 ): LogSink {
   if (resolve(opts.logDir) === projectTraceDir(DATA_DIR, process.cwd())) ensureProjectDir(DATA_DIR, process.cwd());
   else if (!existsSync(opts.logDir)) mkdirSync(opts.logDir, { recursive: true });
@@ -1666,6 +1686,7 @@ function makeLogSink(
       start.client = CLIENT.name;
       ingestStart?.(start);
     },
+    onStream: (id, tap) => ingestStream?.(id, tap),
     // The snapshot merges prior-run pairs of the same Claude session (and any
     // --with files) so a --continue'd session's .html is complete on its own.
     writeHtml: async () => {
@@ -2166,8 +2187,23 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
   const { logFile, htmlFile } = logPaths(opts);
   let ingest: ((pair: TracePair) => void) | undefined;
   let ingestStart: ((start: TraceStart) => void) | undefined;
+  let ingestStream: ((id: string, tap: StreamTap) => void) | undefined;
   let ownLog: LogSink["log"] | undefined;
   let liveInstance: InstanceHandle | null = null;
+  let onOfficialPrices: (() => void) | undefined;
+  let onAccounts: (() => void) | undefined;
+  // What a reply says about the run itself: whose quota it spends, how much
+  // of it is left, and, once per start, what everything costs.
+  const runFacts = (pair: TracePair) => {
+    const prices = officialPrices(pair);
+    if (prices) { saveOfficialPrices(DATA_DIR, prices); onOfficialPrices?.(); }
+    if (learnAccount(DATA_DIR, pair)) onAccounts?.();
+    if (!liveInstance || categorizeUrl(pair.request.url) !== "messages") return;
+    const limits = quotaOf(pair);
+    if (limits) liveInstance.note({ quota: { at: Date.now(), limits } });
+    const account = accountOf(pair, wireTables());
+    if (account && account !== liveInstance.snapshot().account) liveInstance.update({ account });
+  };
   // --continue/--resume: the resumed session id isn't on the wire until the
   // first request, but we can GUESS it now — an explicit `--resume <id>`
   // names it, and --continue almost always means the newest prior session in
@@ -2221,7 +2257,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
       dataDir: DATA_DIR,
       instanceId,
       self: () => instance?.snapshot() ?? null,
-      onSession: (sid) => instance?.update({ sessionId: sid }),
+      onSession: (sid) => instance?.update({ sessionId: sid, sessions: [...new Set([...(instance.snapshot().sessions ?? []), sid])] }),
       onPrompt: (p) => instance?.update({ firstPrompt: p }),
       onPurge: (removed) => {
         // A pair belongs to this run's log file unless it was merged from a
@@ -2249,6 +2285,18 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
     });
     ingest = server.ingest;
     ingestStart = server.ingestStart;
+    ingestStream = server.ingestStream;
+    // A run can outlive a price list by days. Anthropic's own arrives on the
+    // wire (runFacts below); models.dev is asked again when it has gone stale.
+    const newPrices = () => {
+      const pricing = pricingCatalog(DATA_DIR);
+      if (!pricing) return;
+      (globalThis as { __PRICING__?: unknown }).__PRICING__ = pricing;
+      server.setPricing(pricing, pricingAges(DATA_DIR));
+    };
+    onOfficialPrices = newPrices;
+    onAccounts = server.accountsChanged;
+    setInterval(() => { refreshPricingCache(DATA_DIR).then(newPrices).catch(() => {}); }, 6 * 60 * 60 * 1000).unref();
     instance = registerInstance(DATA_DIR, {
       id: instanceId,
       pid: process.pid,
@@ -2259,6 +2307,7 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
       logFile: resolve(logFile),
       mode,
       client: CLIENT.name,
+      version: CCTRACE_VERSION,
       startedAt: new Date().toISOString(),
     });
     liveInstance = instance;
@@ -2275,9 +2324,9 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
     }
   }
 
-  const sink = makeLogSink(opts, logFile, htmlFile, ingest, ingestStart);
+  const sink = makeLogSink(opts, logFile, htmlFile, ingest, ingestStart, ingestStream);
   ownLog = sink.log;
-  sink.shapeTo?.((shape) => liveInstance?.note({ shape }));
+  sink.shapeTo?.((shape) => liveInstance?.note({ shape, ...sink.summary.stats() }));
   const targetHost = process.env.ANTHROPIC_BASE_URL
     ? new URL(process.env.ANTHROPIC_BASE_URL).host
     : "api.anthropic.com";
@@ -2305,8 +2354,9 @@ async function runProxyCapture(mode: CaptureMode, claudePath: string, claudeArgs
   });
   const capturer = await createCapturer(mode, {
     perf: opts.perf,
-    onPair: sink.onPair,
+    onPair: (pair) => { sink.onPair(pair); try { runFacts(pair); } catch { /* the pair is on disk; this is a label */ } },
     onStart: sink.onStart,
+    onStream: sink.onStream,
     logAll: opts.logAll,
     cacheDir: MITM_CA_DIR,
     targetHost,
@@ -2399,6 +2449,7 @@ async function runNodeMode(claudePath: string, claudeArgs: string[], opts: RunOp
       logFile: "",
       mode: "node",
       client: CLIENT.name,
+      version: CCTRACE_VERSION,
       startedAt: new Date().toISOString(),
     });
     process.on("exit", () => instance?.tombstone());
@@ -2530,6 +2581,7 @@ async function main() {
     else if (SUBCOMMAND === "perf") await runPerf(rest);
     else if (SUBCOMMAND === "store") runStore(rest);
     else if (SUBCOMMAND === "adopt") await runAdopt(rest);
+    else if (SUBCOMMAND === "account") await runAccounts(rest);
     else if (SUBCOMMAND === "title") await runTitle(rest);
     else if (SUBCOMMAND === "doctor") await runDoctor(rest);
     else if (SUBCOMMAND === "export") await runExport(rest);

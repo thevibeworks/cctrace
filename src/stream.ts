@@ -31,6 +31,14 @@ export interface CapturedBody {
   firstTokenAt?: number;
 }
 
+/** A stream seen from outside while it runs: the capture's own chunk list and
+ * clocks, by reference. Reading it costs the pump nothing. */
+export interface StreamTap {
+  chunks: readonly Uint8Array[];
+  firstTokenAt?: number;
+  lastAt?: number;
+}
+
 /**
  * True when streamed body text contains a "token" event — the model actually
  * producing output, as opposed to stream setup (message_start,
@@ -70,7 +78,7 @@ export function decodeBodyForTrace(bytes: Uint8Array, encoding?: string): unknow
   try { return JSON.parse(text); } catch { return text; }
 }
 
-export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?: number; meter?: StreamMeter } = {}): {
+export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?: number; meter?: StreamMeter; onTap?: (tap: StreamTap) => void } = {}): {
   stream: ReadableStream<Uint8Array>;
   captured: Promise<CapturedBody>;
 } {
@@ -78,6 +86,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   const scan = meter && outputScanner();
   const reader = source.getReader();
   const chunks: Uint8Array[] = [];
+  const tap: StreamTap = { chunks };
   let settle: (r: CapturedBody) => void;
   const captured = new Promise<CapturedBody>((res) => { settle = res; });
   let settled = false;
@@ -100,6 +109,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
     } else if (!overCap) chunks.push(chunk);
     const at = Date.now();
     if (firstByteAt === undefined) firstByteAt = at;
+    tap.lastAt = at;
     return at;
   };
   // Looks at a chunk that arrived at `at`. On a metered call it runs after the
@@ -107,7 +117,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
   const markToken = (chunk: Uint8Array, at: number) => {
     if (firstTokenAt !== undefined) return;
     const text = scanCarry + scanDecoder.decode(chunk, { stream: true });
-    if (isTokenChunk(text)) firstTokenAt = Date.now();
+    if (isTokenChunk(text)) tap.firstTokenAt = firstTokenAt = Date.now();
     else scanCarry = text.slice(-40);
   };
 
@@ -190,6 +200,7 @@ export function captureTee(source: ReadableStream<Uint8Array>, opts: { maxBytes?
     },
   });
 
+  opts.onTap?.(tap);
   return { stream, captured };
 }
 

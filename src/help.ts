@@ -43,6 +43,11 @@ export const COMMANDS: Record<string, CommandHelp> = {
     usage: "cctrace insights [--since 7d] [--scan] [--json]",
     text: "Windowed usage aggregates across every project: runs/tokens/est cost by day, project, client, the heaviest sessions. --scan streams the window's traces for the wire truth — cache read/write split, per-model, the quota %% the client polled. Data for the cctrace-insights skill (--json).",
   },
+  account: {
+    line: "whose quota your runs spend, and what is left",
+    usage: "cctrace account [--json]",
+    text: "The accounts behind your runs: plan, runs, tokens and cost in the registry (30 days), what was used of each limit at the last reply, and the projects live on it now. Nothing to set up. Every reply says which account it was charged to, and the client asks its provider who that is.",
+  },
   spec: {
     line: "the endpoints and fields seen on the wire",
     usage: "cctrace spec [RUN] [--out FILE] [--md] [--diff CATALOG.json]",
@@ -101,7 +106,7 @@ const GROUPS: [string, [string, string][]][] = [
     ["cctrace -- --continue", "what stands after -- goes to the agent"],
   ]],
   ["Look", names("view", "ps", "history", "export")],
-  ["Ask", names("doctor", "perf", "insights", "spec")],
+  ["Ask", names("doctor", "perf", "insights", "account", "spec")],
   ["Keep", names("store", "compress", "merge", "compact", "purge", "clean")],
 ];
 function names(...list: string[]): [string, string][] {

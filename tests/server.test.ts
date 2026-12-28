@@ -53,9 +53,9 @@ describe("live server ingestion", () => {
     expect((await fetch(`${base}/nope`)).status).toBe(404);
   });
 
-  // The statusline-affordable session link: /s/<sid8> is a pure rewrite to
-  // the self-describing hash route — resolution (prefix match, fallback to
-  // the newest thread) is the page's job, so the server holds no state.
+  // The statusline-affordable session link. Without a registry there is only
+  // this run to look in, so it goes to the hash route and the page says
+  // whether the session is there (whereis.test.ts has the rest).
   test("/s and /s/<sid-prefix> redirect to the sessions hash route", async () => {
     const cases: Array<[string, string]> = [
       ["/s", `${base}/trace#/session`],
@@ -374,7 +374,7 @@ describe("dashboard", () => {
 
   // The runs page's own script, run for real: a tombstone and a viewer of the
   // same trace, a live run, and the grammar every row follows.
-  async function runsPage(runs: any[], live: any[], self: any = {}) {
+  async function runsPage(runs: any[], live: any[], self: any = {}, opts: { order?: string; hash?: string } = {}) {
     const html = await (await fetch(`${base}/dashboard`)).text();
     const script = html.slice(html.lastIndexOf("<script>\n") + 9, html.lastIndexOf("</script>"));
     const node = (tag: string): any => {
@@ -400,12 +400,15 @@ describe("dashboard", () => {
     };
     const answers: Record<string, unknown> = { "/api/runs": runs, "/api/instances": live, "/api/self": self, "/api/store": null };
     const fakeFetch = async (u: string) => ({ ok: true, json: async () => structuredClone(answers[u]) });
-    new Function("window", "document", "localStorage", "location", "fetch", "setInterval", "setTimeout", script)(
-      { addEventListener() {} }, doc, { getItem: () => null, setItem() {} }, { hash: "", hostname: "h.example" }, fakeFetch, () => 0, () => 0);
+    const urls: string[] = [];
+    new Function("window", "document", "localStorage", "location", "fetch", "setInterval", "setTimeout", "history", script)(
+      { addEventListener() {} }, doc, { getItem: (k: string) => (k === "cctrace-dash-order" ? opts.order ?? null : null), setItem() {} },
+      { hash: opts.hash ?? "", hostname: "h.example", pathname: "/dashboard" }, fakeFetch, () => 0, () => 0, { replaceState: (_: unknown, __: string, u: string) => urls.push(u) });
     await Bun.sleep(5);
     const rows = els.runs.kids.filter((r: any) => /^run\b/.test(r.className) && !/run-head/.test(r.className));
     const cell = (r: any, cls: string) => r.kids.find((k: any) => k.className.split(" ").includes(cls))?.textContent;
-    return { els, rows, cell, heads: els.runs.kids.filter((r: any) => r.className === "ghead").map((r: any) => r.kids[0].textContent) };
+    const chips = () => Object.fromEntries(els.places.kids.map((c: any) => [c.textContent.trim().replace(/ [\d,]+$/, ""), c]));
+    return { els, rows, cell, urls, chips, heads: els.runs.kids.filter((r: any) => r.className === "ghead").map((r: any) => r.kids[0].textContent) };
   }
   const past = (over: any) => ({ project: "p", projectPath: "/x/p", client: "claude", mode: "mitm", traceExists: true,
     startedAt: "2026-08-01T00:00:00.000Z", endedAt: "2026-08-01T01:30:00.000Z", ...over });
@@ -423,22 +426,66 @@ describe("dashboard", () => {
     expect(cell(rows[1], "r-ran")).toMatch(/^\d+h \d+m$|^1d/);
   });
 
-  test("live runs come first, groups included, and a viewer is named by the run it shows", async () => {
+  test("by workspace: live runs come first, groups included, and a viewer is named by the run it shows", async () => {
     const { rows, cell, heads, els } = await runsPage([
       past({ id: "new", projectPath: "/x/busy", firstPrompt: "newest finished", endedAt: "2026-08-09T01:30:00.000Z" }),
       past({ id: "old", projectPath: "/x/quiet", firstPrompt: "the traced run", logFile: "/t/trace-1.jsonl", traceCarrier: "/t/trace-1.jsonl.zst" }),
     ], [
       { id: "v", port: 8723, mode: "view", projectPath: "/x/quiet", logFile: "/t/trace-1.jsonl.zst", startedAt: "2026-08-01T05:00:00.000Z", client: "claude" },
-    ], { id: "v", self: true, port: 8723, mode: "view", projectPath: "/x/quiet", logFile: "/t/trace-1.jsonl.zst", client: "claude" });
+    ], { id: "v", self: true, port: 8723, mode: "view", projectPath: "/x/quiet", logFile: "/t/trace-1.jsonl.zst", client: "claude" }, { order: "project" });
     expect(heads).toEqual(["quiet", "busy"]);
     expect(rows.map((r: any) => cell(r, "r-title"))).toEqual(["the traced run", "the traced run", "newest finished"]);
     expect(rows[0].href).toBe("http://h.example:8723/trace");
-    expect(cell(rows[0], "r-live")).toContain("viewer on :8723");
+    expect(cell(rows[0], "r-live")).toContain("viewer :8723");
     expect(rows[1].href).toBe("/view/old");
     // the bar names this server's run the way the trace page does
     expect(els.ctx.textContent).toBe("quiet/the traced run");
     // the group already says the project, so the column goes with it
     expect(html_css(await (await fetch(`${base}/dashboard`)).text())).toContain(".by-project .r-proj { display: none; }");
+  });
+  const mixed = [
+    past({ id: "1", projectPath: "/x/one", firstPrompt: "first", endedAt: "2026-08-03T01:00:00.000Z", accounts: [{ id: "a", name: "alpha", email: "alpha@example.com", plan: "max 5x", costUsd: 2 }], costUsd: 2, quota: { at: 5, limits: [{ k: "5h", pct: 40, resetsAt: 9e12 }] } }),
+    past({ id: "2", projectPath: "/x/two", firstPrompt: "second", endedAt: "2026-08-05T01:00:00.000Z", accounts: [{ id: "@relay.example.com", name: "relay.example.com", email: "", plan: "", costUsd: 3 }], costUsd: 3 }),
+    past({ id: "3", projectPath: "/x/one", firstPrompt: "third", endedAt: "2026-08-04T01:00:00.000Z", accounts: [{ id: "a", name: "alpha", email: "alpha@example.com", plan: "max 5x", costUsd: 3.5 }, { id: "b", name: "beta", email: "beta@example.com", plan: "", costUsd: 0.5 }], costUsd: 4, quota: { at: 9, limits: [{ k: "5h", pct: 95, resetsAt: 9e12 }, { k: "7d", pct: 80, resetsAt: 1 }] } }),
+  ];
+  const liveOne = { id: "L", port: 8722, mode: "mitm", projectPath: "/x/two", firstPrompt: "now", startedAt: "2026-08-01T05:00:00.000Z", client: "claude", accounts: [{ id: "a", name: "alpha", email: "alpha@example.com", plan: "max 5x", costUsd: 1.5 }], costUsd: 1.5, tokensIn: 5000 };
+
+  test("the list opens by time, newest first, and a live run is the newest thing there is", async () => {
+    const { rows, cell, heads, chips } = await runsPage(mixed, [liveOne]);
+    expect(rows.map((r: any) => cell(r, "r-title"))).toEqual(["now", "second", "third", "first"]);
+    expect(heads[0]).toBe("Today"); // begun long ago, running now
+    expect(cell(rows[0], "r-acct")).toBe("alpha");
+    expect(cell(rows[0], "r-cost")).toBe("$1.50"); // a live run's totals so far
+    expect(cell(rows[1], "r-acct")).toBe("relay.example.com"); // no account on the wire: who served it
+    expect(cell(rows[2], "r-acct")).toBe("alpha +1"); // changed accounts on the way
+    // the workspaces stand in the list's own order, with their counts
+    expect(Object.keys(chips())).toEqual(["All", "two", "one"]);
+    expect(chips().one.textContent).toBe("one 2");
+  });
+
+  test("filters come from the URL, chips count under the other filters, and a press writes the URL", async () => {
+    const { rows, cell, urls, chips, els } = await runsPage(mixed, [liveOne], {}, { hash: "#runs?acct=alpha" });
+    expect(rows.map((r: any) => cell(r, "r-title"))).toEqual(["now", "third", "first"]);
+    expect([chips().All.textContent, chips().two.textContent, chips().one.textContent]).toEqual(["All 3", "two 1", "one 2"]);
+    chips().one.onclick({});
+    expect(urls.at(-1)).toBe("/dashboard#runs?ws=one&acct=alpha");
+    expect(chips().one.attributes["aria-pressed"]).toBe("true");
+    expect(chips().two.textContent).toBe("two 1"); // still what a press on it would show
+    chips().two.onclick({ metaKey: true });
+    expect(urls.at(-1)).toBe("/dashboard#runs?ws=one&ws=two&acct=alpha");
+    els["clear-filters"].onclick();
+    expect(urls.at(-1)).toBe("/dashboard#runs");
+  });
+
+  test("an account shows the newest word on its limits; a limit past its reset is empty again", async () => {
+    const { els } = await runsPage(mixed, [liveOne]);
+    const [alpha, other, beta] = els.accts.kids;
+    expect(alpha.textContent).toBe("alpha5h95%7d0%");
+    expect(alpha.kids[1].className).toBe("lim full");
+    expect(alpha.title).toContain("alpha\t$7.00\nalpha@example.com\nplan: max 5x\n5h limit: 95%\tresets ");
+    expect(alpha.title).toContain("\nlive in: two");
+    expect(other.title).toBe("relay.example.com\t$3.00\nruns: 1");
+    expect(beta.title).toBe("beta\t$0.50\nbeta@example.com\nruns: 1"); // its share, not the run's total or limits
   });
   const html_css = (html: string) => html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
 

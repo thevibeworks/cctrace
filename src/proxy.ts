@@ -2,7 +2,7 @@ import { categorizeUrl } from "./categorize";
 import { redactCapture } from "./redact";
 import { StreamMeter, type PerfMode } from "./performance";
 import { extractEffort } from "./summarize";
-import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream } from "./stream";
+import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream, type StreamTap } from "./stream";
 import { createUpstream, UpstreamError } from "./upstream";
 import type { TracePair, TraceStart } from "./types";
 
@@ -17,6 +17,8 @@ export interface ProxyConfig {
    * throwing sink can never cost the forward.
    */
   onStart?: (start: TraceStart) => void;
+  /** The reply of a started model call began to stream. */
+  onStream?: (id: string, tap: StreamTap) => void;
   logAll?: boolean;
   retryMs?: number;
   perf?: PerfMode;
@@ -179,7 +181,7 @@ export function startProxy(config: ProxyConfig): ProxyServer {
         });
       }
 
-      const { stream: clientStream, captured } = captureTee(upstreamRes.body, { meter });
+      const { stream: clientStream, captured } = captureTee(upstreamRes.body, { meter, onTap: modelCall && config.onStream ? (tap) => config.onStream!(captureId, tap) : undefined });
       const resStatus = upstreamRes.status;
       const resHeaders = Object.fromEntries(fwdHeaders.entries());
       const ct = upstreamRes.headers.get("content-type") || "";

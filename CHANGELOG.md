@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.58.0
+
+What a page shows is what you asked for, and what it costs whom.
+
+- Fixed: **a link to a session opens that session or says it can't.** `/s/<session id>` on a cctrace that did not have the session showed its own newest one without a word, so a link with the wrong port opened another project's conversation. It goes to the run that has the session now, live or saved. If none has it, the page says so.
+- **Accounts, with nothing to set up.** The bar, the live line and every row of the runs page say whose quota a run spends, with what was used of its limits at the last reply. Which account it is comes from the reply, so it is the one that was charged, also right after you switched. Who that is, email and plan, is what the provider told Claude Code or Codex. Older runs are filled in. Runs with an API key or through a relay show the host. A run that changed accounts counts each share where it was spent. `cctrace account` is the same as a table. Exported pages carry no names, and `--redact-ids` now masks the email in the trace too.
+- **The live line has the speed of the reply while it streams.** It is an estimate and wears `≈`: for Claude models half of the replies are within 5 to 10% of the billed count and nine in ten within 19 to 28%. A model that hides its reasoning and does not say how long it was gets no figure until the reply is complete. Next to it: thinking, writing or which tool, the time to the first token, and the cache countdown, which stood at the far right.
+- The runs page opens in time order, with your workspaces as a strip of filters above it. One click is only this workspace, Ctrl or Cmd adds, the same click again is all. Filters are in the link, there and in Requests. The rules are in docs/design/filtering.md.
+- A column beside the conversation jumps to the top, the system prompt, the previous and next ask, the final answer, the next error and the latest step. It has its own room and covers nothing.
+- The conversation begins beside the outline instead of in the middle of what is left, and uses more of a wide screen.
+- Every side panel can be resized: drag its edge, or use the arrow keys on it. Double-click resets.
+- Tooltips are a name with its figure and at most six rows. The explanations are on the `?` card, once.
+- Prices come from Anthropic's own list, which Claude Code receives when it starts, then from models.dev, then from the table built in. The hover on the total says which and how old.
+- Fixed: web searches were not in the cost. They are $10 per 1,000.
+- Fixed: the tip on the cache said that reads cost 0.1x of input for every model, and that what missed the cache is paid at the input price. Opus 5.6 reads at 0.05x, and a one-hour write costs 2x.
+- Fixed: the copy button followed you down the page. Each block showed its own under the pointer, and scrolling moved the blocks. `copy` is a word at the end of an ask and of an answer now.
+- Fixed: any web server on a port cctrace looks at was listed as a live run without a name.
+- Fixed: after one compaction Context marked every following request as another, until the history had grown back to its old length.
+
 ## 0.57.0
 
 cctrace has a look of its own, and shares it with ccx. One rule carries it: orange is you. What a person typed is orange and nothing else is, what the agent did is ink, and an outline means not measured. The whole of it is in docs/design/house.md.

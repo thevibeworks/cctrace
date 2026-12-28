@@ -159,7 +159,7 @@ const maskKeysEl = $id('mask-keys');
 const MASK_KEYS = [
   { k: 'title', label: 'project and title' },
   { k: 'sid', label: 'session ids' },
-  { k: 'usage', label: 'usage and credits' },
+  { k: 'usage', label: 'account and usage' },
 ];
 function maskKeySet() {
   try {
@@ -195,12 +195,16 @@ applyMask(localStorage.getItem('cctrace-mask') === '1');
 // ---- Keyboard card ----
 const KEYS = [
   ['Anywhere', [['/', 'find or filter'], ['?', 'this card'], ['Esc', 'close the innermost thing']]],
-  ['Session', [['j k', 'next, previous step'], ['J K', 'next, previous ask'], ['g G', 'top, bottom'], ['s', 'system prompt and tools'],
+  ['Session', [['j k', 'next, previous step'], ['J K', 'next, previous ask'], ['g G', 'top, bottom'], ['s', 'system prompt and tools'], ['a', 'next final answer'], ['e', 'next error'],
     ['Enter', 'open the request behind this step'], ['[', 'show or hide the outline'], ['{ }', 'newer, older session'], ['f', 'focus on reading']]],
   ['Replay', [['Space', 'play or pause'], ['\u2190 \u2192', 'step through this thread'], ['Shift \u2190 \u2192', 'step every request'],
     ['[ ]', 'previous, next ask'], ['Home End', 'start, end of the tape']]],
   ['Context', [['\u2190 \u2192', 'previous, next request'], ['1 2 3', 'window, stream, events']]],
   ['Requests', [['j k', 'next, previous row'], ['Enter', 'open the row']]],
+  // What the short labels mean, once, instead of a sentence in every tip.
+  ['Words', [['read', 'prompt tokens the cache already held'], ['written', 'prompt tokens stored for the next call, at 1.25x or 2x'], ['uncached', 'prompt tokens at the plain input price'],
+    ['weak', 'under 90% of the prompt came from cache'], ['warm until', 'when the cache expires unless a call renews it'], ['over warm', 'what a step cost beyond a warm cache'],
+    ['first token', 'request sent to first output of any kind'], ['tok/s', 'output tokens since the first token'], ['\u2248', 'an estimate']]],
 ];
 const keysEl = $id('keys');
 let keysOpen = false;
@@ -294,25 +298,25 @@ function renderStats() {
     bits.push(fmtCompact(totalIn) + ' in');
     bits.push(fmtCompact(outTok) + ' out');
   }
-  const tip = ['This run'];
-  tip.push('requests: ' + pairs.length + ', ' + calls + ' to a model' + (errs ? ', ' + errs + ' failed' : ''));
-  if (calls) {
-    tip.push('input: ' + totalIn.toLocaleString());
-    if (cr || cw) {
-      tip.push('uncached: ' + inTok.toLocaleString());
-      tip.push('cache read: ' + cr.toLocaleString());
-      tip.push('cache write: ' + cw.toLocaleString());
-    }
-    tip.push('output: ' + outTok.toLocaleString() + (think ? ' (' + think.toLocaleString() + ' thinking)' : ''));
-    if (cost > 0) tip.push('est. cost: ' + fmtCost(cost) + ' at list price');
-  }
-  if (t0 !== Infinity && t1 > t0) tip.push('span: ' + fmtDateTime(new Date(t0 * 1000)) + ' \u2013 ' + fmtTime(new Date(t1 * 1000)));
-  if (traceBytes > 0) {
-    const disk = META.traceDiskBytes || 0;
-    tip.push('trace file: ' + fmtBytes(traceBytes) + (disk > 0 && disk !== traceBytes ? ', ' + fmtBytes(disk) + ' on disk' : ''));
-  }
+  const tip = 'This run' + (cost > 0 ? '\t\u2248' + fmtCost(cost) : '') + (cr || cw ? '\n= ' + [cr, cw, inTok].join(' ') : '') +
+    tipOf('', '', [
+      ['requests', pairs.length.toLocaleString(), calls + ' to a model'],
+      ['prompt', totalIn ? fmtCompact(totalIn) : '', cr ? Math.round(cr / totalIn * 100) + '% cached' : ''],
+      ['output', outTok ? fmtCompact(outTok) : '', think ? fmtCompact(think) + ' thinking' : ''],
+      ['failed', errs ? String(errs) : ''],
+      ['trace', traceBytes > 0 ? fmtBytes(traceBytes) : '', META.traceDiskBytes && META.traceDiskBytes !== traceBytes ? fmtBytes(META.traceDiskBytes) + ' on disk' : ''],
+      ['prices', cost > 0 ? pricesFrom() : ''],
+    ]);
   statsEl.innerHTML = bits.map(t => '<span>' + escapeHtml(t) + '</span>').join('');
-  statsEl.dataset.tip = tip.join('\n');
+  statsEl.dataset.tip = tip;
+}
+
+// Whose price list the estimates use, and its age once that matters.
+function pricesFrom() {
+  const a = META.pricingAges || {}, at = a.official && lastModelPair && /claude/.test(String((lastModelPair._ci || {}).model)) ? a.official : a.catalog;
+  if (!META.pricing || !at) return 'built in';
+  const days = Math.floor((Date.now() - Date.parse(at)) / 86400000);
+  return (at === a.official ? 'Anthropic' : 'models.dev') + (days > 2 ? ', ' + days + ' days old' : '');
 }
 
 // The human's first real prompt on this run: the trace's identity when no
@@ -347,7 +351,8 @@ function renderCtx() {
   const client = currentClient();
   const label = clientLabel(client, CLIENT_WIRE);
   const name = META.sessionTitle || runPrompt();
-  const key = client + '|' + sid + '|' + name;
+  const acct = runAccount();
+  const key = client + '|' + sid + '|' + name + '|' + (acct && acct.name);
   if (key === ctxKey) return;
   ctxKey = key;
   const place = META.project || '';
@@ -358,6 +363,12 @@ function renderCtx() {
     (client ? '<span class="runid-mark" title="' + escapeHtml(label) + '">' + (CLIENT_ICONS[client] || '') + '</span>' : '') +
     (place ? '<span class="runid-name" data-mask="title">' + escapeHtml(place) + '</span><span class="runid-sep">/</span>' : '') +
     '<span class="runid-title" data-mask="title">' + escapeHtml(subject.slice(0, 200)) + '</span>';
+  const chip = $id('acct');
+  chip.textContent = acct ? acct.name : '';
+  chip.dataset.tip = acct ? acct.name + accountRows(acct) : '';
+  // An exported page is read by other people: it knows no names, and an id
+  // says nothing to them.
+  chip.hidden = !acct || !META.accounts;
   if (whoMenu.classList.contains('open')) renderWho();
 }
 
@@ -366,7 +377,7 @@ function renderCtx() {
 function renderWho() {
   const sid = currentSessionId();
   const label = clientLabel(currentClient(), CLIENT_WIRE);
-  const started = runStartedAt();
+  const started = runStartedAt(), acct = runAccount();
   const rel = META.traceRelPath || META.traceFile || '';
   const row = (k, v, copy, mask) => !v ? '' :
     '<' + (copy ? 'button' : 'div') + ' class="mi' + (copy ? '' : ' mi-text') + '"' + (copy ? ' data-copy="' + escapeHtml(copy) + '" title="' + escapeHtml(copy) + '\n---\n> click copies it"' : '') + '>' +
@@ -376,6 +387,7 @@ function renderWho() {
     row('Session', sid ? sid.slice(0, 8) : '', sid, 'sid') +
     row('Trace', META.traceFile || rel, rel, 'title') +
     row('Client', label) +
+    row('Account', acct ? acct.email || acct.name : '', acct && (acct.email || acct.id), 'usage') +
     row('Started', started ? fmtDateTime(new Date(started * 1000)) : '') +
     pageNote();
   $id('who-facts').querySelectorAll('button[data-copy]').forEach(b => {
@@ -393,16 +405,13 @@ function renderWho() {
 // the trace says so in the bar.
 function pageNote() {
   if (META.liveBodies === 'folded') {
-    return '<div class="mi mi-text" title="Full request bodies stay on disk. Open a folded request and load the original to inspect it.&#10;--live-bodies full keeps every body in the live view."><span class="mi-l">Request bodies</span><span class="mi-r">on demand</span></div>';
+    return '<div class="mi mi-text" title="Loaded when a request is opened"><span class="mi-l">Request bodies</span><span class="mi-r">on demand</span></div>';
   }
   const f = META.folded;
   if (!f) return '';
   const here = (typeof location !== 'undefined' && location.pathname) || '';
   const n = f.superseded + f.budgeted;
-  const tip = 'Folded view\nEvery request of this session is on the page. ' + n + ' request bodies are put away: ' +
-    fmtBytes(f.foldedBytes) + ' that a later request re-sent anyway' + (f.budgeted ? ', plus the oldest bodies past the page budget' : '') +
-    '.\nReplies, timings, tokens and cost are untouched.' + (f.olderFiles ? '\n' + f.olderFiles + ' older trace file(s) were not scanned.' : '') +
-    '\n---\n> cctrace view --full embeds every byte';
+  const tip = tipOf('Folded bodies', String(n), [['put away', fmtBytes(f.foldedBytes)], ['older files', f.olderFiles ? String(f.olderFiles) + ' not read' : '']], 'cctrace view --full keeps all');
   const inner = '<span class="mi-l">Request bodies</span><span class="mi-r">' + n + ' folded' + (here.indexOf('/view/') === 0 ? ', load all' : '') + '</span>';
   return here.indexOf('/view/') === 0
     ? '<a class="mi" href="' + escapeHtml(here) + '?full=1" title="' + escapeHtml(tip) + '">' + inner + '</a>'
@@ -416,9 +425,8 @@ function pageNote() {
   const label = 'newest ' + fmtBytes(t.keptBytes) + ' of ' + fmtBytes(total);
   const here = (typeof location !== 'undefined' && location.pathname) || '';
   const onViewRoute = here.indexOf('/view/') === 0;
-  const tip = 'Partial view\n' + t.droppedLines.toLocaleString() + ' older line' + (t.droppedLines === 1 ? ' is' : 's are') + ' not on this page' +
-    (t.olderFiles ? ', and ' + t.olderFiles + ' older trace file' + (t.olderFiles > 1 ? 's were' : ' was') + ' not scanned' : '') + '.\n---\n' +
-    (onViewRoute ? '> click loads everything; a very large page may hang the tab\n' : '') + '> cctrace view --full';
+  const tip = tipOf('Partial view', '', [['left out', t.droppedLines.toLocaleString() + ' older'], ['older files', t.olderFiles ? t.olderFiles + ' not read' : '']],
+    onViewRoute ? 'click loads everything' : 'cctrace view --full');
   el.innerHTML = onViewRoute
     ? '<a class="warn" href="' + escapeHtml(here) + '?full=1" data-tip="' + escapeHtml(tip) + '">' + label + '</a>'
     : '<span class="warn" data-tip="' + escapeHtml(tip) + '">' + label + '</span>';
@@ -444,13 +452,13 @@ function renderInstances(list) {
   for (const i of others) {
     // location.hostname, not localhost: this page may itself be viewed
     // through a forward. Pids are informational and namespace-local.
-    const tip = (i.projectPath || i.project || '') + (i.sessionId ? '\nsession: ' + i.sessionId : '') +
-      (i.pid ? '\ncctrace pid: ' + i.pid : '') + (i.agentPid ? '\nagent pid: ' + i.agentPid : '');
+    const who = (i.accounts || [])[0] || {};
+    const tip = tipOf(i.projectPath || i.project || '', '', [['session', i.sessionId ? i.sessionId.slice(0, 8) : ''], ['account', who.name || ''], ['version', i.version || 'before 0.58']]);
     rows += '<a class="mi" href="http://' + location.hostname + ':' + Number(i.port) + '/trace" title="' + escapeHtml(tip) + '">' +
       '<span class="live-dot"></span>' +
       '<span class="runid-mark">' + (CLIENT_ICONS[i.client || 'claude'] || '') + '</span>' +
       '<span class="mi-l">' + escapeHtml(promptLine(i.title || i.firstPrompt) || i.project || 'unknown project') + '</span>' +
-      '<span class="mi-r">' + escapeHtml(i.project || '') + '</span></a>';
+      '<span class="mi-r">' + escapeHtml((i.project || '') + (who.name ? ' \u00b7 ' + who.name : '')) + '</span></a>';
   }
   instEl.innerHTML = '<hr><h2>' + others.length + ' other live run' + (others.length === 1 ? '' : 's') + '</h2>' + rows;
 }

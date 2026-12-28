@@ -7,7 +7,7 @@ import { categorizeUrl, isModelCallPath } from "./categorize";
 import { redactCapture } from "./redact";
 import { StreamMeter, type PerfMode } from "./performance";
 import { extractEffort } from "./summarize";
-import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream } from "./stream";
+import { bodyTimings, captureTee, decodeBodyForTrace, recordAfterStream, type StreamTap } from "./stream";
 import { createUpstream, requiredProxy, UpstreamError } from "./upstream";
 import type { TracePair, TraceStart } from "./types";
 
@@ -20,6 +20,8 @@ export interface MitmConfig {
    * throwing sink can never cost the forward.
    */
   onStart?: (start: TraceStart) => void;
+  /** The reply of a started model call began to stream. */
+  onStream?: (id: string, tap: StreamTap) => void;
   logAll?: boolean;
   /**
    * Host suffixes to MITM beyond the static Anthropic set — the SSL-proxying
@@ -322,7 +324,7 @@ export function startMitm(config: MitmConfig): Promise<MitmServer> {
         return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: fwdHeaders });
       }
 
-      const { stream: clientStream, captured } = captureTee(upstream.body, { meter, maxBytes: enrolled ? undefined : EXTERNAL_BODY_CAP });
+      const { stream: clientStream, captured } = captureTee(upstream.body, { meter, onTap: modelCall && config.onStream ? (tap) => config.onStream!(captureId, tap) : undefined, maxBytes: enrolled ? undefined : EXTERNAL_BODY_CAP });
       const resStatus = upstream.status;
       const resHeaders: Record<string, string> = {};
       fwdHeaders.forEach((v, k) => { resHeaders[k] = v; });

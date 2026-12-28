@@ -43,6 +43,7 @@ cctrace view                         # reopen a saved session
 cctrace doctor                       # diagnose the current or latest context
 cctrace insights --scan              # inspect usage and caching across runs
 cctrace perf                         # how fast the calls were, and what tracing them cost
+cctrace account                      # whose quota each run spends
 cctrace export                       # export a session as Markdown
 ```
 

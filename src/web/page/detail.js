@@ -12,7 +12,7 @@ function detailNavHtml(id) {
     '<span class="d-pos">' + (i === -1 ? '' : (i + 1) + ' of ' + ids.length) + '</span>' +
     '<button class="icon-btn" onclick="navDetail(-1)"' + (i <= 0 ? ' disabled' : '') + ' aria-label="Previous request" title="Previous (k)">' + UI_ICONS.arrowUp + '</button>' +
     '<button class="icon-btn" onclick="navDetail(1)"' + (i === -1 || i >= ids.length - 1 ? ' disabled' : '') + ' aria-label="Next request" title="Next (j)">' + UI_ICONS.arrowDown + '</button>' +
-    '<button class="btn d-id mono" data-id="' + escapeHtml(id) + '" onclick="copyReqId(event, this)" title="Request id\n' + escapeHtml(id) + '\n---\n> click copies it">' + escapeHtml(id.slice(0, 8)) + '</button>' +
+    '<button class="btn d-id mono" data-id="' + escapeHtml(id) + '" onclick="copyReqId(event, this)" title="' + escapeHtml(id) + '\n---\n> click copies it">' + escapeHtml(id.slice(0, 8)) + '</button>' +
     '<button class="icon-btn" onclick="closeEvidence()" aria-label="Close" title="Close (Esc)">' + UI_ICONS.x + '</button>' +
   '</div>';
 }
@@ -74,7 +74,7 @@ window.inspectChunk = function(input) {
 // and wire-derived strings can hold anything — a chip must never be able
 // to open a tag.
 function kv(label, value, cls, title) {
-  return '<span class="kv"' + (title ? ' title="' + escapeHtml(label + '\n' + title) + '"' : '') + '><b>' + label + '</b><span' + (cls ? ' class="' + cls + '"' : '') + '>' + escapeHtml(value) + '</span></span>';
+  return '<span class="kv"' + (title ? ' title="' + escapeHtml(title) + '"' : '') + '><b>' + label + '</b><span' + (cls ? ' class="' + cls + '"' : '') + '>' + escapeHtml(value) + '</span></span>';
 }
 
 function isNewestModelPair(pair) {
@@ -91,13 +91,13 @@ function messagesChips(pair) {
   if (m.error) row1 += kv('error', m.error, 'err');
   if (m.model) row1 += kv('model', m.model, 'model');
   const eff = extractEffort(pair.request.body);
-  if (eff) row1 += kv('effort', eff.v, '', eff.title);
+  if (eff) row1 += kv('effort', eff.v, '', tipOf('Effort', eff.v, [['field', eff.title]]));
   // A folded request body no longer says it asked for a stream; the reply does.
   row1 += kv('stream', m.stream || /event-stream/i.test((pair.response && pair.response.headers && pair.response.headers['content-type']) || '') ? 'yes' : 'no');
   if (m.maxTokens != null) row1 += kv('max_tokens', m.maxTokens.toLocaleString());
   if (m.temperature != null) row1 += kv('temp', m.temperature);
   if (m.stopReason) row1 += kv('stop', m.stopReason, m.stopReason === 'end_turn' || m.stopReason === 'tool_use' ? '' : 'warn');
-  if (pair.response && pair.response.truncated) row1 += kv('stopped', 'early', 'warn', 'stream ended before completion \u2014 the partial response up to that point was captured (cctrace keeps capturing after a CLI abort)');
+  if (pair.response && pair.response.truncated) row1 += kv('stopped', 'early', 'warn');
   if (m.serviceTier) row1 += kv('tier', m.serviceTier);
   if (m.error) return '<div class="kvs">' + row1 + '</div>';
   let row2 = '';
@@ -112,24 +112,21 @@ function messagesChips(pair) {
     // the requests list.
     const expired = cache.expiresAt && isNewestModelPair(pair) && Date.now() > cache.expiresAt;
     row2 += kv('cache', cache.v + (expired ? ' · expired' : ''), expired ? 'warn' : cache.c,
-      cache.title + (expired ? ' — EXPIRED at render time: resuming this session now re-writes the prefix at write price' : ''));
+      cache.title);
   }
   // Derived metrics: effective prompt size, streaming speed, estimated cost.
   const prompt = m.input + m.cacheRead + m.cacheWrite;
-  if (prompt > 0) row2 += kv('prompt', fmtCompact(prompt), '', prompt.toLocaleString() + ' prompt tokens = input + cache read + cache write');
+  if (prompt > 0) row2 += kv('prompt', fmtCompact(prompt), '', tipOf('Prompt tokens', prompt.toLocaleString()));
   const lat = extractLatency(pair);
   if (lat) {
     row2 += kv(lat.isToken ? 'first token' : 'first byte', fmtMs(lat.ms), '',
-      (lat.isToken ? 'time from request start to the first streamed token event'
-        : 'time from request start to the first response body byte (no token event seen)') +
-      (lat.pct != null ? ' \u2014 ' + lat.pct + '% of ' + fmtMs(lat.totalMs) + ' wall-clock' : ''));
+      lat.pct != null ? tipOf(lat.isToken ? 'First token' : 'First byte', fmtMs(lat.ms), [['of the reply', lat.pct + '%', fmtMs(lat.totalMs)]]) : '');
   }
   if (m.output > 0 && pair.duration > 400) {
     const streamed = lat && lat.isToken && pair.duration > lat.ttftMs;
     const tps = streamed ? streamRate(pair, m) : m.output / (pair.duration / 1000);
-    if (tps != null) row2 += kv('speed', (tps >= 10 ? Math.round(tps) : tps.toFixed(1)) + ' tok/s', '', streamed
-      ? 'output tokens / streaming time after the first token (' + fmtMs(pair.duration - lat.ttftMs) + ')'
-      : 'output tokens / wall-clock duration (includes time-to-first-token)');
+    if (tps != null) row2 += kv('speed', fmtRate(tps), '', tipOf('Speed', fmtRate(tps), [
+      ['tokens', m.output.toLocaleString()], ['over', fmtMs(streamed ? pair.duration - lat.ttftMs : pair.duration), streamed ? 'after first token' : 'whole reply']]));
   }
   const cost = pairCost(m);
   if (cost && cost.total > 0) row2 += kv('cost', fmtCost(cost.total), '', costTitle(cost));
@@ -266,11 +263,12 @@ function textOrHarness(text, md, copy) {
   return (hs.human ? textBlock(hs.human, '', md, copy) : '') + sysFold(hs.notes);
 }
 
-function renderBlock(b, md) {
+// bare: the caller has its own copy control (the conversation's turns do).
+function renderBlock(b, md, bare) {
   if (b == null) return '';
-  if (typeof b === 'string') return textOrHarness(b, md, true);
+  if (typeof b === 'string') return textOrHarness(b, md, !bare);
   const type = b.type;
-  if (type === 'text') return textOrHarness(b.text, md, true);
+  if (type === 'text') return textOrHarness(b.text, md, !bare);
   if (type === 'thinking') {
     const t = b.thinking || '';
     if (!t) return '';
@@ -350,7 +348,7 @@ function renderImageBlock(b) {
     const kb = Math.round((dataUrl.length * 3) / 4 / 1024);
     return '<img class="msg-img" loading="lazy" decoding="async" src="' + escapeHtml(dataUrl) + '"' +
       ' alt="' + escapeHtml(mt || 'image') + '"' +
-      ' title="' + escapeHtml((mt || 'image') + (kb ? '\nstored: ~' + kb + ' KB' : '') + '\n---\n> click opens it full size') + '">';
+      ' title="' + escapeHtml(tipOf(mt || 'image', kb ? '~' + kb + ' KB' : '', [], 'click opens it full size')) + '">';
   }
   if (typeof src.url === 'string' && src.url) {
     return '<div class="block-note">[image \u00b7 remote \u00b7 ' + escapeHtml(src.url.slice(0, 120)) + ' \u2014 not fetched]</div>';
@@ -509,7 +507,7 @@ function hdrFold(title, headers, open) {
     '<summary><span class="fold-title">' + escapeHtml(title) + '</span>' +
     '<span class="fold-hint">' + keys.length + '</span>' +
     '<button class="fold-btn" onclick="copyFold(event, this)" title="Copy headers">copy</button>' +
-    '<button class="fold-btn" onclick="toggleHdrRaw(event, this)" title="raw headers&#10;The block as text, unparsed \u2014 the form you paste into curl.">raw</button>' +
+    '<button class="fold-btn" onclick="toggleHdrRaw(event, this)" title="As text, for curl">raw</button>' +
     '</summary><div class="fold-body">' +
     '<div class="hdr-table">' + hdrRows(keys.map(k => [k, headers[k]])) + '</div>' +
     '<pre class="hdr-pre" data-copy>' + escapeHtml(hdrRawText(headers)) + '</pre>' +

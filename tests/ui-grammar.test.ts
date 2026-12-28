@@ -209,10 +209,10 @@ describe("live page boot", () => {
     // fixture: the rendered time is TZ-dependent, so match the shape).
     expect(convo).toMatch(/<div class="ask"><time class="mono" title="\d{4}-\d{2}-\d{2} [\d:]+">\d{2}:\d{2}<\/time>/);
     // A final answer closes with what the ask came to, a step ends in its time.
-    expect(convo).toMatch(/class="receipt"[^>]*>2 steps · 1 tool call · 8\.0s · \$/);
+    expect(convo).toMatch(/class="receipt"[^>]*><span>2 steps · 1 tool call · 8\.0s · \$/);
     expect(convo).toMatch(/class="w-time">[\d.]+s</);
     // The outline names the ask's wall-clock in its hover.
-    expect(page.els["threads"].innerHTML).toMatch(/1 · ask\n\d{4}-\d{2}-\d{2} /);
+    expect(page.els["threads"].innerHTML).toMatch(/\nasked: \d{2}-\d{2} \d{2}:\d{2}\n/);
   });
 
   // 0.39.0 moved the live trace to /trace and turned the root into a
@@ -268,7 +268,7 @@ describe("live page boot", () => {
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")] }) });
     const bar = page.els["pulse"].innerHTML;
     // nothing in flight, the last reply ended on end_turn: idle, counting
-    expect(bar).toContain('class="p-state p-idle"');
+    expect(bar).toContain('class="p-slot p-state p-idle"');
     expect(bar).toContain(">Idle<");
     expect(bar).not.toContain("Last response");
     expect(bar).not.toContain("p-verb");
@@ -285,7 +285,7 @@ describe("live page boot", () => {
     expect(page.els["pulse"].innerHTML).toContain("Running tools");
     ws.onmessage!({ data: JSON.stringify({ type: "start", start: { id: "p2", url: "https://api.anthropic.com/v1/messages", method: "POST", ts: Date.now() / 1000 } }) });
     expect(page.els["pulse"].innerHTML).toContain(">Working<");
-    expect(page.els["pulse"].innerHTML).toContain('class="p-state p-flight"');
+    expect(page.els["pulse"].innerHTML).toContain('class="p-slot p-state p-flight"');
     expect(page.errors).toEqual([]);
   });
 
@@ -296,7 +296,8 @@ describe("live page boot", () => {
       model: "gpt-5.4", effort: { v: "xhigh", title: "requested reasoning effort" } };
     const check = () => {
       const bar = page.els.pulse.innerHTML;
-      expect(bar).toMatch(/>gpt-5.4<\/span> <span[^>]*>effort xhigh<\/span><span class="p-label">Working/);
+      expect(bar).toMatch(/^<span class="p-slot p-state p-flight">.*?<span class="p-label">Working</);
+      expect(bar).toMatch(/class="p-slot p-model"><span class="p-v">gpt-5.4<\/span> <span[^>]*>effort xhigh</);
       expect(bar).not.toContain("claude-opus");
     };
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [], starts: [start] }) });
@@ -422,8 +423,10 @@ describe("steps tree (turn → steps → final/recap)", () => {
     expect(html).toContain('<span class="oa">1.1</span>');
     expect(html).toContain('<span class="oa">1.2</span>');
     expect(html).toContain('<span class="oa">1.3</span><span class="ot">fixed it</span>');
-    expect(html).toContain("step 1 of 3");
-    expect(html).toContain("step 2 of 3");
+    // the tip names the step by its address and what it cost
+    expect(html).toContain('data-tip="1.1, unattributed"');
+    expect(html).toContain('data-tip="1.2, unattributed"');
+    expect(html).toMatch(/data-tip="1\.3\t≈\$/);
     // the address is the link, in the same format the page prints
     expect(html).toMatch(/href="#\/session\/[^"]+\/~1\.2"/);
   });
@@ -431,14 +434,14 @@ describe("steps tree (turn → steps → final/recap)", () => {
   test("a step whose tool call errored says so, in a word", () => {
     const html = threadsHtml([loopPair]);
     expect(html).toContain('<span class="os err">error</span>');
-    expect(html).toContain("1 tool call of this step returned an error");
   });
 
   test("the final row names its wire stop reason", () => {
     const html = threadsHtml([loopPair]);
     expect(html).toContain('class="orow orow-final"');
-    expect(html).toContain("final answer");
-    expect(html).toContain("stop: end_turn");
+    // an ordinary end is not news; the hover says how a reply stopped only
+    // when it stopped some other way
+    expect(html).not.toContain("end_turn");
   });
 
   test("a continuation summary heads its turn as a recap, never as the human's ask", () => {
@@ -452,7 +455,7 @@ describe("steps tree (turn → steps → final/recap)", () => {
     });
     const html = threadsHtml([cont]);
     expect(html).toContain('<span class="sys-tag">recap</span>');
-    expect(html).toContain("written by the harness (recap), not typed by the human");
+    expect(html).toContain("written by: the harness");
     expect(html).toContain('class="orow orow-ask orow-harness"');
     // and in the conversation it never gets the ask's ground
     const page = bootSnapshotPage(renderSnapshot([cont]));
@@ -710,9 +713,9 @@ describe("the peek on a collapsed tool row", () => {
   test("tooltips lay key: value lines out as a grid, at a 400ms dwell", () => {
     const html = getLiveHtml({});
     expect(html).toContain("SHOW_DELAY = 400");
-    expect(html).toContain('class="tip-kv"');
-    expect(html).toContain(".tip-k {");
-    expect(html).toContain("max-width: 380px");
+    expect(html).toContain('class="tip-rows"');
+    expect(html).toContain(".tip-rows {");
+    expect(html).toContain("max-width: 340px");
   });
 
   test("tips that restated visible text are gone", () => {
@@ -743,7 +746,7 @@ describe("the session rail's spine", () => {
     }
     expect(rail).not.toContain("tctx");
     // what the gutter measured is one hover away, with its denominator
-    expect(rail).toMatch(/context: 100, 0% of a [\d.]+m window/);
+    expect(rail).toMatch(/prompt: 100\tuncached\n(?:.*\n)*?window: 0%\tof [\d.]+m/);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -814,14 +817,14 @@ describe("the session chips stay put", () => {
     page.goto("#/session");
     const facts = page.els["session-chips"].innerHTML;
     expect(facts).toMatch(/^<span class="fact fact-model"[^>]*>opus-4-6 <span class="model-effort">effort high<\/span><\/span>/);
-    expect(facts).toContain("effort requested: high");
+    expect(facts).toContain("effort: high");
     expect(facts).toContain(">1 request</span>");
     // a clean thread reports no errors rather than a zero
     expect(facts).not.toContain("err");
     // the conversation carries no chip row of its own
     expect(page.els.convo.innerHTML).not.toContain('class="kvs"');
     expect(page.els.convo.innerHTML).toContain('>effort high</span>');
-    expect(page.els.threads.innerHTML).toContain("effort high");
+    expect(page.els.threads.innerHTML).toContain("model: opus-4-6\thigh");
     page.goto("#/p/p1");
     expect(page.els.detail.innerHTML).toMatch(/<b>model<\/b><span class="model">claude-opus-4-6<\/span><\/span><span class="kv"[^>]*><b>effort<\/b><span>high<\/span><\/span><span class="kv"[^>]*><b>stream/);
     // from a request, its context is one click away
@@ -968,7 +971,7 @@ describe("rich tool bodies in the session view", () => {
     const ws = live.sockets[0]!;
     ws.onmessage!({ data: JSON.stringify({ type: "init", pairs: [msgPair("p1")], traceBytes: 5 * 1024 * 1024 }) });
     // the trace-size metric rides the ws frames into the totals' breakdown
-    expect(live.els["stats"].dataset.tip).toContain("trace file: 5.0MB");
+    expect(live.els["stats"].dataset.tip).toContain("trace: 5.0MB");
     live.els["actions-toggle"].onclick!({ stopPropagation() {} } as any);
     const menu = live.els["act-run"].innerHTML;
     expect(menu).not.toMatch(/purge|compact/i);
@@ -1128,7 +1131,7 @@ describe("the recorded request row", () => {
     expect(row).toContain('<span class="rq-addr">1.1</span>');
     expect(row).toContain('<span class="rq-s">hello</span>');
     expect(html).toContain('class="pen"');
-    expect(html).toContain("drawn on a 30s scale"); // the scale is stated once, in the header
+    expect(html).toContain("30s wide"); // the scale is stated once, in the header
     // grouped under the ask it served, which links to it
     expect(html).toMatch(/<a href="#\/session\/[^"]+\/~1"[^>]*><span class="rq-addr"><b>1<\/b><\/span><span class="rq-ask">hi</);
   });
@@ -1189,7 +1192,7 @@ describe("header trace totals", () => {
     const page = bootSnapshotPage(renderSnapshot([msgPair("p1"), msgPair("p2")]));
     const stats = page.els["stats"]!;
     expect(stats.innerHTML).toMatch(/^<span>\$[\d.]+<\/span><span>200 in<\/span><span>100 out<\/span>$/);
-    expect(String(stats.dataset.tip)).toContain("requests: 2, 2 to a model");
+    expect(String(stats.dataset.tip)).toContain("requests: 2\t2 to a model");
   });
 
   // A budgeted page must SAY it is the newest slice — a silent 78% drop
@@ -1200,7 +1203,7 @@ describe("header trace totals", () => {
     }));
     const chip = String(page.els["trunc"].innerHTML);
     expect(chip).toContain("newest 32.0MB of 432.0MB");
-    expect(chip).toContain("343 older lines");
+    expect(chip).toContain("left out: 343 older");
     const clean = bootSnapshotPage(renderSnapshot([msgPair("p1")]));
     expect(String(clean.els["trunc"].innerHTML)).toBe("");
     expect(page.errors).toEqual([]);
@@ -1309,10 +1312,10 @@ describe("sessions layer rendering", () => {
     page.goto("#/session/aaaabbbb");
     const html = page.els["threads"].innerHTML as string;
     // The chevron on an ask explains itself, apart from the row's own tip.
-    expect(html).toContain('class="ofold" title="Hide the steps under this ask"');
+    expect(html).toContain('class="ofold"><svg');
     // Tips read content, a divider (---), then the metrics.
-    expect(html).toMatch(/data-tip="hi\n---\n1 · ask\n/);
-    expect(html).toContain("came to: 1 step");
+    expect(html).toMatch(/data-tip="hi\n---\nasked: /);
+    expect(html).toMatch(/\nsteps: 1\t≈\$/);
     // The sid copy goes through the feedback handler, not a bare writeText.
     expect(html).toContain("copySessSid(event, this)");
     expect(fragmentErrors(page)).toEqual([]);
@@ -1508,7 +1511,7 @@ describe("turn grammar", () => {
     const convo = convoOf([p1, p2]);
     expect(convo).toContain("unattributed");
     // both requests, $0.0018 each, not just the one that could be placed
-    expect(convo).toMatch(/class="receipt"[^>]*>2 steps · 1 tool call · [\d.]+s · \$0\.0035/);
+    expect(convo).toMatch(/class="receipt"[^>]*><span>2 steps · 1 tool call · [\d.]+s · \$0\.0035/);
   });
 });
 
@@ -2416,10 +2419,10 @@ describe("the trajectory gutter on the session rail", () => {
     // j2's response produced. The human's "start" row and the history-only
     // assistant turn (a tool_use replayed from j2's request, never a wire
     // request of its own) have nothing to measure, so they claim nothing.
-    expect((rail.match(/context: /g) || []).length).toBe(1);
-    expect((rail.match(/unattributed: no captured request matches this reply/g) || []).length).toBe(1);
+    expect((rail.match(/window: /g) || []).length).toBe(1);
+    expect((rail.match(/, unattributed/g) || []).length).toBe(1);
     // and the one real reading is split: 60k of 60.5k came from cache
-    expect(rail).toContain("from cache: 60.0k");
+    expect(rail).toContain("prompt: 60.5k\t99% cached");
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -2430,8 +2433,8 @@ describe("the trajectory gutter on the session rail", () => {
     const rail = page.els["threads"].innerHTML;
     // opus 4.6's window is known (1M — the offline fallback follows the
     // docs' 4.6+ rule), so the % is against the window
-    expect(rail).toContain("context: 60.5k");
-    expect(rail).toMatch(/context: [\d.]+k, \d+% of a [\d.]+[km] window/);
+    expect(rail).toContain("prompt: 60.5k");
+    expect(rail).toMatch(/window: \d+%\tof [\d.]+[km]/);
   });
 });
 
@@ -2576,7 +2579,7 @@ describe("context view", () => {
     expect(cx).toContain("What you typed is");
     expect(cx).toContain("cx-recon");
     // counts caption the thing they count — never an orphan chips row
-    expect(cx).toMatch(/\d+ requests? in \d+ turns?"/);
+    expect(cx).toMatch(/\d+ requests?, \d+ asks?"/);
     // one column per wire request, each addressable by the brush
     expect((cx.match(/data-cxbar=/g) || []).length).toBeGreaterThanOrEqual(2);
     expect(cx).toContain('data-cxc="0"');
@@ -2725,7 +2728,7 @@ describe("context view", () => {
     // the event row names the reminder's opening words
     expect(cx).toContain("Recalled memory");
     // provider-anchored actuals sit next to the estimate
-    expect(cx).toContain("actual prompt");
+    expect(cx).toMatch(/data-tip="[\d.]+\t[\d.]+k?\n/); // address, then the billed prompt
     expect(cx).toContain("≈"); // ≈ estimates
   });
 
@@ -2933,7 +2936,7 @@ describe("context view", () => {
     expect(cx).toContain('class="cx-ov-gn">cost<');
     // one column per step, addressable by the same brush as the other tracks
     expect((cx.match(/class="cx-cw[ "]/g) || []).length).toBe(2);
-    expect(cx).toContain("every dollar is an estimate from catalog rates");
+    expect(cx).toMatch(/data-tip="[\d.]+\t≈\$/); // every dollar wears the sign of an estimate
     // the bump wears a mark, the way a compaction wears ✂
     expect(cx).toContain('class="cx-cmark"');
     expect(fragmentErrors(page)).toEqual([]);
@@ -2979,7 +2982,7 @@ describe("context view", () => {
     expect(cx).toMatch(/class="cx-delta plus">≈\+\$[\d.]+</);
     // the chip counts it beside the other kinds
     expect(cx).toContain('data-evf="cost"');
-    expect(cx).toContain("re-billed at input/write rate");
+    expect(cx).toMatch(/over warm: ≈\$[\d.]+\npaid again: [\d.]+k tokens/);
     expect(fragmentErrors(page)).toEqual([]);
     expect(page.errors).toEqual([]);
   });
@@ -3092,6 +3095,6 @@ describe("multi-modal: wire image attachments", () => {
     ]));
     page.goto("#/context");
     const cx = page.els["context-view"].innerHTML;
-    expect(cx).toContain("cache read 90 (90% of prompt)");
+    expect(cx).toContain("cached: 90%");
   });
 });

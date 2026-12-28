@@ -67,6 +67,8 @@ const SCRUB: [RegExp, string][] = [
   [/\bDEVA_[A-Z0-9_]+\s*=\s*\S+/g, "DEVA_VAR=[REDACTED]"],
   [/sk-ant-[A-Za-z0-9_-]{8,}/g, "[REDACTED]"],
   [/\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[REDACTED]"],
+  // Hosts the operator's organization allows for its sandboxes.
+  [/(?<=wiggle_egress_allowed_hosts\\?":\[)[^\]]+/g, ""],
   // Addresses that are not the demo identity the capture sets on purpose.
   [/[A-Za-z0-9._%+-]+@(?!cctrace\.dev|example\.com|anthropic\.com|noreply\.)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "demo@example.com"],
 ];

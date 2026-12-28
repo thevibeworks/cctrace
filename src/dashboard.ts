@@ -5,6 +5,8 @@ import { FRAME_CSS, PREFS_SCRIPT, barHtml, promptLine } from "./chrome";
 import { clientLabel, wireTables } from "./clients";
 import { escHtml } from "./session";
 import dashboardCss from "./web/dashboard.css" with { type: "text" };
+import tipJs from "./web/tip.js" with { type: "text" };
+import stripJs from "./web/strip.js" with { type: "text" };
 import dashboardJs from "./web/dashboard.js" with { type: "text" };
 
 // The runs page: every live run (heartbeat/probe-verified) and the finished
@@ -33,7 +35,7 @@ export function getDashboardHtml(meta: { version?: string } = {}): string {
       <a class="tab" href="/trace#/requests">Requests</a>
       <a class="tab active" id="tab-runs" href="#runs" aria-current="page">Runs</a>
       <a class="tab" id="tab-store" href="#store">Storage</a>`,
-    tools: `<span class="totals" id="totals"></span>
+    tools: `<div class="accts" id="accts" role="group" aria-label="Accounts"></div>
     <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">${UI_ICONS.refreshCw}</button>
     <div class="menu-right">
       <button class="icon-btn" id="actions-toggle" aria-label="More" aria-haspopup="true" aria-expanded="false" aria-controls="act-menu">${UI_ICONS.ellipsis}</button>
@@ -59,13 +61,16 @@ ${dashboardCss}</style>
 ${bar}
 <h1 class="sr" id="page-title">Runs</h1>
 <div class="band" id="runs-toolbar">
-  <input class="field" id="run-filter" type="text" aria-label="Filter runs" placeholder="Filter runs" title="Filter runs (/)&#10;Matches title, prompt, project, client and session id.">
-  <button class="btn" id="live-only" aria-pressed="false" title="Only the runs that are live right now">live only <span class="n" id="live-n"></span></button>
+  <input class="field" id="run-filter" type="text" aria-label="Filter runs" placeholder="Filter runs" title="Title, prompt, project, client, session, account  /">
+  <button class="chip" id="live-only" aria-pressed="false"><i class="live-dot"></i>live <span class="n" id="live-n"></span></button>
+  <i class="band-rule"></i>
+  <div class="strip" id="places" role="group" aria-label="Workspace"></div>
   <span class="band-gap"></span>
-  <span class="grp" id="grp" role="group" aria-label="Group runs by"><span>Group by</span>
-    <button class="btn" data-g="project">project</button>
-    <button class="btn" data-g="client">client</button>
-    <button class="btn" data-g="day">day</button>
+  <button class="btn" id="clear-filters" hidden>clear</button>
+  <span class="seg" id="grp" role="group" aria-label="Order">
+    <button data-g="day">by time</button>
+    <button data-g="project">by workspace</button>
+    <button data-g="client">by client</button>
   </span>
 </div>
 <div id="note" role="status" hidden></div>
@@ -89,6 +94,8 @@ var CLIENT_WIRE = ${JSON.stringify(wireTables())};
 ${clientLabel.toString()}
 ${promptLine.toString()}
 ${shapeSvg.toString()}
+${tipJs}
+${stripJs}
 ${dashboardJs}</script>
 </body>
 </html>`;

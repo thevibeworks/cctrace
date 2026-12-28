@@ -53,6 +53,25 @@ is in the count. Checked against calls of the same models that did no thinking:
 | sonnet-5-6 | 146 | 177 | 18 |
 | gpt-6.3-astra | 71 | 78 | 68 |
 
+**While a reply streams** its tokens are not known: the provider bills them at
+the end. The live line shows an estimate, `≈`, made of the characters that came
+(their number per token differs between prose and tool input) and, for hidden
+thinking, the provider's own running count. Each finished reply corrects the
+next one of its model. Replayed on recorded replies of more than 400 tokens, the
+estimate at the end of the reply against the billed count:
+
+| Model | Half are within | 9 in 10 are within |
+| --- | ---: | ---: |
+| opus-5-6 | 7% | 20% |
+| opus-5-5 | 7% | 24% |
+| fable-5-2 | 7% | 23% |
+| sonnet-5-6 | 7% | 20% |
+| haiku-5-5 | 10% | 25% |
+
+GPT and Grok hide their reasoning and don't say how long it is, so a reply of
+theirs that reasoned has no speed until it is finished. When the reply is
+complete the figure is the billed one and the `≈` goes.
+
 A reply that arrived within 250ms of its first token has no speed: that is a
 buffer being emptied. A provider that holds a longer reply back and then sends it
 at once still shows as a high p99, so read the median.

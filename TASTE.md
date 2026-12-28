@@ -8,6 +8,73 @@ with a why adapts to new cases; a naked ban fossilizes into style police.
 The live rules are in `docs/design/ui.md`. This file is the graveyard behind
 them — what we tried and rejected, so it stays rejected.
 
+## 2026-12-28 scar: a link that opened somebody else's session
+`/s/<id>` on a server that did not have the session showed its newest one, with
+nothing said. A statusline printed the wrong port, and the reader was in
+another project's conversation believing it was theirs. The fallback was
+written for a stale id in the same run, where it was a kindness.
+Now: the server looks the id up in the registry and sends the reader to the run
+that has it. Nobody has it: "Session deadbeef is not in this run".
+Reuse: a name that does not resolve is an answer. Showing the nearest thing
+instead turns one wrong link into distrust of every page.
+Expires: never.
+
+## 2026-12-28 rejected: asking the user which account is which
+The first build showed eight hex digits and a command to give them a name.
+That was a chore handed to the reader for something the wire says in full:
+the client asks its provider who it is every time it starts. It was wrong too.
+The id came from the request, where the client goes on naming the old user after
+its credentials were swapped: 15 of 187 recorded runs had the wrong account.
+Now: the reply says who was charged, the provider's own answer says who that is.
+Reuse: before asking for a fact, look for who already states it. And of two
+places that state it, take the side that decides.
+Expires: never.
+
+## 2026-12-28 rejected: tips as prose
+The cache tip was six lines with a definition, a price rule, a relative time
+and an advice. It was also wrong: it said "0.1x input" of a model that charges
+0.05x. Each sentence had been added for one confused reader.
+Now: name and figure, a bar, at most six rows, no sentences. Words are
+explained once, on the `?` card.
+Reuse: a hover is asked for by someone who already knows what the thing is.
+Print what is true of this one; a general rule beside a figure will one day
+contradict it.
+Expires: never.
+
+## 2026-12-28 rejected: a copy button on every block
+Each text block had one, shown on hover. Scrolling moved the blocks under a
+pointer that stood still, so a button hopped down the page after the reader.
+Now: the word `copy` at the end of an ask and an answer, and a hover needs a
+pointer that moved.
+Reuse: "on hover" also fires on scroll. Try every reveal with the wheel.
+Expires: never.
+
+## 2026-12-28 the jump rail is back, beside the text (narrows 2026-12-22 "buttons and pills over the text")
+Taking the rail away was right about where it stood and wrong about whether it
+was needed: "the jumps are keys" serves who knows the keys. The reader asked
+for it back within the week.
+Now: a column of its own to the right of the text, words with their keys when
+there is room, glyphs when there is not, a row above the live line on a phone.
+Nothing under it. A jump that leads nowhere is dimmed, and asks and errors
+carry their count.
+Reuse: when a control is in the way, move it before removing it.
+Expires: if it ever covers a line.
+
+## 2026-12-28 rejected: the text in the centre
+With 46rem centred in a wide window the outline and the text it points at were
+a hand's width apart, and the gap grew with the screen.
+Now: the text starts beside the outline and the spare room is on its far side.
+Reuse: centring is for a page with nothing beside it.
+Expires: never.
+
+## 2026-12-28 rejected: runs grouped by project by default (overturns 0.48)
+The groups were ordered by their newest run, so "what did I just do" was the
+first row of several groups. Projects are how the store is laid out, not what
+the reader comes with.
+Now: by time, and the workspaces are a strip of filters above it.
+Reuse: grouping answers "where", order answers "when". Open with when.
+Expires: never.
+
 ## 2026-12-22 rejected: the destination rail (overturns 0.48)
 A 208px column down the left edge held the mark, a run card, four
 destinations with counts and the page's chrome. Session then added its

@@ -1,13 +1,3 @@
-// Besides the entity escapes, drop ANSI escape sequences (captured
-// terminal output is full of \u001b[1m style SGR codes) and any other
-// C0 control chars \t\n\r aside: control characters are HTML parse
-// errors and render as invisible junk like "[1m".
-function escapeHtml(str) {
-  return String(str)
-    .replace(/\u001b\[[0-9;:?]*[a-zA-Z]/g, '')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 function formatJson(obj) {
   try { return escapeHtml(JSON.stringify(obj, null, 2)); } catch { return escapeHtml(String(obj)); }
 }
@@ -38,6 +28,13 @@ function fmtSpanCoarse(ms) {
   const h = Math.floor(m / 60), mm = m % 60;
   return h + 'h' + (mm ? ' ' + (mm < 10 ? '0' : '') + mm + 'm' : '');
 }
+// A tip in the grammar tipHtml reads: a name and its figure, then rows of
+// [label, figure, second figure]. A row with no figure is dropped, so callers
+// list what could be said and only what is known shows.
+function tipOf(head, value, rows, hint) {
+  const own = (rows || []).filter(r => r && r[1] !== '' && r[1] != null && r[1] !== 0 && r[1] !== '0');
+  return head + (value ? '\t' + value : '') + own.map(r => '\n' + r[0] + ': ' + r[1] + (r[2] ? '\t' + r[2] : '')).join('') + (hint ? '\n---\n> ' + hint : '');
+}
 // Wall-clock is always 24h — locale 12h AM/PM wastes row width and
 // reads slower in a dense table.
 function fmtTime(d) { return d.toTimeString().slice(0, 8); }
@@ -65,23 +62,27 @@ function getStatusClass(status) {
   return 'status-5xx';
 }
 
+// Does the text filter find this request? Remembered per pair: reading the
+// bodies of a long run takes a moment, and the chips' counts ask again.
+function matchesText(pair) {
+  if (!filter) return true;
+  const q = filter.toLowerCase();
+  if (pair._tm && pair._tm.q === q) return pair._tm.hit;
+  const parts = [pair.request.method, pair.request.url, pair.response?.status];
+  for (const v of [pair.request.headers, pair.request.body, pair.response?.headers, pair.response?.body]) {
+    try { parts.push(JSON.stringify(v)); } catch {}
+  }
+  if (pair.response?.bodyRaw) parts.push(pair.response.bodyRaw);
+  pair._tm = { q, hit: parts.join(' ').toLowerCase().includes(q) };
+  return pair._tm.hit;
+}
 function passesFilters(pair) {
   if (pair.prior && !showPrior) return false;
   // A text filter searches everything: a match must never sit behind the
   // background control unseen.
   if (BACKGROUND[pair._cat] && !showBackground && activeCat === 'all' && !filter) return false;
   if (activeCat !== 'all' && pair._cat !== activeCat) return false;
-  if (filter) {
-    const q = filter.toLowerCase();
-    var parts = [pair.request.method, pair.request.url, pair.response?.status];
-    try { parts.push(JSON.stringify(pair.request.headers)); } catch {}
-    try { parts.push(JSON.stringify(pair.request.body)); } catch {}
-    try { parts.push(JSON.stringify(pair.response?.headers)); } catch {}
-    try { parts.push(JSON.stringify(pair.response?.body)); } catch {}
-    if (pair.response?.bodyRaw) parts.push(pair.response.bodyRaw);
-    if (!parts.join(' ').toLowerCase().includes(q)) return false;
-  }
-  return true;
+  return matchesText(pair);
 }
 // The address of a place in the run: ask 3, step 4 -> "3.4". One format
 // everywhere: outline, conversation, tape, chart, list, citation.

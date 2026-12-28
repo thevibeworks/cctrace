@@ -34,8 +34,9 @@ export function stepCost(pair: any): any {
   const ci = pair._ci || (pair._ci = extractCallInfo(pair));
   const c = pairCost(ci);
   const out: any = c
-    ? { total: c.total, input: c.input, output: c.output, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, model: ci.model || "" }
+    ? { total: c.total, input: c.input, output: c.output, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, model: ci.model || "", source: c.source }
     : null;
+  if (out && c.web) out.web = c.web;
   if (out && c.mods) out.mods = c.mods; // the wire's pricing modifiers, for the tooltip
   pair._sc = out;
   return out;
@@ -49,7 +50,7 @@ export function stepCost(pair: any): any {
  */
 export function threadCostSplit(threadPairs: any[]): any {
   const out: any = {
-    total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
+    total: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, web: 0,
     steps: 0, unpriced: 0, byPair: {}, byModel: {},
   };
   for (const p of threadPairs || []) {
@@ -62,6 +63,7 @@ export function threadCostSplit(threadPairs: any[]): any {
     out.output += c.output;
     out.cacheRead += c.cacheRead;
     out.cacheWrite += c.cacheWrite;
+    out.web += c.web || 0;
     out.byPair[p.id] = c.total;
     const m = c.model || "unknown";
     const e = out.byModel[m] || (out.byModel[m] = { requests: 0, total: 0 });

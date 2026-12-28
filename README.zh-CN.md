@@ -43,6 +43,7 @@ cctrace view                         # 重新打开保存的会话
 cctrace doctor                       # 诊断当前或最近一次会话的上下文
 cctrace insights --scan              # 查看多次运行的用量和缓存
 cctrace perf                         # 查看模型调用的速度和追踪本身的开销
+cctrace account                      # 查看每次运行消耗的是哪个账号的额度
 cctrace export                       # 将会话导出为 Markdown
 ```
 

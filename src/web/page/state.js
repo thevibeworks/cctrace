@@ -97,6 +97,9 @@ const liveSids = new Set(); // session ids seen so far (live-follow guard)
 // pair carries (the server's start events). Live state only: a
 // snapshot has none, and the id is dropped the moment its pair lands.
 const openStarts = new Map();
+// What the server reads off the replies still arriving, twice a second:
+// start id -> { tokens, ttftMs, spanMs, quietMs, phase, tool, blind }.
+let liveCalls = {};
 let sessionCache = { key: '', threads: [] };
 
 // pairId -> pair. The session/context layers resolve pair ids inside

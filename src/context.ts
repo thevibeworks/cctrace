@@ -962,7 +962,11 @@ export function contextTimeline(threadPairs: any[], compactions?: any[], pairOf?
       }
       // Compaction-scale drop below the running max (buildSession's rule) —
       // or a boundary the session layer already classified for this pair.
-      const known = compByPair[p.id];
+      // The page may hold the request of the cut without its messages. The
+      // session layer then sees the cut one request late, at a history that
+      // only grew since: the same cut, already marked.
+      const late = prev.mark && prev.histLen > 0 && histLen >= prev.histLen;
+      const known = late ? null : compByPair[p.id];
       if (known || (histLen > 0 && maxHist - histLen >= 10)) {
         step.mark = known ? (known.mode === "rewind" ? "rewind" : known.mode === "rewrite" ? "rewrite" : "compact") : "compact";
         const before = prev.actualIn != null ? prev.actualIn : prev.est;
@@ -1019,7 +1023,9 @@ export function contextTimeline(threadPairs: any[], compactions?: any[], pairOf?
       }
       prevTurns = turns;
     }
-    if (histLen > maxHist) maxHist = histLen;
+    // A cut is the new high-water mark: measured against the old one, every
+    // request until the history had grown back read as another compaction.
+    if (histLen > maxHist || (step.mark && histLen > 0)) maxHist = histLen;
     const total = actualIn != null ? actualIn : step.est;
     if (total > maxTotal) maxTotal = total;
     if (comp) { prev = { ...step, toolCount: comp.toolCount }; }

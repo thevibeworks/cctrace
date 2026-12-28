@@ -1,9 +1,13 @@
 import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 
-// Live model pricing from the models.dev API — the standing source for ALL
-// model cost estimation (user decision 2026-07-14; ccusage uses the same
-// data). Same boring pattern as the update checker (version.ts): startup
+// Live model pricing. Two sources, the better one wins per model:
+//   1. Anthropic's own list. Claude Code fetches it at every start
+//      (/api/claude_cli/bootstrap, additional_model_costs) and the capture
+//      sees it: exact, current, with the fast-mode, long-prompt and
+//      web-search prices nobody else carries, and no request of ours.
+//   2. models.dev, for every other provider and for Claude models the list
+//      leaves out (user decision 2026-07-14; ccusage uses the same data). Same boring pattern as the update checker (version.ts): startup
 // reads a small cache file synchronously, a background task refreshes it at
 // most once per TTL, network failure keeps the previous cache. The filtered
 // catalog is injected into the page as META.pricing; modelPricing consults
@@ -47,11 +51,22 @@ export interface CatalogEntry {
   cacheRead?: number;
   cacheWrite?: number;
   context?: number;
+  /** Below: only Anthropic's own list has these. */
+  cacheWrite1h?: number;
+  /** USD per request, not per MTok. */
+  webSearch?: number;
+  fast?: Rates;
+  /** Replaces every rate once the prompt is over `above` tokens. */
+  long?: Rates & { above: number };
+  official?: true;
 }
+export interface Rates { input: number; output: number; cacheRead: number; cacheWrite5m: number; cacheWrite1h: number }
 
 export interface PricingCache {
+  /** When models.dev last answered; the epoch when it never has. */
   checkedAt: string;
   catalog: Record<string, CatalogEntry>;
+  official?: { at: string; catalog: Record<string, CatalogEntry> };
 }
 
 function cacheFile(dataDir: string): string {
@@ -65,6 +80,44 @@ export function readPricingCache(dataDir: string): PricingCache | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Anthropic's price list out of a captured pair, or null. Only from the
+ * first-party host, and only entries whose five rates are all plain numbers:
+ * a half-read price is worse than an older whole one.
+ */
+export function officialPrices(pair: any): Record<string, CatalogEntry> | null {
+  const url = String(pair?.request?.url || "");
+  if (!/^https:\/\/api\.anthropic\.com\/api\/claude_cli\/bootstrap(\?|$)/.test(url) || pair.response?.status !== 200) return null;
+  const list = pair.response.body?.additional_model_costs;
+  if (!list || typeof list !== "object") return null;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const rates = (c: any): Rates | null => {
+    const [input, output, cacheRead, cacheWrite5m, cacheWrite1h] =
+      [c?.input_tokens, c?.output_tokens, c?.prompt_cache_read_tokens, c?.prompt_cache_write_tokens, c?.prompt_cache_write_1h_tokens].map(num);
+    return input == null || output == null || cacheRead == null || cacheWrite5m == null || cacheWrite1h == null
+      ? null : { input, output, cacheRead, cacheWrite5m, cacheWrite1h };
+  };
+  const out: Record<string, CatalogEntry> = {};
+  for (const [id, c] of Object.entries<any>(list)) {
+    const r = rates(c);
+    if (!r || !/^claude-[a-z0-9.-]+$/.test(id)) continue;
+    const { cacheWrite5m, ...rest } = r;
+    const e: CatalogEntry = { ...rest, cacheWrite: cacheWrite5m, official: true };
+    if (num(c.web_search_requests) != null) e.webSearch = c.web_search_requests;
+    const fast = rates(c.fast), long = rates(c.long_prompt), above = num(c.long_prompt?.above_prompt_tokens);
+    if (fast) e.fast = fast;
+    if (long && above) e.long = { ...long, above };
+    out[id] = e;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** Keep Anthropic's list beside the models.dev one. */
+export function saveOfficialPrices(dataDir: string, catalog: Record<string, CatalogEntry>, now = new Date()): void {
+  const cache = readPricingCache(dataDir) ?? { checkedAt: new Date(0).toISOString(), catalog: {} };
+  writePricingCache(dataDir, { ...cache, official: { at: now.toISOString(), catalog } });
 }
 
 export function writePricingCache(dataDir: string, cache: PricingCache): void {
@@ -125,7 +178,9 @@ export async function refreshPricingCache(
     if (!resp.ok) return existing;
     const catalog = filterCatalog(await resp.json());
     if (!Object.keys(catalog).length) return existing; // schema drift — keep what we have
-    const next: PricingCache = { checkedAt: now.toISOString(), catalog };
+    // Read again: a run may have saved Anthropic's list while this was on its way.
+    const official = readPricingCache(dataDir)?.official;
+    const next: PricingCache = { checkedAt: now.toISOString(), catalog, ...(official ? { official } : {}) };
     writePricingCache(dataDir, next);
     return next;
   } catch {
@@ -133,8 +188,22 @@ export async function refreshPricingCache(
   }
 }
 
-/** The catalog to inject as META.pricing, or undefined when never fetched. */
+/** Both lists as one, or undefined when neither was ever read. models.dev
+ * still says how big a window is: Anthropic's list has prices only. */
 export function pricingCatalog(dataDir: string): Record<string, CatalogEntry> | undefined {
   const c = readPricingCache(dataDir);
-  return c ? c.catalog : undefined;
+  if (!c) return undefined;
+  const out = { ...c.catalog };
+  for (const [id, e] of Object.entries(c.official?.catalog ?? {})) {
+    const context = out[id]?.context ?? out[id.replace(/-\d{8}$/, "")]?.context;
+    out[id] = { ...e, ...(context ? { context } : {}) };
+  }
+  return out;
+}
+
+/** When each list was read, for the page to say how old its prices are. */
+export function pricingAges(dataDir: string): { official?: string; catalog?: string } | undefined {
+  const c = readPricingCache(dataDir);
+  if (!c) return undefined;
+  return { ...(c.official ? { official: c.official.at } : {}), ...(Date.parse(c.checkedAt) > 0 ? { catalog: c.checkedAt } : {}) };
 }

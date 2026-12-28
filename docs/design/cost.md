@@ -101,8 +101,18 @@ warm" and the hover spells the assumption out.
 
 Inherited from ui.md and docs/design/context-view.md, applied here:
 
-- Every dollar is an ESTIMATE from catalog rates (models.dev first, the
-  embedded Claude table offline) and renders with a `≈` prefix. The rates
+- Every dollar is an ESTIMATE from list prices and renders with a `≈` prefix.
+  Three lists, the first that knows the model decides:
+  1. Anthropic's own, which Claude Code fetches when it starts
+     (`additional_model_costs` in `/api/claude_cli/bootstrap`). cctrace reads it
+     off the wire and keeps it in `pricing.json`. It has 1h cache writes, fast
+     mode, the long-prompt tier and web search, which models.dev does not.
+  2. models.dev, refreshed daily, and every 6 hours during a run.
+  3. The table built in (`src/pricing.ts`), checked row by row against the
+     official pricing page in `tests/pricing.test.ts`.
+
+  The totals' hover says which list was used and how old it is. A web search is
+  $10 per 1,000 on top of its tokens, and a part of its own in the split. The rates
   a pair is billed at come from ONE place, `pairRates` in src/pricing.ts:
   the model's price, then the modifiers the wire states for that request
   — fast mode when the response's `usage.speed` is `"fast"` (Opus 5.5 / Opus 5 /
@@ -112,10 +122,12 @@ Inherited from ui.md and docs/design/context-view.md, applied here:
   read + cache write) is over 100K tokens ($0.50/$2.50, cache rates scaled
   with input; an explicit table entry applied with or without the
   catalog, because models.dev carries no tier). A modified pair names its
-  modifiers in the cost tooltip ("estimated (fast mode): …"). The bump
+  modifiers in the cost tooltip (`rate: fast mode`). The bump
   arithmetic prices against the same rates, so a bump under fast mode is
   a fast-mode bump. Cache reads are 0.1x input except Fable 5.1 / Mythos
-  5.1 / Fable 5.2 / Mythos 5.2 (0.025x), Opus 5.5 and Sonnet 5.5 (0.05x).
+  5.1 / Fable 5.2 / Mythos 5.2 (0.025x) and Opus 5.5, Opus 5.6, Sonnet 5.5 and
+  Sonnet 5.6 (0.05x). No surface prints a multiplier; it prints the price of
+  the tokens at hand.
   Long context on every other Claude 4.6+ model is standard-rate.
 - Every CAUSE is a wire fact: a gap against a TTL, a status code, a
   same-step timeline event. No cause is inferred from prose or shape.

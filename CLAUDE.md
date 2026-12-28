@@ -48,6 +48,8 @@ src/
 │                   #   stamped before the bytes go) and the oldest past --live-body-mb.
 │                   #   Idempotent per pair; folds out-of-order arrivals against the
 │                   #   request that already re-sent them (docs/live-resources.md)
+├── live-rate.ts    # Tokens of a reply that is still streaming, estimated: LiveReader
+│                   #   over the pump's own chunks, Calibration per model
 ├── performance.ts  # StreamMeter: the monotonic clocks of one model call (request in,
 │                   #   headers, first output, every chunk's gap / pull / hold), numbers
 │                   #   only, in response.perf. perf-run.ts: what the whole run cost
@@ -105,6 +107,11 @@ src/
 │                   #   category, wall-clock, on-disk size, sids, tokens+cache%,
 │                   #   est cost — this run's pairs only, prior merges excluded)
 ├── instances.ts    # Live-instance registry (`cctrace ps`, /api/instances, header switcher)
+├── whereis.ts      # Which run has a session: /s/<sid>, /api/where. Exact or nothing
+├── account.ts      # Whose quota a run spends, all off the wire: the organization
+│                   #   the REPLY names (the user id in the request goes stale), and
+│                   #   who that is from the client's own "who am I" replies, kept in
+│                   #   <data-dir>/accounts.json. Never ask the user, never configure
 ├── version.ts      # CCTRACE_VERSION (+ commit hash: build --define, git fallback on source runs) + daily npm update check (cached in data dir, fail-soft)
 ├── view.ts         # `cctrace view`: rebuild a snapshot from a saved trace (file/session-id/fragment);
 │                   #   FOLDS by default (every pair, bodies to VIEW_BYTES — see fold.ts;
@@ -174,10 +181,12 @@ src/
 │                   #   clock ruler), beatAt (the step's calls fused with
 │                   #   results, plus its loop's head), chaptersOf (loops).
 │                   #   Pure, inlined into the UI (docs/design/replay-stage.md)
-├── pricing.ts      # Per-pair cost: models.dev catalog first, embedded Claude
-│                   #   table as the offline fallback (inlined into UI)
-├── pricing-catalog.ts # models.dev api.json fetch — 24h-TTL fail-soft cache in
-│                   #   the data dir, filtered to anthropic/openai/xai
+├── pricing.ts      # Per-pair cost: the official list, then models.dev, then the
+│                   #   embedded Claude table (inlined into UI)
+├── pricing-catalog.ts # Where prices come from: Anthropic's own list, read off Claude
+│                   #   Code's bootstrap reply (officialPrices), and the models.dev
+│                   #   api.json fetch — 24h-TTL fail-soft cache in the data dir,
+│                   #   filtered to anthropic/openai/xai
 ├── cost.ts         # The cost layer (inlined into UI): stepCost (per-pair bill
 │                   #   by component, memoized as _sc), threadCostSplit (a
 │                   #   thread's bill byPair/byModel), costEvents (the BUMPS —
@@ -327,7 +336,8 @@ interface Capturer {
 
 The web UI's full behavior spec lives in docs/design/web-ui.md (one
 self-contained page in ui.ts: Requests + Sessions + Replay views).
-Read docs/design/ui.md for the design rules before adding UI.
+Read docs/design/ui.md for the design rules before adding UI, and
+docs/design/filtering.md before adding a filter.
 
 ## Commands
 
@@ -498,8 +508,9 @@ runs (`/api/runs`, traceExists + on-disk size re-resolved per request via
 sibling, or the session-<sid8> file auto-merge absorbed it into, so
 compressed/merged traces still open; only a truly absent trace dims),
 one list where live is a STATE on the row (dot, port, stop) not a section,
-groupable by project/client/day with per-group show-more paging and a
-"live only" chip, one page for all projects/containers sharing the data dir; any instance's port answers the
+newest first, filtered by text, live, workspace and account with the state in
+the URL (docs/design/filtering.md), groupable by workspace/client with per-group
+show-more paging, one page for all projects/containers sharing the data dir; any instance's port answers the
 same (`src/dashboard.ts`, values rendered via textContent — first prompts
 are wire-derived; icon glyphs come from `src/icons.ts`, the same marks as
 the trace view header). A finished run's row shows the stats its tombstone

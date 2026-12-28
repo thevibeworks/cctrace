@@ -61,18 +61,17 @@ export function timingSection(p: StreamPerformance, reported?: number): string {
   const isOutput = p.firstTokenUs != null;
   const first = num(p.firstTokenUs ?? p.firstByteUs ?? p.headersUs);
   const phases = [
-    ["var(--text-faint)", "before fetch", sent, "Reading the client's request and decoding the trace's copy of it"],
-    ["var(--lane-waiting)", "to headers", headers - sent, "Fetch to response headers: network, proxy and provider" +
-      (attempts > 1 ? ", across " + attempts + " attempts" : "") +
-      (reported == null ? "" : ". The provider reports " + num(reported) + "ms of its own (Server-Timing)")],
-    ["color-mix(in srgb, var(--lane-waiting) 50%, var(--bg))", isOutput ? "to first output" : "to first byte", first - headers, isOutput ? "Headers to the first text, shown thinking or tool input. Thinking the provider does not show happens in here" : "Headers to the first body byte"],
-    ["var(--lane-model)", isOutput ? "streaming" : "body", end - first, "From there to the end of the stream"],
+    ["var(--text-faint)", "before fetch", sent, "Reading and decoding the request"],
+    ["var(--lane-waiting)", "to headers", headers - sent, "Network and provider" +
+      (attempts > 1 ? "\nattempts: " + attempts : "") + (reported == null ? "" : "\nprovider says: " + num(reported) + "ms")],
+    ["color-mix(in srgb, var(--lane-waiting) 50%, var(--bg))", isOutput ? "to first output" : "to first byte", first - headers, isOutput ? "Hidden thinking happens here" : ""],
+    ["var(--lane-model)", isOutput ? "streaming" : "body", end - first, ""],
   ] as const;
   let html = '<div class="section perf"><h3>Timing</h3><div class="perf-bar">' +
     phases.map(([color, , us]) => '<i style="flex-grow:' + num(us) + ";background:" + color + '"></i>').join("") + '</div><div class="perf-line">' +
-    phases.map(([color, label, us, tip]) => '<span title="' + label + "\n" + tip + '"><i style="background:' + color + '"></i>' + label + " <b>" + fmtUs(num(us)) + "</b></span>").join("") +
+    phases.map(([color, label, us, tip]) => '<span' + (tip ? ' title="' + tip + '"' : "") + '><i style="background:' + color + '"></i>' + label + " <b>" + fmtUs(num(us)) + "</b></span>").join("") +
     '<span>total <b>' + fmtUs(end) + "</b></span>" +
-    '<span title="in cctrace\nBefore fetch, plus the time every chunk spent between arriving and being handed on. Socket buffers and the client\'s own reading are outside this clock.">in cctrace <b>' +
+    '<span title="Time spent in cctrace">in cctrace <b>' +
     fmtUs(num(localUs(p))) + "</b></span></div>";
   if (!n) return html + "</div>";
 
@@ -110,12 +109,12 @@ export function timingSection(p: StreamPerformance, reported?: number): string {
   }
   if (hold) {
     const row = (label: string, tip: string, d: typeof hold | undefined, per: number) => !d ? "" :
-      '<tr><th title="' + label + "\n" + tip + '">' + label + "</th>" +
+      '<tr><th title="' + tip + '">' + label + "</th>" +
       [d.p50, d.p95, d.p99, d.max].map((v) => "<td>" + (v == null ? "\u2014" : fmtUs(num(v) / per)) + "</td>").join("") + "</tr>";
     html += '<table class="perf-table mono"><thead><tr><th></th><th>p50</th><th>p95</th><th>p99</th><th>max</th></tr></thead><tbody>' +
-      row("gap", "Between two chunks arriving", gaps, 1) +
-      row("client asked after", "From handing a chunk on until the client side wanted the next", pull, 1) +
-      row("in cctrace", "From a chunk arriving until it was handed on", hold, 1000) + "</tbody></table>";
+      row("gap", "Between two chunks", gaps, 1) +
+      row("client asked after", "Until the client wanted more", pull, 1) +
+      row("in cctrace", "From arriving to handed on", hold, 1000) + "</tbody></table>";
   }
   html += '<div class="perf-line">' + ([
     ["read request", p.bodyReadUs], ["decode it", p.decodeUs], ["find first output", p.scanUs],
